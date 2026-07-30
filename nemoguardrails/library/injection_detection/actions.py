@@ -60,8 +60,13 @@ def _injection_detection_outcome(
     original_text: str,
 ) -> RailOutcome:
     """Block rejected or unremovable detections, and expose completed rewrites."""
-    metadata = dict(result)
-    metadata["action"] = action_option
+    # the checked text is deliberately excluded: outcome metadata reaches
+    # processing logs and tracing exporters
+    metadata = {
+        "is_injection": result["is_injection"],
+        "detections": result["detections"],
+        "action": action_option,
+    }
     if result["is_injection"] and (
         action_option == "reject" or (action_option == "omit" and result["text"] == original_text)
     ):
