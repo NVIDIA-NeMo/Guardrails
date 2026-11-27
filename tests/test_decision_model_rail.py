@@ -23,8 +23,8 @@ from pydantic import ValidationError
 
 from nemoguardrails import RailsConfig
 from nemoguardrails.guardrails.compiled_rail import RailCompilationError
-from nemoguardrails.guardrails.engine_registry import EngineRegistry
 from nemoguardrails.guardrails.iorails import IORails
+from nemoguardrails.guardrails.model_runtime import ModelRuntime
 from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError
 from nemoguardrails.library.decision_model.actions import decision_model_check
 from nemoguardrails.library.decision_model.model import (
@@ -559,10 +559,11 @@ def test_iorails_requires_rule_and_model_bindings(missing):
         IORails(config)
 
 
-def test_registry_builds_decision_adapter_without_chat_engine():
-    registry = EngineRegistry(_config().models)
-    assert isinstance(registry.llms["decider"], SystemOneModel)
-    assert not registry._engines
+def test_runtime_binds_decision_adapter_without_a_chat_model():
+    runtime = ModelRuntime(_config().models)
+    assert isinstance(runtime.llms["decider"], SystemOneModel)
+    assert runtime.resources.specialized_models == {}
+    assert runtime.main_model is None
 
 
 @pytest.mark.parametrize("direction", ["input", "output"])
@@ -754,7 +755,7 @@ def test_system_one_cannot_replace_generation_or_embedding_models(model_type):
     model["type"] = model_type
     config = _config(model=model)
     with pytest.raises(ValueError, match="dedicated decision model type"):
-        EngineRegistry(config.models)
+        ModelRuntime(config.models)
     with pytest.raises(ValueError, match="dedicated decision model type"):
         TestChat(config)
 
