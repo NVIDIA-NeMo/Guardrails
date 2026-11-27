@@ -51,7 +51,8 @@ It accepts Colang 1.0 configurations only.
 `IORails` has a `start()` and `stop()` lifecycle that initializes and releases the engine's model clients and work queue.
 `generate_async()`, `stream_async()`, and `check_async()` all call `start()` automatically.
 The operation is idempotent, so a bare `IORails` does not need a manual `start()` before use.
-Call `start()` at service startup to warm the clients and `stop()` at shutdown to release them.
+Call `start()` at service startup to initialize the runtime and `stop()` at shutdown to release owned resources.
+Built-in OpenAI-compatible transports open lazily on the first model call and share connections within that runtime. Injected models and custom provider products keep their existing ownership; runtime shutdown does not close them.
 When you use the `Guardrails` facade described below, that lifecycle is managed for you through `startup()` and `shutdown()` (or by using `Guardrails` as an async context manager).
 
 If startup fails or is cancelled, the core attempts to roll back the model clients and work queue without replacing the original error or cancellation.
@@ -229,6 +230,9 @@ If the provider sends usage in a chunk without text, `IORails` folds it into the
 `IORails` requests usage on the terminal chunk by default through `stream_options`, which you can override with `llm_params`.
 For the frame shapes, refer to [Streaming Metadata](/run-guardrailed-inference/using-python-apis/streaming#streaming-metadata).
 
+`IORails` emits completed `ToolCallChunk` events after the configured tool-call checks pass.
+It does not emit incremental `ToolCallDeltaChunk` events, including when an injected model supports tool-call deltas.
+
 `IORails` rejects `include_metadata=True` when output-rail streaming is enabled, because its buffer strategy operates on plain string chunks.
 `LLMRails` accepts the combination, but its output-rail buffer yields plain strings and drops `provider_metadata` and `usage`.
 
@@ -310,8 +314,10 @@ For more information, see the [Observability](/observability) documentation.
 | LangChain integration (opt-in) | ✓ | ✓ | Select the LangChain framework for configured models, or explicitly wrap an injected model |
 | Custom main model (`llm=`) | ✓ | ✓ | IORails requires an `LLMModel`; injected main overrides configured main |
 | Runtime main-model replacement (`update_llm`) | ✓ | ✗ | Construct a new Guardrails instance to replace an IORails main model |
-| Per-model HTTP headers (`parameters.default_headers`) | ✓ | ✓ | Built-in framework. Only IORails coerces non-string values. |
-| Per-model query parameters (`parameters.default_query`) | ✓ | ✓ | Built-in framework. Only IORails rejects nested objects at construction. |
+| Registered model providers | ✓ | ✓ | Register with the selected framework before constructing Guardrails |
+| In-memory rail-model caches | ✓ | ✓ | Supported cache-aware actions use per-runtime caches; main and embedding models are excluded |
+| Per-model HTTP headers (`parameters.default_headers`) | ✓ | ✓ | Built-in provider path. Only IORails coerces non-string values. |
+| Per-model query parameters (`parameters.default_query`) | ✓ | ✓ | Built-in provider path. Only IORails rejects nested objects at construction. |
 
 Both engines construct configured main and specialized models through the selected framework. The default framework calls OpenAI-compatible endpoints. Provider factories registered with that framework are available to both engines. Register them in application startup before constructing `Guardrails`; IORails still ignores `config.py` initialization hooks.
 
@@ -319,9 +325,11 @@ To use configured LangChain models, set `NEMOGUARDRAILS_LLM_FRAMEWORK=langchain`
 
 To inject a main model into IORails, pass an `LLMModel` to `Guardrails(config, llm=model, require_iorails=True)`. For a raw LangChain model, wrap it with `nemoguardrails.integrations.langchain.llm_adapter.LangChainLLMAdapter` first. Passing an unwrapped LangChain model retains the LLMRails fallback, or raises when `require_iorails=True`.
 
+`IORails` forwards the conversation messages directly to the main model. It does not render the `GENERAL` task prompt (`task: general`) or apply that prompt's `max_length` budget, for either configured or injected main models. Supply main-model instructions in the messages and enforce any conversation-size budget in your application. Configured rail task prompts remain supported; this limitation applies only to main generation.
+
 The injected model replaces only `main`; configured specialized models remain active. `rails.llm` returns that main model. Request-time `llm_params` are passed to it, while its own adapter supplies its defaults. IORails does not support `update_llm()`; create a new `Guardrails` instance to replace the model. For an example and ownership details, refer to [Custom Main Models on IORails](/run-guardrailed-inference/using-python-apis/core-classes#custom-main-models-on-iorails).
 
-Through the built-in framework, both engines attach a model's `parameters.default_headers` and `parameters.default_query` to every provider request.
+Through the built-in OpenAI-compatible provider path, both engines attach a model's `parameters.default_headers` and `parameters.default_query` to every provider request.
 Each parameter has per-model scope.
 Both engines match configured header names case-insensitively and let a configured header override a base header.
 Both engines encode supported scalar query values, lists of scalar values, and empty values the same way.
@@ -332,12 +340,19 @@ LLMRails raises `LLMCallException` on the first model call instead.
 Quote a scalar header value to keep both engines consistent.
 A nested object under `default_query` raises a `ValueError` from the `IORails` constructor, while `LLMRails` sends it as an encoded Python representation.
 
-These behaviors apply to the built-in framework.
+These behaviors apply to the built-in OpenAI-compatible providers.
+Registered provider factories and custom frameworks retain their configured parameters without IORails transport normalization, including when a registered provider overrides a built-in name.
 Under the LangChain framework, both engines forward these parameters to the underlying LangChain class.
 The class decides whether it accepts the parameters and how it applies them.
 For example, `ChatOpenAI` accepts both parameters.
 An injected `llm` replaces the `main` model, so neither engine applies that entry's parameters to it.
 For configuration examples, refer to [Custom HTTP Headers](/configure-guardrails/yaml-schema/model-configuration#custom-http-headers) and [Model-Level Query Parameters](/configure-guardrails/yaml-schema/model-configuration#model-level-query-parameters).
+
+IORails retains its built-in transport defaults of a 30-second timeout, a 5-second connection timeout, and two retries. `timeout_connect` maps to `connect_timeout`, and `max_attempts` maps to `max_retries = max_attempts - 1`; conflicting settings raise `ValueError`. Custom provider factories do not receive these built-in transport defaults. The shared HTTP client applies timeout values per operation; the read timeout limits each wait for response data, including the gap between streamed chunks. It is not an overall request deadline.
+
+Both engines use the shared provider adapters for response parsing and reasoning-model parameter normalization. On OpenAI reasoning models, the adapter removes unsupported `temperature` and `stop` parameters and maps `max_tokens` to `max_completion_tokens`. Invalid JSON in a server-sent event raises a response-validation error instead of being silently skipped. Configure an OpenAI-compatible endpoint to emit valid SSE JSON.
+
+The shared request path preserves original tool-argument strings in conversation history, including malformed arguments from earlier turns. This does not relax validation of current tool calls. Invalid nonempty JSON and non-object JSON arguments in generated calls fail validation, including incomplete calls at the end of a stream. The shared adapters retain support for an empty argument string on a no-argument generated call.
 
 ### Knowledge Base and Embeddings
 
