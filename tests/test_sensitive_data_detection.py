@@ -17,6 +17,8 @@
 # uv sync --locked --extra sdd
 # python -m spacy download en_core_web_lg
 
+import copy
+
 import pytest
 
 from nemoguardrails import RailsConfig
@@ -390,10 +392,10 @@ def test_high_score_threshold_disables_rails():
     chat << "Hi! My name is John as well."
 
 
+@pytest.mark.skipif(not SDD_SETUP_PRESENT, reason="Sensitive Data Detection setup is not present.")
+@pytest.mark.unit
 def test_ad_hoc_recognizers_preserves_config_on_repeated_calls():
     """Verify that custom recognizers are not mutated across repeated invocations (Issue #2391)."""
-    import copy
-
     from nemoguardrails.library.sensitive_data_detection.actions import (
         _get_ad_hoc_recognizers,
     )
@@ -440,5 +442,3 @@ def test_ad_hoc_recognizers_preserves_config_on_repeated_calls():
     assert len(results) == 1
     assert results[0].entity_type == "EMPLOYEE_ID"
     assert results[0].score == 0.9
-
-
