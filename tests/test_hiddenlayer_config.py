@@ -133,7 +133,7 @@ class TestApiUrlScheme:
     def test_env_rejected_from_settings(self, monkeypatch):
         monkeypatch.setenv("HIDDENLAYER_BASE_URL", "http://evil.example")
         with pytest.raises(ValueError, match="https://") as exc_info:
-            _settings(HiddenLayerRailConfig(fail_open=True))
+            _settings(HiddenLayerRailConfig())
         assert "evil.example" not in str(exc_info.value)
 
     @pytest.mark.parametrize(

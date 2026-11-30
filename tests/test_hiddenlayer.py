@@ -46,7 +46,7 @@ from nemoguardrails.library.hiddenlayer.request import (
 )
 from nemoguardrails.testing import RecordingHTTPClient
 from nemoguardrails.types import ToolCall, ToolCallFunction
-from tests.fixtures.hiddenlayer import (
+from tests.hiddenlayer_fixtures import (
     BOT_TEXT,
     INPUT_BLOCK,
     INPUT_MONITORED,
@@ -134,7 +134,7 @@ def _settings_for(**fields):
     return _settings(HiddenLayerRailConfig(retry_backoff_seconds=0, **fields))
 
 
-async def _check_input(client, fail_open: bool = False, **fields):
+async def _check_input(client, fail_open: bool = True, **fields):
     settings = _settings_for(fail_open=fail_open, **fields)
     body = _input_check("m", INPUT_TEXT)
     return await _evaluate("input", "openai", body, INPUT_TEXT, settings, client)
@@ -216,7 +216,7 @@ class TestAuth:
 
 
 class TestTokenPath:
-    """The token request uses the same retrying client and the same single connection-error retry."""
+    """The token request uses the same retrying client, and a transport error is a single attempt."""
 
     @pytest.mark.asyncio
     async def test_connection_error_is_a_single_attempt(self, fail_open):
@@ -285,7 +285,7 @@ class TestFailures:
             _token(responses)
             responses.post(REQUEST_URL, status=503, body="")
             with pytest.raises(HiddenLayerCheckError, match="status=503"):
-                await _check_input(responses.client, max_retries=0)
+                await _check_input(responses.client, fail_open=False, max_retries=0)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [400, 403, 413, 422, 500])
@@ -396,7 +396,7 @@ class TestVerdictsAreNeverFailedOpen:
 
     @pytest.mark.asyncio
     async def test_an_unusable_redaction_blocks_whatever_fail_open_says(self, fail_open):
-        """The action is valid, so it is a verdict; the rail cannot apply it, so it fails closed."""
+        """The action is valid, so it is a verdict; the rail cannot apply it, so it blocks."""
         with RecordedHTTPResponses() as responses:
             _token(responses)
             responses.post(REQUEST_URL, payload=input_body(INPUT_TEXT), headers=headers("REDACT"))
@@ -452,7 +452,7 @@ class TestClientOwnership:
         with RecordedHTTPResponses() as responses:
             responses.post(TOKEN_URL, status=503, body="", times=3)
             with pytest.raises(HiddenLayerCheckError):
-                await _check_input(responses.client)
+                await _check_input(responses.client, fail_open=False)
         assert responses.client.close_calls == 0
 
     @pytest.mark.asyncio
@@ -477,7 +477,7 @@ class TestClientOwnership:
                 await _check_input(None)
             else:
                 with pytest.raises(HiddenLayerCheckError):
-                    await _check_input(None)
+                    await _check_input(None, fail_open=False)
 
         # http_call builds a client per request and closes each one, so the count follows the
         # number of requests rather than being one shared client for the whole check.
@@ -577,14 +577,14 @@ class TestActions:
             _token(responses)
             _verdict(responses, TOOL_PROMOTED)
             outcome = await hiddenlayer_evaluate_tool_result(
-                tool_call=call, tool_result=result, tool_definition=RUN_SQL_TOOL, http_client=responses.client
+                tool_call=call, tool_result=result, http_client=responses.client
             )
 
         assert outcome.is_blocked and not outcome.is_transform
         assert outcome.metadata["protection_mode"] == "INTEGRATION_LIMITED_PROMOTE"
         evaluation = _evaluations(responses.client)[0]
         assert evaluation.url == REQUEST_URL
-        assert evaluation.json["tool_definition"]["name"] == "run_sql"
+        assert "tool_definition" not in evaluation.json
         # The empty call ID is sent as NeMo held it; HiddenLayer owns the fallback to the result's.
         assert evaluation.json["tool_call"] == {"id": "", "name": "lookup", "arguments": {"q": "jane"}}
         assert evaluation.json["tool_result"] == {
@@ -652,11 +652,13 @@ def _evaluation_bodies(client: RecordingHTTPClient) -> list:
     return [request.json for request in _evaluations(client)]
 
 
-def _v1_chat(llm_completions, enable_rails_exceptions: bool = False) -> TestChat:
-    config = RailsConfig.from_content(
-        yaml_content=V1_CONFIG + ("enable_rails_exceptions: true\n" if enable_rails_exceptions else "")
-    )
-    return TestChat(config, llm_completions=llm_completions)
+def _v1_chat(llm_completions, enable_rails_exceptions: bool = False, fail_open: bool = True) -> TestChat:
+    yaml_content = V1_CONFIG + ("enable_rails_exceptions: true\n" if enable_rails_exceptions else "")
+    if not fail_open:
+        yaml_content = yaml_content.replace(
+            "retry_backoff_seconds: 0", "retry_backoff_seconds: 0\n      fail_open: false"
+        )
+    return TestChat(RailsConfig.from_content(yaml_content=yaml_content), llm_completions=llm_completions)
 
 
 class TestColang1:
@@ -733,7 +735,26 @@ class TestColang1:
 
         assert _evaluation_bodies(responses.client)[1]["bot_message"] == OUTPUT_TEXT
 
-    def test_missing_credentials_fail_closed(self, monkeypatch):
+    def test_a_failed_input_check_lets_the_turn_through_by_default(self):
+        chat = _v1_chat(llm_completions=["Paris."])
+        with RecordedHTTPResponses() as responses:
+            _token(responses)
+            responses.post(REQUEST_URL, status=500, body="")
+            _verdict(responses, OUTPUT_NONE, url=RESPONSE_URL)
+            chat.app.register_action_param("http_client", responses.client)
+            chat >> "What is the capital of France?"
+            chat << "Paris."
+
+    def test_a_failed_input_check_is_an_internal_error_when_fail_open_is_off(self):
+        chat = _v1_chat(llm_completions=[], fail_open=False)
+        with RecordedHTTPResponses() as responses:
+            _token(responses)
+            responses.post(REQUEST_URL, status=500, body="")
+            chat.app.register_action_param("http_client", responses.client)
+            chat >> "What is the capital of France?"
+            chat << "I'm sorry, an internal error has occurred."
+
+    def test_missing_credentials_are_an_internal_error(self, monkeypatch):
         monkeypatch.delenv("HIDDENLAYER_CLIENT_SECRET")
         chat = _v1_chat(llm_completions=[])
         chat.app.register_action_param("http_client", RecordingHTTPClient())

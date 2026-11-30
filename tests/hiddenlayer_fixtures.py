@@ -62,10 +62,6 @@ def tool_result_body(model: Optional[str] = MODEL) -> Dict[str, Any]:
     }
 
 
-def allowed(body: Any, action: str = "NONE", protection_mode: str = "AS_CONFIGURED") -> Response:
-    return 200, headers(action, protection_mode), body
-
-
 INPUT_NONE: Response = (200, headers("NONE"), input_body(USER_TEXT))
 INPUT_BLOCK: Response = (200, headers("BLOCK"), input_body(INJECTION_TEXT))
 INPUT_REDACT: Response = (200, headers("REDACT"), input_body(REDACTED_PII_TEXT))
