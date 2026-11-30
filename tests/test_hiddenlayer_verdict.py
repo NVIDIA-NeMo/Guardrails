@@ -29,7 +29,7 @@ from nemoguardrails.library.hiddenlayer._verdict import (
     _outcome,
 )
 from nemoguardrails.library.hiddenlayer.errs import HiddenLayerUnknownActionError
-from tests.fixtures.hiddenlayer import (
+from tests.hiddenlayer_fixtures import (
     BOT_TEXT,
     PII_TEXT,
     REDACTED_BOT_TEXT,

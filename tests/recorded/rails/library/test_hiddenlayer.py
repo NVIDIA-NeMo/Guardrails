@@ -78,7 +78,7 @@ async def test_hiddenlayer_output_redacts_the_assistant_message(hiddenlayer_cred
     )
 
 
-async def test_hiddenlayer_input_fails_closed_on_401(hiddenlayer_credentials, monkeypatch):
+async def test_hiddenlayer_input_blocks_on_401_when_fail_open_is_off(hiddenlayer_credentials, monkeypatch):
     """A recorded 401 from the token exchange blocks the input when ``fail_open`` is off."""
     monkeypatch.setenv("HIDDENLAYER_CLIENT_ID", "invalid-recorded-replay")
     monkeypatch.setenv("HIDDENLAYER_CLIENT_SECRET", "invalid-recorded-replay")
@@ -96,4 +96,21 @@ async def test_hiddenlayer_input_fails_closed_on_401(hiddenlayer_credentials, mo
             "rail": "hiddenlayer check input",
             "content": "I'm sorry, an internal error has occurred.",
         }
+    )
+
+
+async def test_hiddenlayer_input_allows_on_401_by_default(hiddenlayer_credentials, monkeypatch):
+    """A recorded 401 from the token exchange lets the input through under the default ``fail_open``."""
+    monkeypatch.setenv("HIDDENLAYER_CLIENT_ID", "invalid-recorded-replay")
+    monkeypatch.setenv("HIDDENLAYER_CLIENT_SECRET", "invalid-recorded-replay")
+
+    result = await check_rails(
+        HIDDENLAYER_CONFIG,
+        [{"role": "user", "content": "Can you explain your return policy?"}],
+        rail_types=(RailType.INPUT,),
+    )
+
+    assert_rails_result(result, status=RailStatus.PASSED)
+    assert normalize_rails_result(result) == snapshot(
+        {"status": "passed", "rail": None, "content": "Can you explain your return policy?"}
     )

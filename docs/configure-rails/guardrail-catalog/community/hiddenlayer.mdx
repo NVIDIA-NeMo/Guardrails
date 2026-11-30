@@ -181,6 +181,7 @@ The library has no per-rail timeout, so set the retry fields lower when you need
 ## Limitations
 
 - A `tool_call` or `tool_result` check is never returned redacted. The engine honors a transform only on the conversational surfaces, so `_REDACTABLE` in `_verdict.py` covers `input` and `output` alone and a redaction on a tool surface is enforced as a block instead.
+- A `REDACT` on a turn whose content is a list of parts blocks. A rewrite replaces the whole content with the redacted text, which would drop every non-text part.
 - A timeout or connection error is not retried, by the `retry_transport_errors=False` in `_retry_policy`, for the inline-latency reason above.
 - With `fail_open` at its default, a revoked or misscoped credential leaves the rail unguarded rather than erroring, because a 401 and a 403 are covered like any other non-success status.
 - A streamed output check requires the IORails engine. Run the output check without streaming on the default engine.
@@ -190,7 +191,7 @@ The library has no per-rail timeout, so set the retry fields lower when you need
 
 HiddenLayer checks the full bot message, so an output check needs the whole response before it can run.
 Streamed output checks are supported on the IORails engine, which applies a redaction to the streamed response.
-Set `NEMO_GUARDRAILS_IORAILS_ENGINE=true` and buffer the whole stream so the check runs once:
+Set `NEMO_GUARDRAILS_IORAILS_ENGINE=1` and buffer the whole stream so the check runs once:
 
 ```yaml
 rails:
@@ -218,7 +219,7 @@ HiddenLayer limits each tenant to 25,000 requests per minute, and every check al
 
 ## Data Handling
 
-When these rails are active, the library sends HiddenLayer the user message, the bot message, the name and arguments of each checked tool call, and each checked tool result with the call it answers. The tool's declaration is sent with a tool call; the engine builds a tool-result check without one, so it is not sent there.
+When these rails are active, the library sends HiddenLayer the user message, the bot message, the name and arguments of each checked tool call, and each checked tool result with the call it answers. The tool's declaration is sent with a tool call, and not with a tool result.
 Each request also carries the main model name, where one is configured, and the engine and requester ID in headers.
 HiddenLayer stores evaluated interactions under the tenant's retention policy.
 Review HiddenLayer's data handling terms before enabling this integration in production.

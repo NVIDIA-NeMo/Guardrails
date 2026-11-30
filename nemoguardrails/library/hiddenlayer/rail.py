@@ -108,7 +108,6 @@ RAIL = RailManifest(
                 bindings=(
                     Binding.context("tool_call", "tool_call"),
                     Binding.context("tool_result", "tool_result"),
-                    Binding.context("tool_definition", "tool_definition"),
                 ),
             ),
         ),

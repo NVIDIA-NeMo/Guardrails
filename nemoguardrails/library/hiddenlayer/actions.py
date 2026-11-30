@@ -254,8 +254,8 @@ async def _evaluate(
 
     Missing credentials raise ``ValueError`` regardless of ``fail_open``: a config defect never
     fails open. A transport failure, which includes any response that carries no action to apply,
-    allows the request with a ``fail_open`` marker when ``fail_open`` is set, and raises
-    :class:`HiddenLayerCheckError` otherwise. An evaluation HiddenLayer could not complete is not a transport
+    allows the request with a ``fail_open`` marker unless ``fail_open`` is off, and then raises
+    :class:`HiddenLayerCheckError`. An evaluation HiddenLayer could not complete is not a transport
     failure: it comes back as a 200 carrying the verdict its deployment's fail setting chose, and
     that verdict is applied. So is an action the rail cannot carry out, which blocks.
     """
@@ -365,7 +365,6 @@ async def hiddenlayer_evaluate_tool_call(
 async def hiddenlayer_evaluate_tool_result(
     tool_call: ToolCall,
     tool_result: ToolResult,
-    tool_definition: Optional[Tool] = None,
     config: Optional[RailsConfig] = None,
     http_client: Optional[HTTPClient] = None,
     **kwargs: Any,
@@ -375,8 +374,6 @@ async def hiddenlayer_evaluate_tool_result(
     Args:
         tool_call: The prior call this result answers.
         tool_result: The tool result to check.
-        tool_definition: The declared tool. The engine builds a tool-result check without a
-            toolset, so this is None in practice and nothing is sent.
         config: The active RailsConfig; used to resolve ``rails.config.hiddenlayer`` and the main model.
         http_client: Optional caller-owned HTTP client. The action does not close an injected client.
 
@@ -387,5 +384,5 @@ async def hiddenlayer_evaluate_tool_result(
     """
     settings = _settings(_rail_config(config))
     model, provider = _main_model(config)
-    body = _tool_result_check(model, tool_call, tool_result, tool_definition)
+    body = _tool_result_check(model, tool_call, tool_result)
     return await _evaluate("tool_result", provider, body, None, settings, http_client)

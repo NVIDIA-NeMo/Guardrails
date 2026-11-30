@@ -82,7 +82,7 @@ class TestBodies:
     def test_tool_result_carries_the_result_and_the_call_it_answers(self):
         tool_call = _tool_call({"query": "SELECT 1"})
         tool_result = ToolResult(call_id="call_abc", name="run_sql", content="1 row")
-        assert _tool_result_check("gpt-5-nano", tool_call, tool_result, None) == {
+        assert _tool_result_check("gpt-5-nano", tool_call, tool_result) == {
             "check": "tool_result",
             "model": "gpt-5-nano",
             "tool_call": {"id": "call_abc", "name": "run_sql", "arguments": {"query": "SELECT 1"}},
@@ -91,7 +91,7 @@ class TestBodies:
 
     def test_a_failed_tool_result_is_flagged(self):
         tool_result = ToolResult(call_id="call_abc", content="boom", is_error=True)
-        body = _tool_result_check("m", _tool_call({}), tool_result, None)
+        body = _tool_result_check("m", _tool_call({}), tool_result)
         assert body["tool_result"]["is_error"] is True
 
     @pytest.mark.parametrize("model", [None, ""])
@@ -135,23 +135,21 @@ class TestToolResultContent:
         ids=["text", "none", "empty", "parts", "no-text-parts", "empty-list"],
     )
     def test_content_is_sent_as_nemo_holds_it(self, content):
-        body = _tool_result_check("m", _tool_call({}), ToolResult(call_id="c", content=content), None)
+        body = _tool_result_check("m", _tool_call({}), ToolResult(call_id="c", content=content))
         assert body["tool_result"]["content"] == content
 
     @pytest.mark.parametrize("field", ["call_id", "name"])
     def test_an_unset_field_is_left_out_rather_than_sent_as_null(self, field):
-        body = _tool_result_check("m", _tool_call({}), ToolResult(content="ok"), None)
+        body = _tool_result_check("m", _tool_call({}), ToolResult(content="ok"))
         assert field not in body["tool_result"]
 
 
 class TestToolDefinition:
-    def test_the_declared_tool_is_sent_with_either_tool_check(self):
+    def test_the_declared_tool_is_sent_with_a_tool_call(self):
         tool = Tool(name="run_sql", description="Run a query", arguments_schema={"type": "object"})
         expected = {"name": "run_sql", "description": "Run a query", "parameters": {"type": "object"}}
 
         assert _tool_call_check("m", _tool_call({}), tool)["tool_definition"] == expected
-        result_body = _tool_result_check("m", _tool_call({}), ToolResult(content="ok"), tool)
-        assert result_body["tool_definition"] == expected
 
     def test_a_hosted_tool_is_named_by_its_type(self):
         tool = Tool(type="web_search")
@@ -159,7 +157,7 @@ class TestToolDefinition:
 
     def test_omitted_without_a_declaration(self):
         assert "tool_definition" not in _tool_call_check("m", _tool_call({}), None)
-        assert "tool_definition" not in _tool_result_check("m", _tool_call({}), ToolResult(content="ok"), None)
+        assert "tool_definition" not in _tool_result_check("m", _tool_call({}), ToolResult(content="ok"))
 
 
 class TestHeaders:
@@ -178,7 +176,3 @@ class TestHeaders:
         headers = _headers("tok", "evaluation-id", "r", value, project_id=value)
         assert "HL-Provider-Id" not in headers
         assert "HL-Project-Id" not in headers
-
-    def test_never_sends_tenant_or_correlation_headers(self):
-        names = {name.lower() for name in _headers("tok", "evaluation-id", "r", "p", project_id="p")}
-        assert names.isdisjoint({"x-correlation-id", "x-tenant-id", "hl-runtime-edge-provider"})

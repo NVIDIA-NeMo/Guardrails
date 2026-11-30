@@ -15,8 +15,6 @@
 
 """Errors the HiddenLayer rail raises, all rooted at :class:`HiddenLayerRailError`."""
 
-from typing import Optional
-
 
 class HiddenLayerRailError(Exception):
     """Base for every error the HiddenLayer rail raises."""
@@ -25,7 +23,7 @@ class HiddenLayerRailError(Exception):
 class HiddenLayerTransportError(HiddenLayerRailError):
     """A HiddenLayer request failed. The message holds only status, content type and length."""
 
-    def __init__(self, message: str, status_code: Optional[int] = None):
+    def __init__(self, message: str, status_code: int):
         super().__init__(message)
         self.status_code = status_code
 

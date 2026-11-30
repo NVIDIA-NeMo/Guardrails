@@ -82,19 +82,8 @@ def _tool_call_check(model: Optional[str], tool_call: ToolCall, tool_definition:
     return _check("tool_call", model, tool_call=_call(tool_call), tool_definition=_definition(tool_definition))
 
 
-def _tool_result_check(
-    model: Optional[str],
-    tool_call: ToolCall,
-    tool_result: ToolResult,
-    tool_definition: Optional[Tool],
-) -> Dict[str, Any]:
-    return _check(
-        "tool_result",
-        model,
-        tool_call=_call(tool_call),
-        tool_result=_result(tool_result),
-        tool_definition=_definition(tool_definition),
-    )
+def _tool_result_check(model: Optional[str], tool_call: ToolCall, tool_result: ToolResult) -> Dict[str, Any]:
+    return _check("tool_result", model, tool_call=_call(tool_call), tool_result=_result(tool_result))
 
 
 def _evaluation_id() -> str:
@@ -112,7 +101,7 @@ def _headers(
     requester_id: str,
     provider_id: Optional[str],
     *,
-    project_id: Optional[str] = None,
+    project_id: Optional[str],
 ) -> Dict[str, str]:
     headers = {
         "Authorization": f"Bearer {token}",

@@ -34,8 +34,6 @@ from nemoguardrails.library.hiddenlayer._token import _reset_token_cache
 from nemoguardrails.library.hiddenlayer.request import _REQUEST_PATH, _RESPONSE_PATH
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.rails.llm.options import RailStatus, RailType, ToolViolationType
-from tests.fixtures.hiddenlayer import INPUT_BLOCK, OUTPUT_BLOCK, TOOL_PROMOTED
-from tests.fixtures.hiddenlayer import headers as verdict_headers
 from tests.guardrails.async_helpers import started_iorails
 from tests.guardrails.test_tool_rails_iorails import (
     _inject_forbidden_transport,
@@ -49,6 +47,8 @@ from tests.guardrails.test_tool_rails_iorails import (
     _tool_call_sse_lines,
 )
 from tests.guardrails.tool_helpers import make_tool_conversation, tool_call_turn, wire_tool_call
+from tests.hiddenlayer_fixtures import INPUT_BLOCK, OUTPUT_BLOCK, TOOL_PROMOTED
+from tests.hiddenlayer_fixtures import headers as verdict_headers
 
 API_URL = "https://api.us.hiddenlayer.ai"
 TOKEN_URL = f"{API_URL}/oauth2/token"
@@ -84,6 +84,10 @@ IO_CONFIG = {
         "input": {"flows": ["hiddenlayer check input"]},
         "output": {"flows": ["hiddenlayer check output"]},
     },
+}
+FAIL_CLOSED_IO_CONFIG = {
+    **IO_CONFIG,
+    "rails": {**IO_CONFIG["rails"], "config": {"hiddenlayer": {**RAIL_SETTINGS["hiddenlayer"], "fail_open": False}}},
 }
 BUFFERED_STREAMING_CONFIG = {
     **IO_CONFIG,
@@ -185,6 +189,12 @@ async def fail_closed_tool_iorails():
 @pytest_asyncio.fixture
 async def io_iorails():
     async with started_iorails(IO_CONFIG) as engine:
+        yield engine
+
+
+@pytest_asyncio.fixture
+async def fail_closed_io_iorails():
+    async with started_iorails(FAIL_CLOSED_IO_CONFIG) as engine:
         yield engine
 
 
@@ -400,6 +410,28 @@ class TestToolResult:
 
         violations = _stream_violation_chunks(chunks)
         assert [violation["error"]["param"] for violation in violations] == ["tool_result_rails"]
+        forbidden_post.assert_not_called()
+
+
+class TestInputFailure:
+    @pytest.mark.asyncio
+    async def test_hiddenlayer_failure_allows_the_turn_by_default(self, io_iorails, hl):
+        hl.verdicts["input"] = SERVER_ERROR
+        _inject_json_response(io_iorails, _text_payload("hello there"))
+
+        result = await io_iorails.generate_async(messages=[{"role": "user", "content": "hi"}])
+
+        assert result == {"role": "assistant", "content": "hello there"}
+        assert hl.surfaces() == ["input", "output"]
+
+    @pytest.mark.asyncio
+    async def test_hiddenlayer_failure_fails_closed_when_fail_open_is_off(self, fail_closed_io_iorails, hl):
+        hl.verdicts["input"] = SERVER_ERROR
+        forbidden_post = _inject_forbidden_transport(fail_closed_io_iorails)
+
+        result = await fail_closed_io_iorails.generate_async(messages=[{"role": "user", "content": "hi"}])
+
+        assert result == {"role": "assistant", "content": INTERNAL_ERROR_MESSAGE}
         forbidden_post.assert_not_called()
 
 
