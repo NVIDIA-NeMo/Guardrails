@@ -804,20 +804,23 @@ class LLMRails(BaseGuardrails):
         events = []
 
         if self.config.colang_version == "1.0":
-            # We try to find the longest prefix of messages for which we have a cache
-            # of events.
-            p = len(messages) - 1
-            while p > 0:
-                cache_key = get_history_cache_key(messages[0:p])
-                if cache_key in self.events_history_cache:
-                    events = self.events_history_cache[cache_key].copy()
-                    request_context = {"generation_options": None}
-                    if messages[0]["role"] == "context":
-                        request_context["generation_options"] = messages[0]["content"].get("generation_options")
-                    events.append({"type": "ContextUpdate", "data": request_context})
-                    break
+            # Skip implicit history cache lookup when explicit state is provided (including state={}).
+            p = 0
+            if state is None:
+                # We try to find the longest prefix of messages for which we have a cache
+                # of events.
+                p = len(messages) - 1
+                while p > 0:
+                    cache_key = get_history_cache_key(messages[0:p])
+                    if cache_key in self.events_history_cache:
+                        events = self.events_history_cache[cache_key].copy()
+                        request_context = {"generation_options": None}
+                        if messages[0]["role"] == "context":
+                            request_context["generation_options"] = messages[0]["content"].get("generation_options")
+                        events.append({"type": "ContextUpdate", "data": request_context})
+                        break
 
-                p -= 1
+                    p -= 1
 
             # For the rest of the messages, we transform them directly into events.
             # TODO: Move this to separate function once more types of messages are supported.
@@ -1807,7 +1810,8 @@ class LLMRails(BaseGuardrails):
         messages = _normalize_messages_for_rails(messages, rails_to_run)
         options["log"] = {"activated_rails": True}
 
-        response = await self.generate_async(messages=messages, options=options)
+        # Checks are stateless; state={} opts out of implicit events_history_cache updates.
+        response = await self.generate_async(messages=messages, options=options, state={})
 
         if not isinstance(response, GenerationResponse):
             raise RuntimeError(f"Expected GenerationResponse, got {type(response).__name__}")
