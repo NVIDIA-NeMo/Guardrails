@@ -106,7 +106,7 @@ str(x: Any) -> str # Convert x to a string
 pretty_str(x: Any) -> str # Convert x to a formatted string
 int(x: Any) -> int # Convert x to a int
 float(x: Any) -> float # Convert x to a float
-escape(string: str) -> str # Escape a string and expressions inside the string
+escape(string: str) -> str # Return the string unchanged; kept for compatibility, since interpolation inserts values as plain text
 is_bool(x: Any) -> bool # Check if x is a bool
 is_int(x: Any) -> bool # Check if x is an int
 is_float(x: Any) -> bool # Check if x is a float
@@ -183,6 +183,10 @@ flow main
     match AnEvent()
 ```
 If you need to include a brace character in the literal text, it can be escaped by doubling: `{{` and `}}`.
+
+The value of each expression is inserted as plain text.
+Quotes, backslashes, braces, and `$` in the value appear in the result unchanged and are never evaluated.
+A backslash written directly before an expression's opening brace, as in `"\{$name}"`, is kept as a literal backslash.
 
 ## Flow Member Variables
 
