@@ -212,6 +212,9 @@ navigation:
               - page: Regex
                 path: configure-rails/guardrail-catalog/community/regex.mdx
                 slug: regex
+              - page: Secret Detection
+                path: configure-rails/guardrail-catalog/community/secret-detection.mdx
+                slug: secret-detection
               - page: Trend Micro
                 path: configure-rails/guardrail-catalog/community/trend-micro.mdx
                 slug: trend-micro
