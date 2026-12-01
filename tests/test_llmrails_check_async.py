@@ -29,6 +29,7 @@ from nemoguardrails.rails.llm.llmrails import (
     _normalize_messages_for_rails,
 )
 from nemoguardrails.rails.llm.options import ActivatedRail, GenerationLog, GenerationResponse, RailStatus, RailType
+from nemoguardrails.testing.fake_model import FakeLLMModel
 from tests.utils import check_entry_points, run_check
 
 
@@ -756,3 +757,87 @@ class TestNoMainLLMWarning:
         with caplog.at_level(logging.WARNING, logger="nemoguardrails.rails.llm.llmrails"):
             await rails.check_async(messages, rail_types=rail_types)
         assert NO_MAIN_LLM_WARNING not in caplog.text
+
+
+class TestCheckDoesNotUseEventsHistoryCache:
+    """Stateless check() / check_async() calls must neither populate nor read events_history_cache."""
+
+    @check_entry_points
+    @pytest.mark.parametrize(
+        "messages_fn, rail_types",
+        [
+            (lambda i: [{"role": "user", "content": f"hello {i}"}], None),
+            (lambda i: [{"role": "assistant", "content": f"reply {i}"}], [RailType.OUTPUT]),
+            (
+                lambda i: [
+                    {"role": "user", "content": f"hello {i}"},
+                    {"role": "assistant", "content": f"reply {i}"},
+                ],
+                None,
+            ),
+        ],
+        ids=["input", "output", "input-and-output"],
+    )
+    def test_repeated_checks_leave_events_history_cache_empty(self, mock_rails, entry_point, messages_fn, rail_types):
+        for i in range(5):
+            result = run_check(mock_rails, entry_point, messages_fn(i), rail_types=rail_types)
+            assert result.status == RailStatus.PASSED
+        assert mock_rails.events_history_cache == {}
+
+    @pytest.mark.asyncio
+    async def test_check_async_neither_reads_nor_writes_existing_cache(self):
+        config = RailsConfig.from_content(
+            """
+            define flow mark chat state
+              $chat_only = True
+
+            define flow reject if chat state leaked
+              if $chat_only
+                bot refuse to respond
+                stop
+            """,
+            """
+            models: []
+            rails:
+              input:
+                flows:
+                  - mark chat state
+              output:
+                flows:
+                  - reject if chat state leaked
+            """,
+        )
+        rails = LLMRails(config, llm=FakeLLMModel(responses=["Hi there!", "Follow-up reply"]))
+
+        chat_reply = await rails.generate_async(
+            messages=[{"role": "user", "content": "hello"}],
+            options={"rails": {"output": False}},
+        )
+        assert chat_reply.response == [{"role": "assistant", "content": "Hi there!"}]
+        assert len(rails.events_history_cache) == 1
+        cached_before = dict(rails.events_history_cache)
+
+        result = await rails.check_async(
+            [
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "Hi there!"},
+                {"role": "user", "content": "follow up"},
+                {"role": "assistant", "content": "looks safe"},
+            ],
+            rail_types=[RailType.OUTPUT],
+        )
+
+        assert result.status == RailStatus.PASSED
+        assert rails.events_history_cache == cached_before
+
+        fresh_state_reply = await rails.generate_async(
+            messages=[
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "Hi there!"},
+                {"role": "user", "content": "follow up"},
+            ],
+            options={"rails": {"input": False, "output": True}},
+            state={},
+        )
+        assert fresh_state_reply.response == [{"role": "assistant", "content": "Follow-up reply"}]
+        assert rails.events_history_cache == cached_before

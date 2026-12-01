@@ -548,3 +548,28 @@ def test_custom_tools_are_rejected():
     """The request's tools are still validated as chat-completion tools, so a custom tool is a 422."""
     resp = _post(_check_body({"rail_types": ["tool_call"]}, tools=[{"type": "custom", "custom": {"name": "grep"}}]))
     assert resp.status_code == 422
+
+
+def test_repeated_checks_do_not_grow_events_history_cache(tmp_path, monkeypatch):
+    """Repeated /v1/checks requests reusing one LLMRails instance leave events_history_cache empty."""
+    config_dir = tmp_path / "test_config"
+    config_dir.mkdir()
+    (config_dir / "config.yml").write_text(
+        "models: []\nrails:\n  input:\n    flows:\n      - allow input\n",
+        encoding="utf-8",
+    )
+    (config_dir / "rails.co").write_text(
+        "define flow allow input\n  if $user_message == 'block'\n    bot refuse to respond\n    stop\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(api.app, "rails_config_path", str(tmp_path))
+    monkeypatch.setattr(api.app, "single_config_mode", False)
+
+    for i in range(5):
+        resp = _post(_check_body({"config_id": "test_config"}, messages=[{"role": "user", "content": f"hello {i}"}]))
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "passed"
+
+    assert len(api.llm_rails_instances) == 1
+    rails = next(iter(api.llm_rails_instances.values()))
+    assert rails.events_history_cache == {}
