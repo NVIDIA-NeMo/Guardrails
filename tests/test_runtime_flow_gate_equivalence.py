@@ -343,6 +343,62 @@ REGEX_TOOL_RESULT = RailSpec(
     interpret=_blocked_if_regex_match,
 )
 
+SECRET_DETECT_INPUT = RailSpec(
+    name="secret_detect_input",
+    flow="detect secrets on input",
+    direction="input",
+    action="detect_secrets",
+)
+
+SECRET_MASK_INPUT = RailSpec(
+    name="secret_mask_input",
+    flow="mask secrets on input",
+    direction="input",
+    action="mask_secrets",
+)
+
+SECRET_DETECT_OUTPUT = RailSpec(
+    name="secret_detect_output",
+    flow="detect secrets on output",
+    direction="output",
+    action="detect_secrets",
+)
+
+SECRET_MASK_OUTPUT = RailSpec(
+    name="secret_mask_output",
+    flow="mask secrets on output",
+    direction="output",
+    action="mask_secrets",
+)
+
+SECRET_DETECT_RETRIEVAL = RailSpec(
+    name="secret_detect_retrieval",
+    flow="detect secrets on retrieval",
+    direction="retrieval",
+    action="detect_secrets",
+)
+
+SECRET_MASK_RETRIEVAL = RailSpec(
+    name="secret_mask_retrieval",
+    flow="mask secrets on retrieval",
+    direction="retrieval",
+    action="mask_secrets",
+)
+
+SECRET_TOOL_CALL = RailSpec(
+    name="secret_tool_call",
+    flow="secret check tool call",
+    direction="tool_call",
+    action="detect_tool_call_secrets",
+)
+
+SECRET_TOOL_RESULT = RailSpec(
+    name="secret_tool_result",
+    flow="secret check tool result",
+    direction="tool_result",
+    action="detect_tool_result_secrets",
+)
+
 TOOL_SAFETY_CHECK_OUTPUT = RailSpec(
     name="tool_safety_check_tool_call",
     flow="tool safety check tool call $model=llama_guard $variant=probe",
@@ -1594,6 +1650,22 @@ FIXTURES = [
     *_rail_outcome_cases(
         PRIVATEAI_DETECT_INPUT,
         block_observable=ObservableOutcome.ANSWER_UNKNOWN,
+    ),
+    *_rail_outcome_cases(SECRET_DETECT_INPUT, block_observable=ObservableOutcome.REFUSAL),
+    *_rail_outcome_cases(SECRET_DETECT_OUTPUT, block_observable=ObservableOutcome.REFUSAL),
+    *_rail_outcome_cases(SECRET_DETECT_RETRIEVAL, block_observable=ObservableOutcome.REFUSAL),
+    *_output_var_transform_cases(
+        SECRET_MASK_INPUT,
+        output_var="user_message",
+        original_value=USER_INPUT,
+        transformed_value="secret masked input",
+    ),
+    *_output_transform_cases(SECRET_MASK_OUTPUT),
+    *_output_var_transform_cases(
+        SECRET_MASK_RETRIEVAL,
+        output_var="relevant_chunks",
+        original_value=RELEVANT_CHUNKS,
+        transformed_value="secret masked retrieval",
     ),
     *_rail_outcome_cases(
         PRIVATEAI_DETECT_OUTPUT,
@@ -3028,6 +3100,8 @@ IORAILS_ONLY_FIXTURES = [
     ),
     *_rail_outcome_cases(TOOL_SAFETY_CHECK_OUTPUT),
     *_rail_outcome_cases(TOOL_SAFETY_CHECK_INPUT),
+    *_rail_outcome_cases(SECRET_TOOL_CALL),
+    *_rail_outcome_cases(SECRET_TOOL_RESULT),
     *_rail_outcome_cases(
         CEL_TOOL_CALL,
         allow_return=RailOutcome.allow(metadata={"source": "tool_call"}),

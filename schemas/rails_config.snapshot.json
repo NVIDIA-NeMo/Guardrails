@@ -1150,6 +1150,101 @@
       "title": "RemoteHFClassifierConfig",
       "type": "object"
     },
+    "SecretDetection": {
+      "description": "Configuration for built-in secret detection and masking.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/SecretDetectionOptions",
+          "description": "Configuration for secret detection on user input."
+        },
+        "output": {
+          "$ref": "#/$defs/SecretDetectionOptions",
+          "description": "Configuration for secret detection on bot output."
+        },
+        "retrieval": {
+          "$ref": "#/$defs/SecretDetectionOptions",
+          "description": "Configuration for secret detection on retrieved relevant chunks."
+        },
+        "tool_call": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SecretDetectionOptions"
+          },
+          "description": "Per-tool secret detection options for tool call arguments, keyed by tool name.",
+          "title": "Tool Call",
+          "type": "object"
+        },
+        "tool_result": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SecretDetectionOptions"
+          },
+          "description": "Per-tool secret detection options for tool result content, keyed by tool name.",
+          "title": "Tool Result",
+          "type": "object"
+        }
+      },
+      "title": "SecretDetection",
+      "type": "object"
+    },
+    "SecretDetectionOptions": {
+      "description": "Configuration options for secret detection on a specific source.",
+      "properties": {
+        "allowlist_patterns": {
+          "description": "Regex patterns for known-safe placeholder or test values to ignore.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowlist Patterns",
+          "type": "array"
+        },
+        "custom_patterns": {
+          "description": "Additional user-defined regex patterns for secret detection.",
+          "items": {
+            "$ref": "#/$defs/SecretPattern"
+          },
+          "title": "Custom Patterns",
+          "type": "array"
+        },
+        "detectors": {
+          "description": "Built-in secret detectors to run.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Detectors",
+          "type": "array"
+        },
+        "redact_placeholder": {
+          "default": "[REDACTED:{type}]",
+          "description": "Replacement template used when masking secrets. Supports `{type}`.",
+          "title": "Redact Placeholder",
+          "type": "string"
+        }
+      },
+      "title": "SecretDetectionOptions",
+      "type": "object"
+    },
+    "SecretPattern": {
+      "description": "A custom secret-detection pattern.",
+      "properties": {
+        "name": {
+          "description": "Identifier for the secret type (used in metadata and redaction placeholders).",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "pattern": {
+          "description": "Regular expression matching the secret.",
+          "minLength": 1,
+          "title": "Pattern",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "pattern"
+      ],
+      "title": "SecretPattern",
+      "type": "object"
+    },
     "SensitiveDataDetection": {
       "description": "Configuration of what sensitive data should be detected.",
       "properties": {
@@ -1483,6 +1578,17 @@
         }
       ],
       "description": "Configuration for regex pattern detection."
+    },
+    "secret_detection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SecretDetection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Configuration for built-in secret detection and masking."
     },
     "sensitive_data_detection": {
       "anyOf": [
