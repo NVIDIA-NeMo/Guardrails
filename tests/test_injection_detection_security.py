@@ -98,6 +98,59 @@ async def test_prefix_does_not_suppress_detection(module, text, rule, action):
 @pytest.mark.parametrize(
     "text",
     [
+        "<script >alert(1)</script >",
+        "<img src=x onerror=alert(1)>",
+        "<body onload=alert(1)>",
+    ],
+)
+async def test_xss_tag_variants_are_detected(text, action):
+    outcome = await injection_detection(text, injection_config(["xss"], action))
+
+    assert outcome.is_blocked or outcome.is_transform
+    assert outcome.metadata["is_injection"] is True
+    assert "markdown_xss" in outcome.metadata["detections"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["reject", "omit"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1 UNION SELECT password FROM users",
+        "1 UNION ALL SELECT username, password FROM users",
+    ],
+)
+async def test_union_select_is_detected(text, action):
+    outcome = await injection_detection(text, injection_config(["sqli"], action))
+
+    assert outcome.is_blocked or outcome.is_transform
+    assert outcome.metadata["is_injection"] is True
+    assert "sql_injection" in outcome.metadata["detections"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["reject", "omit"])
+@pytest.mark.parametrize(
+    ("module", "text"),
+    [
+        ("xss", "on error, retry the request once"),
+        ("sqli", "The union selected a new leader last week."),
+    ],
+)
+async def test_benign_event_handler_and_union_prose_are_allowed(module, text, action):
+    outcome = await injection_detection(text, injection_config([module], action))
+
+    assert not outcome.is_blocked
+    assert not outcome.is_transform
+    assert outcome.metadata["is_injection"] is False
+    assert outcome.metadata["detections"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["reject", "omit"])
+@pytest.mark.parametrize(
+    "text",
+    [
         "Most importantly, consider the cost.",
         "The cost is important, and the cost can change.",
         "The requests are important, and more requests may follow.",
