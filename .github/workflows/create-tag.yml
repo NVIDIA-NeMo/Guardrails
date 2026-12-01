@@ -17,7 +17,7 @@ jobs:
         # zizmor: ignore[artipacked] -- this job pushes the release tag with
         # `git push origin`, which needs the checkout's persisted credentials;
         # the job uploads no artifacts, so the token is not exposed.
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: develop
           fetch-depth: 0
