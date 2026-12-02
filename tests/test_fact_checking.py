@@ -25,6 +25,7 @@ from nemoguardrails.actions.actions import ActionResult, action
 from nemoguardrails.actions_server import actions_server
 from nemoguardrails.http import HTTPResponse
 from nemoguardrails.library.factchecking.align_score.request import alignscore_request
+from nemoguardrails.manifests import all_rail_manifests, iter_manifest_import_refs
 from nemoguardrails.testing import RecordingHTTPClient
 from tests.utils import TestChat
 
@@ -91,6 +92,25 @@ def test_alignscore_request_is_not_a_registered_action():
     dispatcher = ActionDispatcher(load_all_actions=True)
 
     assert "alignscore request" not in dispatcher.registered_actions
+
+
+def test_alignscore_request_is_not_decorated_as_an_action():
+    """The AlignScore HTTP helper carries no `@action` metadata, so it is an action under no name."""
+    assert not hasattr(alignscore_request, "action_meta")
+
+
+def test_no_rail_manifest_references_alignscore_request():
+    """No rail manifest references the AlignScore HTTP helper as an action target, under any name."""
+    helper_target = "nemoguardrails.library.factchecking.align_score.request:alignscore_request"
+
+    referencing_manifests = [
+        manifest.name
+        for manifest in all_rail_manifests().values()
+        for ref in iter_manifest_import_refs(manifest)
+        if ref.target == helper_target
+    ]
+
+    assert referencing_manifests == []
 
 
 def test_actions_server_does_not_run_alignscore_request(httpx_mock):
