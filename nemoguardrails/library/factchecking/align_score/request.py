@@ -16,13 +16,12 @@
 import logging
 from typing import Optional
 
-from nemoguardrails.actions import action
 from nemoguardrails.http import HTTPClient, http_call
 
 log = logging.getLogger(__name__)
 
 
-@action(name="alignscore request")
+# Deliberately not an @action: the endpoint must come from the rail config, not from an action caller.
 async def alignscore_request(
     api_url: str = "http://localhost:5000/alignscore_large",
     evidence: Optional[list] = None,
