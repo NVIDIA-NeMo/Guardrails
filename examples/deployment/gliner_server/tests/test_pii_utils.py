@@ -402,6 +402,21 @@ class TestCreateTextChunks:
         assert isinstance(chunks, list)
         assert isinstance(offsets, list)
 
+    @pytest.mark.parametrize(
+        ("chunk_length", "overlap", "message"),
+        [
+            pytest.param(16, 16, "overlap must be less than chunk_length", id="overlap-equals-chunk-length"),
+            pytest.param(16, 17, "overlap must be less than chunk_length", id="overlap-above-chunk-length"),
+            pytest.param(0, 0, "chunk_length must be positive", id="zero-chunk-length"),
+            pytest.param(0, -5, "chunk_length must be positive", id="zero-chunk-length-negative-overlap"),
+            pytest.param(10, -10, "overlap must be nonnegative", id="negative-overlap"),
+        ],
+    )
+    def test_rejects_invalid_chunking(self, chunk_length, overlap, message):
+        """Invalid chunking parameters raise ValueError instead of looping forever or skipping text."""
+        with pytest.raises(ValueError, match=message):
+            create_text_chunks("A" * 50, chunk_length=chunk_length, overlap=overlap)
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
