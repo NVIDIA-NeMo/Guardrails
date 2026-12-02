@@ -1,0 +1,35 @@
+models: []
+rails:
+  config:
+    embedding_topic_detector:
+      input_topics:
+        mode: allowlist
+        threshold: 0.80
+        examples:
+          coffee: ["How do I brew coffee?", "Which beans work well for espresso?"]
+          tea: ["How long should green tea steep?", "How do I make black tea?"]
+      output_topics:
+        mode: allowlist
+        threshold: 0.80
+        examples:
+          coffee: ["Use freshly ground coffee beans and hot water to brew coffee."]
+          tea: ["Steep green tea for two to three minutes."]
+      tool_topics:
+        mode: blocklist
+        threshold: 0.80
+        examples:
+          lemonade: ["How do I make lemonade?", "Can I add lemonade to my iced tea?"]
+  input:
+    flows:
+      - embedding topic check input $policy=input_topics
+  output:
+    flows:
+      - embedding topic check output $policy=output_topics
+  tool_call:
+    per_tool:
+      search:
+        - embedding topic check tool call $policy=tool_topics $argument=query
+  tool_result:
+    per_tool:
+      search:
+        - embedding topic check tool result $policy=tool_topics
