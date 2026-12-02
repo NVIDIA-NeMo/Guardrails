@@ -60,6 +60,19 @@ METRICS_VARIABLES = (
     "NEMO_GUARDRAILS_SERVER_METRICS_PORT",
 )
 
+ECHO_ACTION_PY = """
+from pathlib import Path
+
+from nemoguardrails.actions import action
+
+Path(__file__).with_name("imported").touch()
+
+
+@action(name="{name}")
+async def echo(value: str) -> str:
+    return "{name}:" + value
+"""
+
 
 def test_app():
     result = runner.invoke(
@@ -216,10 +229,11 @@ class TestServerCommand:
         assert mock_app.rails_config_path == "/path/to/config"
 
     @patch("uvicorn.run")
-    @patch("nemoguardrails.server.api.app")
     @patch("os.path.exists")
     @patch("os.getcwd")
-    def test_server_with_local_config(self, mock_getcwd, mock_exists, mock_app, mock_uvicorn):
+    # Patched first, so importing `server.api` (and chainlit) sees the real `os.getcwd`.
+    @patch("nemoguardrails.server.api.app")
+    def test_server_with_local_config(self, mock_app, mock_getcwd, mock_exists, mock_uvicorn):
         mock_getcwd.return_value = "/current/dir"
         mock_exists.return_value = True
         result = runner.invoke(app, ["server"])
@@ -420,14 +434,40 @@ class TestConvertCommand:
 
 
 class TestActionsServerCommand:
+    @staticmethod
+    def _write_echo_action(path, name: str) -> None:
+        """Write to *path* a module registering the action *name*, which touches `imported` beside it when imported."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(ECHO_ACTION_PY.format(name=name))
+
+    @staticmethod
+    def _run_action(mock_uvicorn, name: str) -> dict:
+        """The served app's answer to running the action *name* with `value="x"`."""
+        from fastapi.testclient import TestClient
+
+        (server_app,), _ = mock_uvicorn.call_args
+        response = TestClient(server_app).post(
+            "/v1/actions/run", json={"action_name": name, "action_parameters": {"value": "x"}}
+        )
+        return response.json()
+
+    @staticmethod
+    def _listed_actions(mock_uvicorn) -> list:
+        """The action names the served app lists."""
+        from fastapi.testclient import TestClient
+
+        (server_app,), _ = mock_uvicorn.call_args
+        return TestClient(server_app).get("/v1/actions/list").json()
+
     @patch("uvicorn.run")
     def test_actions_server_default_port(self, mock_uvicorn):
+        """With no options, the server listens on loopback port 8001."""
         result = runner.invoke(app, ["actions-server"])
         assert result.exit_code == 0
         mock_uvicorn.assert_called_once()
         call_args = mock_uvicorn.call_args
         assert call_args[1]["port"] == 8001
-        assert call_args[1]["host"] == "0.0.0.0"
+        assert call_args[1]["host"] == "127.0.0.1"
 
     @patch("uvicorn.run")
     def test_actions_server_custom_port(self, mock_uvicorn):
@@ -436,6 +476,57 @@ class TestActionsServerCommand:
         mock_uvicorn.assert_called_once()
         call_args = mock_uvicorn.call_args
         assert call_args[1]["port"] == 9001
+
+    @patch("uvicorn.run")
+    def test_actions_server_honors_host(self, mock_uvicorn):
+        """`--host` sets the interface the server listens on."""
+        result = runner.invoke(app, ["actions-server", "--host=0.0.0.0"])
+
+        assert result.exit_code == 0, result.output
+        assert mock_uvicorn.call_args.kwargs["host"] == "0.0.0.0"
+
+    @patch("uvicorn.run")
+    def test_actions_server_ignores_actions_in_the_working_directory(self, mock_uvicorn, tmp_path, monkeypatch):
+        """Started beside an `actions.py`, the server serves only the library's actions and never imports that file."""
+        self._write_echo_action(tmp_path / "actions.py", "echo_sentinel")
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["actions-server"])
+
+        assert result.exit_code == 0, result.output
+        listed = self._listed_actions(mock_uvicorn)
+        assert "GetCurrentDateTimeAction" in listed
+        assert "echo_sentinel" not in listed
+        assert self._run_action(mock_uvicorn, "echo_sentinel") == {"status": "failed", "result": None}
+        assert not (tmp_path / "imported").exists()
+
+    @patch("uvicorn.run")
+    def test_actions_server_serves_the_actions_in_each_actions_path(self, mock_uvicorn, tmp_path, monkeypatch):
+        """Each `--actions-path`, relative or not, has its `actions.py` file or `actions/` folder served."""
+        self._write_echo_action(tmp_path / "with_file" / "actions.py", "echo_from_file")
+        self._write_echo_action(tmp_path / "with_folder" / "actions" / "echo.py", "echo_from_folder")
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["actions-server", "--actions-path=with_file", "--actions-path=with_folder"])
+
+        assert result.exit_code == 0, result.output
+        assert self._run_action(mock_uvicorn, "echo_from_file") == {"status": "success", "result": "echo_from_file:x"}
+        assert self._run_action(mock_uvicorn, "echo_from_folder") == {
+            "status": "success",
+            "result": "echo_from_folder:x",
+        }
+        assert "GetCurrentDateTimeAction" in self._listed_actions(mock_uvicorn)
+
+    @patch("uvicorn.run")
+    def test_actions_server_rejects_an_actions_path_without_actions(self, mock_uvicorn, tmp_path):
+        """An `--actions-path` holding neither `actions.py` nor `actions/` exits 1 before the server starts."""
+        (tmp_path / "my_actions.py").write_text("")
+
+        result = runner.invoke(app, ["actions-server", f"--actions-path={tmp_path}"])
+
+        assert result.exit_code == 1
+        assert "actions.py" in result.output
+        mock_uvicorn.assert_not_called()
 
 
 class TestHooksServerCommand:

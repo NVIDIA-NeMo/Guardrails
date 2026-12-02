@@ -117,6 +117,19 @@ Other commands such as `chat`, `actions-server`, `convert`, or `eval` do not ser
 This means Docker would report the container as `unhealthy`.
 Add `--no-healthcheck` to `docker run` whenever the container does not run the server, as shown in the `chat` example above.
 
+The `actions-server` command listens on `127.0.0.1` by default, which a published container port cannot reach.
+Pass `--host 0.0.0.0`, and pass `--actions-path` with the directory where you mount your actions:
+
+```bash
+docker run \
+  --no-healthcheck \
+  -p 8001:8001 \
+  -v </path/to/local/actions/>:/actions \
+  nemoguardrails actions-server --host 0.0.0.0 --actions-path /actions
+```
+
+The actions server does not authenticate requests, so restrict which callers can reach the published port.
+
 ## Container Health Check
 
 The image defines a Docker `HEALTHCHECK` that probes the server's liveness endpoint, so `docker ps` and orchestrators can report container health.
