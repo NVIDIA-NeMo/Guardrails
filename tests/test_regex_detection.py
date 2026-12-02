@@ -778,10 +778,9 @@ async def test_detect_tool_result_regex_pattern_rejects_invalid_source():
 async def test_detect_tool_call_regex_pattern_allows_when_regex_detection_section_absent():
     """No `regex_detection` section at all: fails open.
 
-    `RailsConfig` always populates `regex_detection` via a Pydantic default_factory, so
+    `RailsConfig` populates an absent `regex_detection` via a Pydantic default_factory, so
     this hits the same "no pattern group for this tool" branch as an unconfigured tool
-    name. There is no separate `regex_config is None` branch, since it would be
-    unreachable through any real config.
+    name. An explicit `regex_detection: null` is covered separately.
     """
     config = RailsConfig.from_content(yaml_content="models: []", colang_content="")
 
@@ -909,3 +908,157 @@ async def test_detect_tool_result_regex_pattern_allows_empty_content():
 
     assert result.is_blocked is False
     assert result.metadata["is_match"] is False
+
+
+TOOL_PATTERNS = {
+    "tool_call": {
+        "run_sql": {"patterns": [r"DROP\s+TABLE"]},
+        "search": {"patterns": [r"^rm ", "café", r'^\{"q": ""\}$']},
+    },
+    "tool_result": {"run_sql": {"patterns": [r"ssn:\s*\d{3}-\d{2}-\d{4}"]}},
+}
+
+
+def _tool_patterns_config(regex_detection: dict | None) -> RailsConfig:
+    return RailsConfig.from_content(config={"models": [], "rails": {"config": {"regex_detection": regex_detection}}})
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("argument_name", [None, "query"])
+@pytest.mark.parametrize(
+    "query",
+    ["DROP TABLE users", "DROP\tTABLE users", "DROP\nTABLE users", "DROP\r\n  TABLE users"],
+    ids=["space", "tab", "newline", "crlf"],
+)
+async def test_tool_call_whitespace_pattern_matches_raw_argument_value(query, argument_name):
+    """A `\\s` in a tool call pattern matches a tab or line break in an argument value, as it does on the input rail."""
+    result = await detect_tool_call_regex_pattern(
+        source="tool_call",
+        tool_call=_tool_call("run_sql", {"query": query, "request_id": "r-1"}),
+        tool_definition=_permissive_tool("run_sql"),
+        config=_tool_patterns_config(TOOL_PATTERNS),
+        argument_name=argument_name,
+    )
+
+    assert (result.is_blocked, result.metadata["detections"]) == (True, [r"DROP\s+TABLE"])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments, detections",
+    [
+        ({"q": "rm -rf /"}, ["^rm "]),
+        ({"q": "select café"}, ["café"]),
+        ({"q": "notes", "filters": [{"term": "rm -rf /"}]}, ["^rm "]),
+        ({"q": "notes", "options": {"rm -rf /": True}}, ["^rm "]),
+        ({"q": ""}, [r'^\{"q": ""\}$']),
+        ({"q": "please rm -rf /"}, []),
+        ({"q": "select tea"}, []),
+    ],
+    ids=["anchored", "non-ascii", "nested-value", "dict-key", "json-text", "anchor-mid-value", "no-match"],
+)
+async def test_tool_call_pattern_matches_each_string_and_the_json_text(arguments, detections):
+    """A tool call pattern matches each string key or value at any depth, and still matches the arguments as JSON."""
+    result = await detect_tool_call_regex_pattern(
+        source="tool_call",
+        tool_call=_tool_call("search", arguments),
+        tool_definition=_permissive_tool("search"),
+        config=_tool_patterns_config(TOOL_PATTERNS),
+    )
+
+    assert (result.is_blocked, result.metadata["detections"]) == (bool(detections), detections)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_id", ["DROP\tTABLE users", "DROP\nTABLE users"], ids=["tab", "newline"])
+async def test_tool_call_scoped_argument_ignores_raw_values_of_other_arguments(request_id):
+    """`$argument=query` keeps the string values of the other arguments away from the patterns."""
+    result = await detect_tool_call_regex_pattern(
+        source="tool_call",
+        tool_call=_tool_call("run_sql", {"query": "SELECT 1", "request_id": request_id}),
+        tool_definition=_permissive_tool("run_sql"),
+        config=_tool_patterns_config(TOOL_PATTERNS),
+        argument_name="query",
+    )
+
+    assert result.is_blocked is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        "ssn:\n123-45-6789",
+        [{"type": "text", "text": "ssn:\n123-45-6789"}],
+        [{"type": "text", "text": "rows: 3"}, {"type": "text", "text": "ssn:\t123-45-6789"}],
+    ],
+    ids=["string", "content-part", "second-content-part"],
+)
+async def test_tool_result_pattern_matches_raw_text_of_content_parts(content):
+    """A tool result pattern matches the text inside content parts as it matches a plain-string result."""
+    result = await detect_tool_result_regex_pattern(
+        source="tool_result",
+        tool_call=_tool_call("run_sql", {}),
+        tool_result=ToolResult(call_id="call_1", name="run_sql", content=content),
+        config=_tool_patterns_config(TOOL_PATTERNS),
+    )
+
+    assert (result.is_blocked, result.metadata["detections"]) == (True, [r"ssn:\s*\d{3}-\d{2}-\d{4}"])
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tool_result_allows_content_parts_without_a_match():
+    """Content parts whose text matches no pattern are allowed."""
+    result = await detect_tool_result_regex_pattern(
+        source="tool_result",
+        tool_call=_tool_call("run_sql", {}),
+        tool_result=ToolResult(call_id="call_1", name="run_sql", content=[{"type": "text", "text": "rows: 3"}]),
+        config=_tool_patterns_config(TOOL_PATTERNS),
+    )
+
+    assert result.is_blocked is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tool_result_plain_string_is_not_matched_as_json():
+    """A plain-string tool result is matched on its own text, never on its JSON encoding."""
+    result = await detect_tool_result_regex_pattern(
+        source="tool_result",
+        tool_call=_tool_call("run_sql", {}),
+        tool_result=ToolResult(call_id="call_1", name="run_sql", content="rows: 3"),
+        config=_tool_patterns_config({"tool_result": {"run_sql": {"patterns": ['^"']}}}),
+    )
+
+    assert result.is_blocked is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tool_call_rail_raises_when_regex_detection_is_null():
+    """An explicit `regex_detection: null` makes the tool call rail fail, so the call is refused, not allowed."""
+    with pytest.raises(ValueError, match="regex_detection is null"):
+        await detect_tool_call_regex_pattern(
+            source="tool_call",
+            tool_call=_tool_call("run_sql", {"query": "DROP TABLE users"}),
+            tool_definition=_permissive_tool("run_sql"),
+            config=_tool_patterns_config(None),
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tool_result_rail_raises_when_regex_detection_is_null():
+    """An explicit `regex_detection: null` makes the tool result rail fail, so the result is refused, not allowed."""
+    with pytest.raises(ValueError, match="regex_detection is null"):
+        await detect_tool_result_regex_pattern(
+            source="tool_result",
+            tool_call=_tool_call("run_sql", {}),
+            tool_result=ToolResult(call_id="call_1", name="run_sql", content="ssn: 123-45-6789"),
+            config=_tool_patterns_config(None),
+        )
