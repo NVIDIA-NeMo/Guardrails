@@ -17,9 +17,12 @@ import json
 import os
 
 import pytest
+from fastapi.testclient import TestClient
 
 from nemoguardrails import RailsConfig
+from nemoguardrails.actions.action_dispatcher import ActionDispatcher
 from nemoguardrails.actions.actions import ActionResult, action
+from nemoguardrails.actions_server import actions_server
 from nemoguardrails.http import HTTPResponse
 from nemoguardrails.library.factchecking.align_score.request import alignscore_request
 from nemoguardrails.testing import RecordingHTTPClient
@@ -81,6 +84,61 @@ async def test_alignscore_request_returns_none_without_score():
     result = await alignscore_request(evidence=["evidence"], response="claim", http_client=client)
 
     assert result is None
+
+
+def test_alignscore_request_is_not_a_registered_action():
+    """The AlignScore HTTP helper is not registered as an action, so no caller can choose its URL."""
+    dispatcher = ActionDispatcher(load_all_actions=True)
+
+    assert "alignscore request" not in dispatcher.registered_actions
+
+
+def test_actions_server_does_not_run_alignscore_request(httpx_mock):
+    """The actions server rejects `alignscore request` without sending a request to the caller's URL."""
+    httpx_mock.add_response(json={}, is_optional=True)
+
+    with TestClient(actions_server.app) as client:
+        response = client.post(
+            "/v1/actions/run",
+            json={
+                "action_name": "alignscore request",
+                "action_parameters": {
+                    "api_url": "http://caller-chosen.example/score",
+                    "evidence": ["The sky is blue."],
+                    "response": "The sky is red.",
+                },
+            },
+        )
+
+    assert httpx_mock.get_requests() == []
+    assert response.json() == {"status": "failed", "result": None}
+
+
+def test_colang_flow_cannot_execute_alignscore_request(httpx_mock):
+    """A Colang 1.0 flow that executes `alignscore request` gets the action-not-found error and sends no request."""
+    httpx_mock.add_response(json={}, is_optional=True)
+    config = RailsConfig.from_content(
+        """
+        define user express greeting
+            "hello"
+
+        define flow
+            user express greeting
+            $score = execute alignscore request(api_url="http://caller-chosen.example/score", evidence=["The sky is blue."], response="The sky is red.")
+            bot express greeting
+        """
+    )
+    chat = TestChat(
+        config,
+        llm_completions=[
+            "  express greeting",
+            '  "Hello!"',
+        ],
+    )
+
+    chat >> "hello there!"
+    chat << "Action 'alignscore request' not found."
+    assert httpx_mock.get_requests() == []
 
 
 def build_kb():
