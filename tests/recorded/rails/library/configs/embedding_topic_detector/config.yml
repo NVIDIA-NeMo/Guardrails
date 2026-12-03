@@ -1,0 +1,13 @@
+models: []
+rails:
+  config:
+    embedding_topic_detector:
+      default:
+        threshold: 0.8
+        examples:
+          drinks:
+          - coffee
+          - tea
+  input:
+    flows:
+    - embedding topic check input $policy=default
