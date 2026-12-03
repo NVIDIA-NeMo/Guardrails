@@ -290,6 +290,12 @@ The server checks the following, in order:
 
 1. **The engine builds, and the metrics exporter starts**, when you request one.
    For the exporter's messages, refer to [Prometheus and Grafana: Troubleshooting](/observability/metrics/server-prometheus-grafana#troubleshooting).
+   A [request limit](#request-limits) set to anything but a positive integer stops the engine from building:
+
+    ```text
+    The hooks server can't build its engine: IORAILS_MAX_QUEUE must be a positive integer, got 'abc'
+    ```
+
 1. **The engine starts, and the server binds its port.**
    An engine that fails to start ends the server with `Application startup failed` and a traceback.
 
@@ -337,6 +343,20 @@ A [tool safety check](/configure-guardrails/guardrail-catalog/tool-safety-check)
 
 A request the server answers before checking a call gets no such line: a `422` for a malformed request, a `503` when the admission queue is full, or a `500` for an unexpected error.
 The server's error handlers log those in their own format.
+
+## Request Limits
+
+The hooks server checks calls on one `IORails` instance, which runs up to `IORAILS_MAX_WORKERS` checks at once and queues up to `IORAILS_MAX_QUEUE` more.
+When the queue is full, the server answers `503` with the error code `queue_full`, as described in [Results and Errors](/run-guardrailed-inference/using-hooks-server/results-and-errors#errors).
+Only calls that run per-tool rails take a place in the queue.
+The hooks server never streams, so `IORAILS_MAX_STREAMS` has no effect.
+For the variables and their defaults, refer to [IORails Request Limits](/run-guardrailed-inference/using-fastapi-server/run-guardrails-server#iorails-request-limits).
+
+The engine logs the limits it uses when the server starts:
+
+```text
+INFO:nemoguardrails.guardrails.iorails:IORails started with admission limits IORAILS_MAX_QUEUE=256 IORAILS_MAX_WORKERS=256 IORAILS_MAX_STREAMS=256
+```
 
 ## Metrics
 

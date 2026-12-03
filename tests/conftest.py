@@ -92,6 +92,13 @@ def reset_explain_info_var():
 
 
 @pytest.fixture(autouse=True)
+def unset_iorails_limit_env_vars(monkeypatch):
+    """Run every test with the IORAILS_MAX_* limits at their defaults, whatever the shell exports."""
+    for env_var in ("IORAILS_MAX_QUEUE", "IORAILS_MAX_WORKERS", "IORAILS_MAX_STREAMS"):
+        monkeypatch.delenv(env_var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def use_deterministic_embeddings_for_default_fastembed(monkeypatch, request):
     if request.node.get_closest_marker("real_embeddings") or any(
         os.environ.get(name) for name in _REAL_EMBEDDING_ENV_VARS

@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 title: "Run the Guardrails Server"
 sidebar-title: "Run the Server"
-description: "Start the Guardrails API server, configure CORS, and enable auto-reload."
-keywords: ["NeMo Guardrails server", "nemoguardrails server", "Guardrails API", "CORS configuration", "auto-reload"]
+description: "Start the Guardrails API server, configure CORS, set IORails request limits, and enable auto-reload."
+keywords: ["NeMo Guardrails server", "nemoguardrails server", "Guardrails API", "CORS configuration", "auto-reload", "IORails request limits", "IORAILS_MAX_WORKERS", "IORAILS_MAX_QUEUE", "IORAILS_MAX_STREAMS"]
 content:
   type: "tutorial"
 ---
@@ -244,6 +244,48 @@ curl http://localhost:8000/v1/health
 The check is intentionally shallow: it reflects only that the server process is up, and does not verify guardrails configurations, the model provider, or any datastore.
 Use this endpoint rather than `GET /` for health probes, because `GET /` redirects to the chat UI when the UI is enabled.
 When the server runs behind a path prefix (`--prefix`), the endpoints are served at `<prefix>/v1/health` and `<prefix>/healthz`.
+
+## IORails Request Limits
+
+When the server runs a configuration on the `IORails` engine, the engine limits how many requests it handles at once and rejects the rest with a retryable `503` response that carries a `Retry-After` header.
+Set the following environment variables to size the limits for your traffic and infrastructure, for example from a Kubernetes ConfigMap.
+`LLMRails` has no such limits and ignores the variables.
+
+| Environment Variable | Description | Default |
+| --- | --- | --- |
+| `IORAILS_MAX_WORKERS` | The number of non-streaming chat completions and checks that run at once. | `256` |
+| `IORAILS_MAX_QUEUE` | The number of non-streaming requests that wait for a free worker. When the queue is full, the server returns `503` with the error code `queue_full`. | `256` |
+| `IORAILS_MAX_STREAMS` | The number of streaming chat completions that run at once. A streaming request never waits in a queue. When the limit is reached, the server returns `503` with the error code `streaming_capacity`. | `256` |
+
+```bash
+export IORAILS_MAX_WORKERS=64
+export IORAILS_MAX_QUEUE=512
+export IORAILS_MAX_STREAMS=32
+NEMO_GUARDRAILS_IORAILS_ENGINE=1 nemoguardrails server --config ./config
+```
+
+The limits apply to each `IORails` instance, not to the server as a whole.
+The server creates one instance for each configuration and requested model, so a server that serves two configurations can run twice as many requests at once.
+Each server process, such as each pod, has its own instances.
+
+An instance starts when the first request for its configuration arrives, and logs the limits it uses:
+
+```text
+2026-12-03 10:34:13 INFO: IORails started with admission limits IORAILS_MAX_QUEUE=512 IORAILS_MAX_WORKERS=64 IORAILS_MAX_STREAMS=32
+```
+
+Each value must be a positive integer.
+A variable set to an empty value logs a warning and keeps the default.
+Any other value, such as `0` or `abc`, stops the configuration from loading.
+Requests that use the configuration then fail, and the server logs an error that names the variable and its value:
+
+```text
+ERROR:nemoguardrails.server.api:IORAILS_MAX_WORKERS must be a positive integer, got '0'
+```
+
+The health check still passes, because it does not load configurations.
+
+To see how close a deployment runs to the limits, use the [saturation metrics](/observability/metrics/reference#saturation-metrics).
 
 ## Metrics
 
