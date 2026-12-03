@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import logging
 import re
 from unittest.mock import patch
@@ -20,7 +21,11 @@ from unittest.mock import patch
 import pytest
 
 from nemoguardrails import Guardrails
-from nemoguardrails.exceptions import ConfigurationError, StreamingCapacityExceededError
+from nemoguardrails.exceptions import (
+    ConfigurationError,
+    NonStreamingWorkQueueFullError,
+    StreamingCapacityExceededError,
+)
 from nemoguardrails.guardrails.engine_registry import EngineRegistry
 from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.rails.llm.config import RailsConfig
@@ -28,6 +33,7 @@ from tests.guardrails.async_helpers import saturate_stream_semaphore
 from tests.guardrails.test_data import NEMOGUARDS_CONFIG
 
 LIMIT_ENV_VARS = ("IORAILS_MAX_QUEUE", "IORAILS_MAX_WORKERS", "IORAILS_MAX_STREAMS")
+LIMIT_MINIMUMS = {"IORAILS_MAX_QUEUE": 0, "IORAILS_MAX_WORKERS": 1, "IORAILS_MAX_STREAMS": 1}
 
 _INPUT_ONLY_CONFIG = {**NEMOGUARDS_CONFIG, "rails": {**NEMOGUARDS_CONFIG["rails"], "output": {"flows": []}}}
 
@@ -43,10 +49,21 @@ def _build_iorails(config: dict = NEMOGUARDS_CONFIG) -> IORails:
     return IORails(RailsConfig.from_content(config=config))
 
 
+def _gated_generate(release: asyncio.Event):
+    """Build a stand-in for IORails._do_generate that waits for *release*."""
+
+    async def gated_generate(messages, req_id, request_span=None, **kwargs):
+        await release.wait()
+        return {"role": "assistant", "content": "done"}
+
+    return gated_generate
+
+
 def _effective_limits(iorails: IORails) -> tuple[int, int, int]:
-    """Return the queue size, worker count and stream permits a started IORails enforces."""
+    """Return the queue size, worker count and stream permits a started, idle IORails enforces."""
     queue = iorails._generate_async_queue
-    return queue._queue.maxsize, len(queue._workers), iorails._stream_semaphore._value
+    workers = len(queue._workers)
+    return queue._slots._value - workers, workers, iorails._stream_semaphore._value
 
 
 @pytest.mark.asyncio
@@ -67,6 +84,48 @@ async def test_variables_set_the_queue_workers_and_streams(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_burst_fills_idle_workers_before_the_queue(monkeypatch):
+    """With IORAILS_MAX_WORKERS=4 and IORAILS_MAX_QUEUE=1, five simultaneous requests are admitted and a sixth is rejected."""
+    monkeypatch.setenv("IORAILS_MAX_WORKERS", "4")
+    monkeypatch.setenv("IORAILS_MAX_QUEUE", "1")
+    release = asyncio.Event()
+    async with _build_iorails() as iorails:
+        iorails._do_generate = _gated_generate(release)
+        tasks = [
+            asyncio.create_task(iorails.generate_async(messages=[{"role": "user", "content": f"m{i}"}]))
+            for i in range(6)
+        ]
+        try:
+            with pytest.raises(NonStreamingWorkQueueFullError):
+                await tasks[5]
+            assert [task.done() for task in tasks[:5]] == [False] * 5
+        finally:
+            release.set()
+        assert len(await asyncio.gather(*tasks[:5])) == 5
+
+
+@pytest.mark.asyncio
+async def test_zero_queue_rejects_once_every_worker_is_busy(monkeypatch):
+    """IORAILS_MAX_QUEUE=0 admits one request per worker and rejects the next instead of queueing it."""
+    monkeypatch.setenv("IORAILS_MAX_WORKERS", "2")
+    monkeypatch.setenv("IORAILS_MAX_QUEUE", "0")
+    release = asyncio.Event()
+    async with _build_iorails() as iorails:
+        iorails._do_generate = _gated_generate(release)
+        tasks = [
+            asyncio.create_task(iorails.generate_async(messages=[{"role": "user", "content": f"m{i}"}]))
+            for i in range(3)
+        ]
+        try:
+            with pytest.raises(NonStreamingWorkQueueFullError):
+                await tasks[2]
+            assert [task.done() for task in tasks[:2]] == [False, False]
+        finally:
+            release.set()
+        assert len(await asyncio.gather(*tasks[:2])) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("env_var", LIMIT_ENV_VARS)
 @pytest.mark.parametrize("raw_value", ["", "   "])
 async def test_empty_variable_warns_and_keeps_the_default(monkeypatch, caplog, env_var, raw_value):
@@ -83,11 +142,20 @@ async def test_empty_variable_warns_and_keeps_the_default(monkeypatch, caplog, e
 
 
 @pytest.mark.parametrize("env_var", LIMIT_ENV_VARS)
-@pytest.mark.parametrize("raw_value", ["abc", "1.5", "0", "-5"])
+@pytest.mark.parametrize("raw_value", ["abc", "1.5", "-5"])
 def test_invalid_variable_raises_when_iorails_is_built(monkeypatch, env_var, raw_value):
-    """A value that isn't a positive integer raises ConfigurationError naming the variable and the value."""
+    """A value that isn't an integer at or above the variable's minimum raises ConfigurationError naming both."""
     monkeypatch.setenv(env_var, raw_value)
-    with pytest.raises(ConfigurationError, match=re.escape(f"{env_var} must be a positive integer, got {raw_value!r}")):
+    expected = f"{env_var} must be an integer of at least {LIMIT_MINIMUMS[env_var]}, got {raw_value!r}"
+    with pytest.raises(ConfigurationError, match=re.escape(expected)):
+        _build_iorails()
+
+
+@pytest.mark.parametrize("env_var", ["IORAILS_MAX_WORKERS", "IORAILS_MAX_STREAMS"])
+def test_zero_workers_or_streams_raises(monkeypatch, env_var):
+    """Zero workers or zero streams raises ConfigurationError naming the variable."""
+    monkeypatch.setenv(env_var, "0")
+    with pytest.raises(ConfigurationError, match=re.escape(f"{env_var} must be an integer of at least 1, got '0'")):
         _build_iorails()
 
 
@@ -95,7 +163,7 @@ def test_invalid_variable_raises_before_iorails_builds_its_engines(monkeypatch):
     """An invalid IORAILS_MAX_* value raises before IORails builds its engine registry."""
     monkeypatch.setenv("IORAILS_MAX_STREAMS", "abc")
     with patch("nemoguardrails.guardrails.iorails.EngineRegistry", wraps=EngineRegistry) as engine_registry:
-        with pytest.raises(ConfigurationError, match="IORAILS_MAX_STREAMS must be a positive integer"):
+        with pytest.raises(ConfigurationError, match="IORAILS_MAX_STREAMS must be an integer of at least 1"):
             _build_iorails()
     engine_registry.assert_not_called()
 
@@ -103,7 +171,7 @@ def test_invalid_variable_raises_before_iorails_builds_its_engines(monkeypatch):
 def test_invalid_variable_raises_through_guardrails(monkeypatch):
     """Guardrails raises on an invalid IORAILS_MAX_* value instead of falling back to LLMRails."""
     monkeypatch.setenv("IORAILS_MAX_WORKERS", "0")
-    with pytest.raises(ConfigurationError, match="IORAILS_MAX_WORKERS must be a positive integer"):
+    with pytest.raises(ConfigurationError, match="IORAILS_MAX_WORKERS must be an integer of at least 1"):
         Guardrails(RailsConfig.from_content(config=NEMOGUARDS_CONFIG))
 
 

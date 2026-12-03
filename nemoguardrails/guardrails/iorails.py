@@ -133,7 +133,7 @@ DEFAULT_MAX_STREAMS = 256
 class AdmissionLimits:
     """The request limits one IORails instance enforces, each overridable by an IORAILS_MAX_* environment variable."""
 
-    max_queue: int  # non-streaming requests waiting for a worker before submit raises QueueFull
+    max_queue: int  # non-streaming requests waiting for a busy worker; 0 rejects once every worker is busy
     max_workers: int  # worker tasks running non-streaming requests concurrently
     max_streams: int  # concurrent streams; streams have no queue and fail fast at this limit
 
@@ -141,14 +141,14 @@ class AdmissionLimits:
     def from_env(cls) -> "AdmissionLimits":
         """Read each limit from its environment variable, keeping the default when it is unset or empty."""
         return cls(
-            max_queue=_limit_from_env("IORAILS_MAX_QUEUE", DEFAULT_MAX_QUEUE),
-            max_workers=_limit_from_env("IORAILS_MAX_WORKERS", DEFAULT_MAX_WORKERS),
-            max_streams=_limit_from_env("IORAILS_MAX_STREAMS", DEFAULT_MAX_STREAMS),
+            max_queue=_limit_from_env("IORAILS_MAX_QUEUE", DEFAULT_MAX_QUEUE, minimum=0),
+            max_workers=_limit_from_env("IORAILS_MAX_WORKERS", DEFAULT_MAX_WORKERS, minimum=1),
+            max_streams=_limit_from_env("IORAILS_MAX_STREAMS", DEFAULT_MAX_STREAMS, minimum=1),
         )
 
 
-def _limit_from_env(env_var: str, default: int) -> int:
-    """Return *env_var* as a positive integer, or *default* when it is unset or empty."""
+def _limit_from_env(env_var: str, default: int, *, minimum: int) -> int:
+    """Return *env_var* as an integer of at least *minimum*, or *default* when it is unset or empty."""
     raw_value = os.environ.get(env_var)
     if raw_value is None:
         return default
@@ -158,9 +158,9 @@ def _limit_from_env(env_var: str, default: int) -> int:
     try:
         value = int(raw_value)
     except ValueError:
-        raise ConfigurationError(f"{env_var} must be a positive integer, got {raw_value!r}") from None
-    if value < 1:
-        raise ConfigurationError(f"{env_var} must be a positive integer, got {raw_value!r}")
+        raise ConfigurationError(f"{env_var} must be an integer of at least {minimum}, got {raw_value!r}") from None
+    if value < minimum:
+        raise ConfigurationError(f"{env_var} must be an integer of at least {minimum}, got {raw_value!r}")
     return value
 
 

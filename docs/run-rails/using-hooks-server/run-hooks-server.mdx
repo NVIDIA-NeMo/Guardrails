@@ -290,10 +290,11 @@ The server checks the following, in order:
 
 1. **The engine builds, and the metrics exporter starts**, when you request one.
    For the exporter's messages, refer to [Prometheus and Grafana: Troubleshooting](/observability/metrics/server-prometheus-grafana#troubleshooting).
-   A [request limit](#request-limits) set to anything but a positive integer stops the engine from building:
+   An empty [request limit](#request-limits) logs a warning and keeps the default.
+   Any other value outside a limit's range stops the engine from building:
 
     ```text
-    The hooks server can't build its engine: IORAILS_MAX_QUEUE must be a positive integer, got 'abc'
+    The hooks server can't build its engine: IORAILS_MAX_QUEUE must be an integer of at least 0, got 'abc'
     ```
 
 1. **The engine starts, and the server binds its port.**

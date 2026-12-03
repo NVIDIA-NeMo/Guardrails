@@ -254,8 +254,11 @@ Set the following environment variables to size the limits for your traffic and 
 | Environment Variable | Description | Default |
 | --- | --- | --- |
 | `IORAILS_MAX_WORKERS` | The number of non-streaming chat completions and checks that run at once. | `256` |
-| `IORAILS_MAX_QUEUE` | The number of non-streaming requests that wait for a free worker. When the queue is full, the server returns `503` with the error code `queue_full`. | `256` |
+| `IORAILS_MAX_QUEUE` | The number of non-streaming requests that wait for a free worker. When the queue is full, the server returns `503` with the error code `queue_full`. Set it to `0` to reject a request as soon as every worker is busy. | `256` |
 | `IORAILS_MAX_STREAMS` | The number of streaming chat completions that run at once. A streaming request never waits in a queue. When the limit is reached, the server returns `503` with the error code `streaming_capacity`. | `256` |
+
+A streaming chat completion that sets `tools`, `tool_choice`, or `parallel_tool_calls` runs as a non-streaming request.
+`IORAILS_MAX_WORKERS` and `IORAILS_MAX_QUEUE` limit it, and a full queue returns `503` with the error code `queue_full`.
 
 ```bash
 export IORAILS_MAX_WORKERS=64
@@ -274,13 +277,13 @@ An instance starts when the first request for its configuration arrives, and log
 2026-12-03 10:34:13 INFO: IORails started with admission limits IORAILS_MAX_QUEUE=512 IORAILS_MAX_WORKERS=64 IORAILS_MAX_STREAMS=32
 ```
 
-Each value must be a positive integer.
+`IORAILS_MAX_QUEUE` must be an integer of `0` or more, and the other two must be integers of `1` or more.
 A variable set to an empty value logs a warning and keeps the default.
-Any other value, such as `0` or `abc`, stops the configuration from loading.
-Requests that use the configuration then fail, and the server logs an error that names the variable and its value:
+Any other value, such as `abc`, `-1`, or `0` for the workers or streams, stops the configuration from loading.
+Every request that uses the configuration then fails, and each one logs an error that names the variable and its value, followed by a traceback:
 
 ```text
-ERROR:nemoguardrails.server.api:IORAILS_MAX_WORKERS must be a positive integer, got '0'
+ERROR:nemoguardrails.server.api:IORAILS_MAX_WORKERS must be an integer of at least 1, got '0'
 ```
 
 The health check still passes, because it does not load configurations.

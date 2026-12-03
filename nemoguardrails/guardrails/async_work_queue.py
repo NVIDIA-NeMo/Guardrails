@@ -35,7 +35,7 @@ class WorkItem(Generic[T]):
 
 
 class AsyncWorkQueue(Generic[T]):
-    """Async Work Queue with static concurrency and queue size"""
+    """Async work queue running up to max_concurrency tasks at once, with up to max_queue_size more waiting."""
 
     # Time (seconds) to wait before restarting a crashed worker loop.
     # Prevents CPU spin if the error is persistent.
@@ -48,7 +48,9 @@ class AsyncWorkQueue(Generic[T]):
         self._reject_on_full = reject_on_full
 
         # Internal state
-        self._queue: asyncio.Queue[WorkItem[T]] = asyncio.Queue(maxsize=max_queue_size)
+        # One permit per admitted item, running or waiting, so idle workers count toward capacity.
+        self._slots = asyncio.Semaphore(max_concurrency + max_queue_size)
+        self._queue: asyncio.Queue[WorkItem[T]] = asyncio.Queue()
         self._workers: List[asyncio.Task] = []
         self._busy_count = 0
         self._running = False
@@ -64,8 +66,8 @@ class AsyncWorkQueue(Generic[T]):
         return self._queue.qsize()
 
     def is_queue_full(self) -> bool:
-        """Returns True if the queue is currently full."""
-        return self._queue.full()
+        """Returns True when admitted items, running or waiting, reach max_concurrency + max_queue_size."""
+        return self._slots.locked()
 
     def is_queue_empty(self) -> bool:
         """Returns True if the queue has zero pending items."""
@@ -116,7 +118,7 @@ class AsyncWorkQueue(Generic[T]):
     async def submit(self, func: Callable[..., Awaitable[T]], *args: Any, **kwargs: Any) -> T:
         """
         Submit a task.
-        If queue is full:
+        If admitted items, running or waiting, already reach max_concurrency + max_queue_size:
             - self._reject_on_full=True  -> Raises asyncio.QueueFull
             - self._reject_on_full=False -> Blocks caller until slot opens
 
@@ -134,10 +136,11 @@ class AsyncWorkQueue(Generic[T]):
 
         # If the queue is full, this will raise an asyncio.QueueFull exception to be caught
         # at a higher-level object (e.g. FastAPI to return a 429 or 503 error)
-        if self._reject_on_full:
-            self._queue.put_nowait(item)
-        else:
-            await self._queue.put(item)
+        if self._reject_on_full and self._slots.locked():
+            raise asyncio.QueueFull()
+        # With a permit free, acquire() doesn't suspend, so no other submit can take it after the check.
+        await self._slots.acquire()
+        self._queue.put_nowait(item)
 
         return await future
 
@@ -148,6 +151,7 @@ class AsyncWorkQueue(Generic[T]):
 
                 if item.future.cancelled():
                     self._queue.task_done()
+                    self._slots.release()
                     continue
 
                 try:
@@ -161,6 +165,7 @@ class AsyncWorkQueue(Generic[T]):
                 finally:
                     self._busy_count -= 1  # No race condition since it's not await'ed
                     self._queue.task_done()
+                    self._slots.release()
 
             except asyncio.CancelledError:
                 break
