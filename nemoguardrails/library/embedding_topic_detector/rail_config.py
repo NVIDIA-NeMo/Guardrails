@@ -59,7 +59,7 @@ def _new_runtime() -> "TopicRuntime":
 class EmbeddingTopicDetector(RailConfigBaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    embedding_engine: Literal["FastEmbed"] = "FastEmbed"
+    embedding_engine: Literal["FastEmbed", "SentenceTransformers"] = "FastEmbed"
     embedding_model: str = Field(default="all-MiniLM-L6-v2", min_length=1)
     algorithm: Literal["nearest_example"] = "nearest_example"
     threshold: float = Field(allow_inf_nan=False)

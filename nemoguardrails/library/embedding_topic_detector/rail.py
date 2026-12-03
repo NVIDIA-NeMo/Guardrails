@@ -114,18 +114,19 @@ RAIL = RailManifest(
                 ModelRequirement(
                     type="embeddings",
                     required=True,
-                    description="Local FastEmbed model selected by each policy's embedding_model setting.",
+                    description="Local model selected by each policy's embedding_engine and embedding_model settings. "
+                    "SentenceTransformers requires sentence-transformers and torch; FastEmbed is included.",
                 ),
             ),
             services=(
                 ServiceRequirement(
-                    name="FastEmbed model downloads",
+                    name="Embedding model downloads",
                     required=False,
                     description="Downloads uncached model files from Hugging Face Hub or the model's configured source; "
                     "does not receive checked text or perform remote inference.",
                 ),
             ),
         ),
-        privacy=RailPrivacy(remote_services=("FastEmbed model downloads",)),
+        privacy=RailPrivacy(remote_services=("Embedding model downloads",)),
     ),
 )

@@ -280,8 +280,11 @@
           "type": "integer"
         },
         "embedding_engine": {
-          "const": "FastEmbed",
           "default": "FastEmbed",
+          "enum": [
+            "FastEmbed",
+            "SentenceTransformers"
+          ],
           "title": "Embedding Engine",
           "type": "string"
         },

@@ -97,7 +97,7 @@ corresponding tool call in the conversation. See
 | `examples` | Required mapping of topic names to nonempty lists of example texts. |
 | `threshold` | Required cosine similarity in `[-1, 1]`; a score at or above it is a match. |
 | `mode` | `allowlist` (default): allow matches, block non-matches. `blocklist`: block matches, allow non-matches. |
-| `embedding_engine` | `FastEmbed`, the only supported provider. |
+| `embedding_engine` | `FastEmbed` (default) or `SentenceTransformers`. |
 | `embedding_model` | Defaults to `all-MiniLM-L6-v2`. |
 | `algorithm` | `nearest_example`, the only built-in matcher. |
 | `batch_size` | Examples encoded per preparation batch; defaults to 32. |
@@ -105,9 +105,35 @@ corresponding tool call in the conversation. See
 Empty text blocks in either mode. Unknown policies, invalid embeddings, and
 provider failures use the engine's error handling; they never count as a non-match.
 
+## Optional SentenceTransformers provider
+
+Install `pip install "sentence-transformers>=5.1.2,<6"` to use NeMo's existing
+SentenceTransformers provider. This also installs PyTorch. For example:
+
+```yaml
+models: []
+rails:
+  config:
+    embedding_topic_detector:
+      drinks:
+        embedding_engine: SentenceTransformers
+        embedding_model: sentence-transformers/all-MiniLM-L6-v2
+        threshold: 0.70
+        examples:
+          coffee: ["How do I brew coffee?"]
+          tea: ["How long should green tea steep?"]
+  input:
+    flows:
+      - embedding topic check input $policy=drinks
+```
+
+Use a compatible text-embedding model ID or local model directory. The provider
+selects CUDA when available, otherwise CPU. The rail uses the standard `encode()`
+interface; model-specific prompts and backend options are not exposed.
+
 ## Performance and limitations
 
-FastEmbed runs locally and may download the model on first use. Within a
+Both providers run locally and may download the model on first use. Within a
 configuration, policies with identical `embedding_engine` and `embedding_model`
 values share one model instance. Each policy caches its own example embeddings
 in batches. Later checks embed the text once per policy and score it against those

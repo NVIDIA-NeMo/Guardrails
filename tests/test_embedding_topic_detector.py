@@ -139,17 +139,26 @@ async def test_preparation_reuse_copy_and_config_isolation(topic_provider):
 
 
 @pytest.mark.asyncio
-async def test_shared_models_keep_policy_preparation_and_configurations_separate():
-    settings = topic_config().rails.config.embedding_topic_detector["default"]
+@pytest.mark.parametrize("engine", ["FastEmbed", "SentenceTransformers"])
+async def test_shared_models_keep_policy_preparation_and_configurations_separate(engine):
+    settings = topic_config(embedding_engine=engine).rails.config.embedding_topic_detector["default"]
     content = {
         "models": [],
         "rails": {
             "config": {
                 "embedding_topic_detector": {
                     "drinks": settings,
-                    "other": type(settings)(threshold=0.8, examples={"other": ["other"]}),
+                    "other": type(settings)(embedding_engine=engine, threshold=0.8, examples={"other": ["other"]}),
                     "different_model": type(settings)(
-                        threshold=0.8, embedding_model="another-model", examples={"drinks": ["coffee"]}
+                        embedding_engine=engine,
+                        threshold=0.8,
+                        embedding_model="another-model",
+                        examples={"drinks": ["coffee"]},
+                    ),
+                    "different_engine": type(settings)(
+                        embedding_engine="SentenceTransformers" if engine == "FastEmbed" else "FastEmbed",
+                        threshold=0.8,
+                        examples={"drinks": ["coffee"]},
                     ),
                 }
             }
@@ -160,6 +169,7 @@ async def test_shared_models_keep_policy_preparation_and_configurations_separate
     drinks, other, different = (policies[name]._runtime for name in ("drinks", "other", "different_model"))
     assert drinks.embedding is other.embedding
     assert drinks.embedding is not different.embedding
+    assert drinks.embedding is not policies["different_engine"]._runtime.embedding
     assert drinks.embedding.model is not different.embedding.model
     results = await asyncio.gather(
         embedding_topic_check("input", "coffee", config, policy="drinks"),
@@ -175,6 +185,38 @@ async def test_shared_models_keep_policy_preparation_and_configurations_separate
     assert fresh["drinks"]._runtime.embedding is not drinks.embedding
     assert fresh["drinks"]._runtime.embedding.model is None
     assert settings._runtime.embedding.model is None
+
+
+@pytest.mark.asyncio
+async def test_sentence_transformers_local_model(tmp_path):
+    st = pytest.importorskip("sentence_transformers", exc_type=ImportError)
+    from sentence_transformers.models import BoW
+
+    from nemoguardrails.embeddings.providers.sentence_transformers import SentenceTransformerEmbeddingModel
+
+    model_path = tmp_path / "model"
+    st.SentenceTransformer(modules=[BoW(["coffee", "tea", "other"])], device="cpu").save(str(model_path))
+    config = topic_config(embedding_engine="SentenceTransformers", embedding_model=str(model_path))
+    rails = Guardrails(config, require_iorails=True)
+    try:
+        for text, status in [("coffee", RailStatus.PASSED), ("other", RailStatus.BLOCKED)]:
+            result = await rails.check_async([{"role": "user", "content": text}], rail_types=[RailType.INPUT])
+            assert result.status == status
+    finally:
+        await rails.rails_engine.stop()
+    assert isinstance(
+        config.rails.config.embedding_topic_detector["default"]._runtime.embedding.model,
+        SentenceTransformerEmbeddingModel,
+    )
+
+
+@pytest.mark.asyncio
+async def test_sentence_transformers_invalid_model_fails_closed(tmp_path):
+    empty_model = tmp_path / "empty-model"
+    empty_model.mkdir()
+    invalid = topic_config(embedding_engine="SentenceTransformers", embedding_model=str(empty_model))
+    with pytest.raises(EmbeddingTopicError, match="matching failed"):
+        await embedding_topic_check("input", "coffee", invalid, policy="default")
 
 
 def test_examples_are_immutable_and_round_trip():
