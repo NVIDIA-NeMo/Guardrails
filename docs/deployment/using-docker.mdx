@@ -118,17 +118,24 @@ This means Docker would report the container as `unhealthy`.
 Add `--no-healthcheck` to `docker run` whenever the container does not run the server, as shown in the `chat` example above.
 
 The `actions-server` command listens on `127.0.0.1` by default, which a published container port cannot reach.
-Pass `--host 0.0.0.0`, and pass `--actions-path` with the directory where you mount your actions:
+Pass `--host 0.0.0.0`, and pass `--actions-path` with the directory where you mount your actions.
+Mount the directory that holds your `actions.py` file or `actions/` folder, not the `actions/` folder itself, because the server exits with an error if the mounted directory holds neither:
 
 ```bash
 docker run \
   --no-healthcheck \
-  -p 8001:8001 \
-  -v </path/to/local/actions/>:/actions \
+  -p 127.0.0.1:8001:8001 \
+  -v </path/to/local/my-actions/>:/actions \
   nemoguardrails actions-server --host 0.0.0.0 --actions-path /actions
 ```
 
-The actions server does not authenticate requests, so restrict which callers can reach the published port.
+To check which actions loaded, run `curl http://127.0.0.1:8001/v1/actions/list` on the Docker host.
+
+The actions server does not authenticate requests.
+The `-p 127.0.0.1:8001:8001` option publishes the port only on the loopback interface of the Docker host, so only clients on that host can reach it.
+If the guardrails server runs in another container, attach both containers to the same user-defined Docker network, omit `-p`, and set `actions_server_url` to `http://<actions-server-container-name>:8001`.
+Then only containers on that network can reach the port.
+If clients on other hosts need access, publish the port on a specific interface and restrict who can reach it, for example with a firewall or an authenticating reverse proxy.
 
 ## Container Health Check
 

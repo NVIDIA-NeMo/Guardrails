@@ -517,6 +517,20 @@ class TestActionsServerCommand:
         }
         assert "GetCurrentDateTimeAction" in self._listed_actions(mock_uvicorn)
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows drops trailing spaces from file names.")
+    @patch("uvicorn.run")
+    def test_actions_server_loads_an_actions_path_exactly_as_named(self, mock_uvicorn, tmp_path):
+        """An `--actions-path` whose name ends in a space is served as named, never as its trimmed sibling."""
+        self._write_echo_action(tmp_path / "my-actions " / "actions.py", "echo_as_named")
+        self._write_echo_action(tmp_path / "my-actions" / "actions.py", "echo_trimmed")
+
+        result = runner.invoke(app, ["actions-server", f"--actions-path={tmp_path / 'my-actions '}"])
+
+        assert result.exit_code == 0, result.output
+        assert self._run_action(mock_uvicorn, "echo_as_named") == {"status": "success", "result": "echo_as_named:x"}
+        assert "echo_trimmed" not in self._listed_actions(mock_uvicorn)
+        assert not (tmp_path / "my-actions" / "imported").exists()
+
     @patch("uvicorn.run")
     def test_actions_server_rejects_an_actions_path_without_actions(self, mock_uvicorn, tmp_path):
         """An `--actions-path` holding neither `actions.py` nor `actions/` exits 1 before the server starts."""

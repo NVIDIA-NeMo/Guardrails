@@ -83,11 +83,10 @@ def create_app(actions_paths: Sequence[Path] = ()) -> FastAPI:
         version="0.1.0",
         license_info={"name": "Apache License, Version 2.0"},
     )
-    app.action_dispatcher = ActionDispatcher(
-        load_all_actions=True,
-        load_cwd_actions=False,
-        import_paths=[str(path) for path in actions_paths],
-    )
+    app.action_dispatcher = ActionDispatcher(load_all_actions=True, load_cwd_actions=False)
+    # Not `import_paths`, which strips whitespace and so could load a different directory than the one named.
+    for path in actions_paths:
+        app.action_dispatcher.load_actions_from_path(Path(path))
     app.include_router(router)
     return app
 
