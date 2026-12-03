@@ -255,9 +255,10 @@ Set the following environment variables to size the limits for your traffic and 
 | --- | --- | --- |
 | `IORAILS_MAX_WORKERS` | The number of non-streaming chat completions and checks that run at once. | `256` |
 | `IORAILS_MAX_QUEUE` | The number of non-streaming requests that wait for a free worker. When the queue is full, the server returns `503` with the error code `queue_full`. Set it to `0` to reject a request as soon as every worker is busy. | `256` |
-| `IORAILS_MAX_STREAMS` | The number of streaming chat completions that run at once. A streaming request never waits in a queue. When the limit is reached, the server returns `503` with the error code `streaming_capacity`. | `256` |
+| `IORAILS_MAX_STREAMS` | The number of streaming chat completions that run at once, other than those that use tools. These requests never wait in a queue. When the limit is reached, the server returns `503` with the error code `streaming_capacity`. | `256` |
 
-A streaming chat completion that sets `tools`, `tool_choice`, or `parallel_tool_calls` runs as a non-streaming request.
+A streaming chat completion uses tools when it sets a non-empty `tools` list, `tool_choice`, or `parallel_tool_calls`.
+It runs on a worker like a non-streaming request, and the server sends the finished response as an event stream.
 `IORAILS_MAX_WORKERS` and `IORAILS_MAX_QUEUE` limit it, and a full queue returns `503` with the error code `queue_full`.
 
 ```bash
@@ -278,8 +279,8 @@ An instance starts when the first request for its configuration arrives, and log
 ```
 
 `IORAILS_MAX_QUEUE` must be an integer of `0` or more, and the other two must be integers of `1` or more.
-A variable set to an empty value logs a warning and keeps the default.
-Any other value, such as `abc`, `-1`, or `0` for the workers or streams, stops the configuration from loading.
+A variable set to an empty value, or only to whitespace, logs a warning and keeps the default.
+Any other value outside that range, such as `abc`, `-1`, or `0` for the workers or streams, stops the configuration from loading.
 Every request that uses the configuration then fails, and each one logs an error that names the variable and its value, followed by a traceback:
 
 ```text
