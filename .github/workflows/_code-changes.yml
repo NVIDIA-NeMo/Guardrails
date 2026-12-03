@@ -23,7 +23,7 @@ jobs:
     steps:
       - name: Check the changed files
         id: files
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             // `make test` collects neither the Rust crate nor integration_tests/: relay-plugin.yml and
