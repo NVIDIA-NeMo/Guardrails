@@ -222,7 +222,7 @@ flow debugging helpers
 flow warning of colang errors
   """Print and log warning about runtime Colang errors."""
   match ColangError() as $event
-  $info = "Colang error: {$event.type} - {escape($event.error)}"
+  $info = "Colang error: {$event.type} - {$event.error}"
   log $info
 
 flow warning of undefined flow start

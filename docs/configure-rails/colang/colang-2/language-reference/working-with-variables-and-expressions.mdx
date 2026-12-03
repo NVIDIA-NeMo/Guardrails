@@ -188,6 +188,15 @@ The value of each expression is inserted as plain text.
 Quotes, backslashes, braces, and `$` in the value appear in the result unchanged and are never evaluated.
 A backslash written directly before an expression's opening brace, as in `"\{$name}"`, is kept as a literal backslash.
 
+<Note>
+
+`escape()` is no longer needed inside interpolations.
+Earlier versions escaped interpolated values only partly, so flows wrote `"{escape($text)}"` to keep quotes, backslashes, and braces intact.
+Values are now inserted as plain text and `escape()` returns its input unchanged, so you can remove these calls.
+If you used `escape()` to build a string that is parsed or evaluated again, such as Colang source built at runtime, escape the value in a Python action instead.
+
+</Note>
+
 ## Flow Member Variables
 
 To access a flow instance's member variables, you can use a reference or the reserved variable `$self` from within the flow itself:
