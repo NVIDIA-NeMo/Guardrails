@@ -41,7 +41,7 @@ from nemoguardrails.colang.v2_x.lang.colang_ast import (
 )
 from nemoguardrails.colang.v2_x.runtime.errors import ColangSyntaxError
 from nemoguardrails.colang.v2_x.runtime.flows import FlowConfig, InternalEvents
-from nemoguardrails.colang.v2_x.runtime.utils import escape_special_string_characters
+from nemoguardrails.colang.v2_x.runtime.utils import STRING_LITERAL_PATTERN
 from nemoguardrails.utils import new_var_uuid
 
 
@@ -729,12 +729,14 @@ def _expand_assignment_stmt_element(element: Assignment) -> List[ElementType]:
     new_elements: List[ElementType] = []
 
     # Check if the expression is an NLD instruction
-    nld_instruction_pattern = r'\.\.\.\s*("""|\'\'\')((?:\\\1|(?!\1)[\s\S])*?)\1|\.\.\.\s*("|\')((?:\\\3|(?!\3).)*?)\3'
+    nld_instruction_pattern = rf"\.\.\.\s*(?:{STRING_LITERAL_PATTERN})"
     match = re.search(nld_instruction_pattern, element.expression)
 
     if match:
         # Replace the assignment with the GenerateValueAction system action
-        instruction = escape_special_string_characters(match.group(2) or match.group(4))
+        literal_start = match.start(1) if match.group(1) else match.start(3)
+        # Pass the author's literal through as source, so its escapes and interpolations keep their meaning.
+        instruction_literal = element.expression[literal_start : match.end()]
         new_elements.append(
             SpecOp(
                 op="await",
@@ -743,7 +745,7 @@ def _expand_assignment_stmt_element(element: Assignment) -> List[ElementType]:
                     spec_type=SpecType.ACTION,
                     arguments={
                         "var_name": f'"{element.key}"',
-                        "instructions": f'"{instruction}"',
+                        "instructions": instruction_literal,
                     },
                 ),
                 return_var_name=element.key,
