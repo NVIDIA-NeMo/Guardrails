@@ -145,6 +145,38 @@ def test_load_all_actions_preserves_unmanifested_library_actions():
     assert not dispatcher.is_manifest_action("GetCurrentDateTimeAction")
 
 
+@pytest.fixture
+def cwd_with_actions_py(tmp_path, monkeypatch):
+    """A working directory whose `actions.py` registers `cwd_action` and touches `imported` when imported."""
+    (tmp_path / "actions.py").write_text(
+        "from pathlib import Path\n"
+        "from nemoguardrails.actions import action\n"
+        "Path(__file__).with_name('imported').touch()\n"
+        "@action(name='cwd_action')\n"
+        "def cwd_action():\n"
+        "    return 'cwd'\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def test_load_all_actions_loads_the_working_directory_by_default(cwd_with_actions_py):
+    """`load_all_actions` alone, as the Colang runtimes use it, imports the working directory's `actions.py`."""
+    dispatcher = ActionDispatcher(load_all_actions=True)
+
+    assert dispatcher.has_registered("cwd_action")
+    assert (cwd_with_actions_py / "imported").exists()
+
+
+def test_load_all_actions_skips_the_working_directory_when_asked(cwd_with_actions_py):
+    """With `load_cwd_actions=False`, the working directory's `actions.py` is never imported."""
+    dispatcher = ActionDispatcher(load_all_actions=True, load_cwd_actions=False)
+
+    assert not dispatcher.has_registered("cwd_action")
+    assert not (cwd_with_actions_py / "imported").exists()
+    assert dispatcher.has_registered("GetCurrentDateTimeAction")
+
+
 def test_legacy_unmanifested_packages_match_library_layout():
     """Eagerly loaded packages must equal the library packages without a manifest.
 

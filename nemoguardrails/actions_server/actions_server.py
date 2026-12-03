@@ -14,9 +14,10 @@
 # limitations under the License.
 
 import logging
-from typing import Dict, Optional
+from pathlib import Path
+from typing import Dict, Optional, Sequence
 
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from pydantic import BaseModel, Field
 
 from nemoguardrails.actions.action_dispatcher import ActionDispatcher
@@ -25,16 +26,7 @@ log = logging.getLogger(__name__)
 
 api_description = """Guardrails Action Sever API."""
 
-app = FastAPI(
-    title="Guardrails Action Server API",
-    description=api_description,
-    version="0.1.0",
-    license_info={"name": "Apache License, Version 2.0"},
-)
-
-
-# Create action dispatcher object to communicate with actions
-app.action_dispatcher = ActionDispatcher(load_all_actions=True)
+router = APIRouter()
 
 
 class RequestBody(BaseModel):
@@ -51,12 +43,12 @@ class ResponseBody(BaseModel):
     result: Optional[str]
 
 
-@app.post(
+@router.post(
     "/v1/actions/run",
     summary="Execute action",
     response_model=ResponseBody,
 )
-async def run_action(body: RequestBody):
+async def run_action(body: RequestBody, request: Request):
     """Execute the specified action and return the result.
 
     Args:
@@ -67,17 +59,36 @@ async def run_action(body: RequestBody):
     """
 
     log.info(f"Request body: {body}")
-    result, status = await app.action_dispatcher.execute_action(body.action_name, body.action_parameters)
+    result, status = await request.app.action_dispatcher.execute_action(body.action_name, body.action_parameters)
     resp = {"status": status, "result": result}
     log.info(f"Response: {resp}")
     return resp
 
 
-@app.get(
+@router.get(
     "/v1/actions/list",
     summary="List available actions",
 )
-async def get_actions_list():
+async def get_actions_list(request: Request):
     """Returns the list of available actions."""
 
-    return app.action_dispatcher.get_registered_actions()
+    return request.app.action_dispatcher.get_registered_actions()
+
+
+def create_app(actions_paths: Sequence[Path] = ()) -> FastAPI:
+    """Build the server for the library's actions and those in *actions_paths*, never the working directory's."""
+    app = FastAPI(
+        title="Guardrails Action Server API",
+        description=api_description,
+        version="0.1.0",
+        license_info={"name": "Apache License, Version 2.0"},
+    )
+    app.action_dispatcher = ActionDispatcher(load_all_actions=True, load_cwd_actions=False)
+    # Not `import_paths`, which strips whitespace and so could load a different directory than the one named.
+    for path in actions_paths:
+        app.action_dispatcher.load_actions_from_path(Path(path))
+    app.include_router(router)
+    return app
+
+
+app = create_app()

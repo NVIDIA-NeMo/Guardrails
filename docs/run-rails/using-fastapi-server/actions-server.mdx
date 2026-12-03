@@ -34,16 +34,22 @@ For more details on security considerations, see [Security](/resources/guideline
 Launch the actions server using the CLI:
 
 ```bash
-nemoguardrails actions-server [--port PORT]
+nemoguardrails actions-server [--host HOST] [--port PORT] [--actions-path PATH]...
 ```
 
-The default port is `8001`.
+| Option | Description |
+|--------|-------------|
+| `--host` | The interface to listen on. Default: `127.0.0.1`, which only clients on the same host can reach. |
+| `--port` | The port to listen on. Default: `8001`. |
+| `--actions-path` | A directory with custom actions to serve. Repeat the option for more directories. Default: none. |
 
 <Warning>
 
-The `nemoguardrails actions-server` command listens on all network interfaces (`0.0.0.0`) and does not authenticate incoming requests.
+The `nemoguardrails actions-server` command does not authenticate incoming requests.
 Anyone who can reach its API can request execution of registered actions.
-Restrict access to trusted callers and add authentication through your deployment infrastructure.
+By default, it listens on `127.0.0.1`, so only clients on the same host can reach it.
+Pass `--host` with another interface, such as `0.0.0.0` for all interfaces, only when the guardrails server runs on another host or in another container.
+In that case, restrict access to trusted callers and add authentication through your deployment infrastructure.
 Process separation does not sandbox action code or restrict its filesystem and network access.
 
 </Warning>
@@ -54,10 +60,13 @@ Process separation does not sandbox action code or restrict its filesystem and n
 nemoguardrails actions-server --port 8001
 ```
 
-On startup, the actions server automatically registers:
+On startup, the actions server registers:
 
 - All predefined actions from the NeMo Guardrails library.
-- All actions defined in Python files in the current folder and sub-folders.
+- For each `--actions-path` directory, the actions in its `actions.py` file and in the Python files of its `actions/` folder and that folder's sub-folders.
+
+The server imports the Python files it loads, so it runs their top-level code at startup.
+It does not load actions from the current working directory unless you pass that directory, for example `--actions-path .`.
 
 ## Endpoints
 
@@ -230,11 +239,12 @@ When configured, the guardrails server sends action execution requests to the ac
 
 ## Register Custom Actions
 
-The actions server automatically discovers actions in the current directory.
-Create a Python file with your custom actions:
+The actions server loads custom actions from the directories that you pass with `--actions-path`.
+In each directory, it loads the `actions.py` file and the Python files in the `actions/` folder.
+Create an `actions.py` file with your custom actions:
 
 ```python
-# my_actions.py
+# /path/to/my-actions/actions.py
 from nemoguardrails.actions import action
 
 @action(name="get_weather")
@@ -250,11 +260,10 @@ async def lookup_user(user_id: str):
     return {"name": "Alice", "id": user_id}
 ```
 
-Start the actions server from the directory containing your actions:
+Start the actions server with the directory that contains your actions:
 
 ```bash
-cd /path/to/my-actions
-nemoguardrails actions-server --port 8001
+nemoguardrails actions-server --port 8001 --actions-path /path/to/my-actions
 ```
 
 Your custom actions are now available:
@@ -333,10 +342,29 @@ This example demonstrates running both servers together.
 For production deployments:
 
 1. **Network isolation**: Deploy the actions server in a separate network segment.
-2. **Authentication**: Add authentication between the guardrails and actions servers.
-3. **Resource limits**: Configure appropriate resource limits for action execution.
-4. **Monitoring**: Monitor action execution times and failure rates.
-5. **Logging**: Enable detailed logging for debugging and auditing.
+2. **Listening interface**: Keep the default `--host 127.0.0.1` when the guardrails server runs on the same host. Otherwise, pass the interface that the guardrails server reaches, and restrict who else can reach it.
+3. **Authentication**: Add authentication between the guardrails and actions servers.
+4. **Action sources**: Pass `--actions-path` only for directories whose contents you trust, because the server imports their Python files at startup.
+5. **Resource limits**: Configure appropriate resource limits for action execution.
+6. **Monitoring**: Monitor action execution times and failure rates.
+7. **Logging**: Enable detailed logging for debugging and auditing.
+
+## Upgrade From Earlier Versions
+
+In version 0.25.0 and earlier, `nemoguardrails actions-server` listened on all interfaces (`0.0.0.0`) and loaded the actions in the current working directory.
+It now listens on `127.0.0.1` and loads custom actions only from the `--actions-path` directories.
+
+- If the guardrails server runs on another host or in another container, pass `--host`, for example `--host 0.0.0.0`.
+- If you start the server from the directory that contains your `actions.py` file or `actions/` folder, pass `--actions-path .`.
+  The server exits with an error if an `--actions-path` directory contains neither.
+- If you serve `nemoguardrails.actions_server.actions_server:app` with Uvicorn directly, that app now serves only the library's actions.
+  To serve your own, run `nemoguardrails actions-server` with `--actions-path`, or build the app with `create_app([path, ...])` from the same module.
+
+For a working directory that contains your actions, the following command restores the previous behavior:
+
+```bash
+nemoguardrails actions-server --host 0.0.0.0 --actions-path .
+```
 
 ## Related Topics
 

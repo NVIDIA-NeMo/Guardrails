@@ -392,11 +392,32 @@ def convert(
     )
 
 
+def _holds_actions(path: Path) -> bool:
+    """Whether *path* has the `actions.py` file or `actions/` folder that the action dispatcher loads."""
+    return (path / "actions.py").is_file() or (path / "actions").is_dir()
+
+
 @app.command("actions-server")
 def action_server(
+    host: str = typer.Option(
+        default="127.0.0.1",
+        help="The interface to listen on. The server has no authentication, so the default is loopback only.",
+    ),
     port: int = typer.Option(default=8001, help="The port that the server should listen on. "),
+    actions_path: List[Path] = typer.Option(
+        default=[],
+        exists=True,
+        file_okay=False,
+        resolve_path=True,
+        help="A directory whose actions.py file and actions/ folder hold custom actions to serve. "
+        "Repeat it for more directories. Without it, the server serves only the library's actions.",
+    ),
 ):
     """Start a NeMo Guardrails actions server."""
+    for path in actions_path:
+        if not _holds_actions(path):
+            typer.secho(f"--actions-path {path} has no actions.py file or actions/ folder.", fg=typer.colors.RED)
+            raise typer.Exit(1)
 
     try:
         import uvicorn
@@ -409,7 +430,7 @@ def action_server(
         )
         raise typer.Exit(1)
 
-    uvicorn.run(actions_server.app, port=port, log_level="info", host="0.0.0.0")
+    uvicorn.run(actions_server.create_app(actions_path), port=port, log_level="info", host=host)
 
 
 @app.command()
