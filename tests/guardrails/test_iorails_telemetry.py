@@ -1201,10 +1201,7 @@ class TestGenerateAsyncRequestMetrics:
 
         block_seconds = 0.05
 
-        with (
-            patch("nemoguardrails.guardrails.iorails.NONSTREAM_MAX_CONCURRENCY", 1),
-            patch("nemoguardrails.guardrails.iorails.NONSTREAM_QUEUE_DEPTH", 4),
-        ):
+        with patch.dict("os.environ", {"IORAILS_MAX_WORKERS": "1", "IORAILS_MAX_QUEUE": "4"}):
             with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
                 iorails = IORails(RailsConfig.from_content(config=_make_metrics_only_config()))
             async with iorails:
@@ -1646,12 +1643,9 @@ class TestNonstreamStateGauges:
         """
         gate = asyncio.Event()
 
-        # Patch module-level budgets so the backlog test doesn't need to
+        # Lower the admission limits so the backlog test doesn't need to
         # spin up 256 workers.
-        with (
-            patch("nemoguardrails.guardrails.iorails.NONSTREAM_MAX_CONCURRENCY", 1),
-            patch("nemoguardrails.guardrails.iorails.NONSTREAM_QUEUE_DEPTH", 8),
-        ):
+        with patch.dict("os.environ", {"IORAILS_MAX_WORKERS": "1", "IORAILS_MAX_QUEUE": "8"}):
             with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
                 iorails = IORails(RailsConfig.from_content(config=_make_metrics_only_config()))
             async with iorails:
@@ -1761,10 +1755,7 @@ class TestRequestsActiveAggregate:
         """
         gate = asyncio.Event()
 
-        with (
-            patch("nemoguardrails.guardrails.iorails.NONSTREAM_MAX_CONCURRENCY", 1),
-            patch("nemoguardrails.guardrails.iorails.NONSTREAM_QUEUE_DEPTH", 4),
-        ):
+        with patch.dict("os.environ", {"IORAILS_MAX_WORKERS": "1", "IORAILS_MAX_QUEUE": "4"}):
             with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
                 iorails = IORails(RailsConfig.from_content(config=_make_metrics_only_config()))
             async with iorails:
@@ -1828,7 +1819,7 @@ class TestRequestsActiveAggregate:
         invariant_config["rails"]["output"] = {"flows": []}
         invariant_config["metrics"] = {"enabled": True}
 
-        with patch("nemoguardrails.guardrails.iorails.NONSTREAM_MAX_CONCURRENCY", 1):
+        with patch.dict("os.environ", {"IORAILS_MAX_WORKERS": "1"}):
             with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
                 iorails = IORails(RailsConfig.from_content(config=invariant_config))
             async with iorails:

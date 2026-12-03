@@ -92,8 +92,8 @@ def saturate_stream_semaphore(iorails: IORails) -> None:
     rejected with ``StreamingCapacityExceededError``.
 
     Cheaper and more future-proof than draining all
-    ``STREAM_MAX_CONCURRENCY`` permits one-by-one — the test no longer
-    breaks silently if that constant grows.
+    ``IORAILS_MAX_STREAMS`` permits one-by-one — the test no longer
+    breaks silently if that limit grows.
     """
     iorails._stream_semaphore = asyncio.Semaphore(0)
 

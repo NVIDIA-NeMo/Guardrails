@@ -41,6 +41,7 @@ The duration histogram buckets use seconds:
 ## Saturation Metrics
 
 These metrics expose the internal admission paths so you can detect overload before users encounter errors.
+The `IORAILS_MAX_QUEUE`, `IORAILS_MAX_WORKERS`, and `IORAILS_MAX_STREAMS` environment variables set the limits of each path, as described in [IORails Request Limits](/run-guardrailed-inference/using-fastapi-server/run-guardrails-server#iorails-request-limits).
 
 ### Non-Streaming Path (Admission Queue)
 

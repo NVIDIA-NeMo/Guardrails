@@ -1034,7 +1034,7 @@ def record_nonstream_rejected() -> None:
 
     Called from the non-streaming path when the admission queue rejects a
     submission with ``asyncio.QueueFull`` (the queue's ``reject_on_full``
-    behaviour, triggered when ``NONSTREAM_QUEUE_DEPTH`` is exceeded).
+    behaviour, triggered when ``IORAILS_MAX_QUEUE`` is exceeded).
     """
     instruments = _ensure_request_instruments()
     if instruments is None:
