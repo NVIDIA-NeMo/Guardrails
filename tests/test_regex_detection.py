@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest.mock import patch
+
 import pytest
 from pydantic import ValidationError
 
@@ -1036,6 +1038,51 @@ async def test_tool_result_plain_string_is_not_matched_as_json():
     )
 
     assert result.is_blocked is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pattern, is_blocked", [(r"^42$", False), (r'"n": 42\b', True)], ids=["anchored", "json-text"])
+async def test_tool_call_number_is_matched_only_in_the_json_text(pattern, is_blocked):
+    """A number is not a string, so a tool call pattern can match it only in the arguments as JSON."""
+    result = await detect_tool_call_regex_pattern(
+        source="tool_call",
+        tool_call=_tool_call("run_sql", {"query": "SELECT 1", "n": 42}),
+        tool_definition=_permissive_tool("run_sql"),
+        config=_tool_patterns_config({"tool_call": {"run_sql": {"patterns": [pattern]}}}),
+    )
+
+    assert result.is_blocked is is_blocked
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tool_call_rail_skips_the_string_walk_when_the_pattern_group_is_empty():
+    """A tool call whose tool has an empty pattern group is allowed without walking its arguments for strings."""
+    with patch("nemoguardrails.library.regex.actions._string_leaves") as string_leaves:
+        result = await detect_tool_call_regex_pattern(
+            source="tool_call",
+            tool_call=_tool_call("run_sql", {"query": "DROP TABLE users"}),
+            tool_definition=_permissive_tool("run_sql"),
+            config=_tool_patterns_config({"tool_call": {"run_sql": {"patterns": []}}}),
+        )
+
+    assert (result.is_blocked, string_leaves.call_count) == (False, 0)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tool_result_rail_skips_the_string_walk_when_the_pattern_group_is_empty():
+    """A content-part tool result whose tool has an empty pattern group is allowed without walking it for strings."""
+    with patch("nemoguardrails.library.regex.actions._string_leaves") as string_leaves:
+        result = await detect_tool_result_regex_pattern(
+            source="tool_result",
+            tool_call=_tool_call("run_sql", {}),
+            tool_result=ToolResult(call_id="call_1", name="run_sql", content=[{"type": "text", "text": "rows: 3"}]),
+            config=_tool_patterns_config({"tool_result": {"run_sql": {"patterns": []}}}),
+        )
+
+    assert (result.is_blocked, string_leaves.call_count) == (False, 0)
 
 
 @pytest.mark.unit

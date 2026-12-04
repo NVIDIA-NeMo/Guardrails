@@ -145,7 +145,10 @@ rails:
 A tool call pattern is matched against the checked arguments in two forms: each string in them, keys and values at any depth, and the arguments as JSON, such as `{"query": "DROP TABLE users"}`.
 A tool result pattern is matched against a plain-string result as it is, and against a result made of content parts in the same two forms.
 The rail blocks when a pattern matches either form.
-Because each string is matched on its own, `^` and `$` anchor to the start and end of a value, `\\s` matches a tab or a line break inside a value, and non-ASCII characters match as written.
+Because each string is matched on its own, `^` and `$` anchor to the start and end of a string, `\\s` matches a tab or a line break inside a string, and non-ASCII characters match as written.
+Numbers, booleans and `null` are not strings, so a pattern matches them only in the JSON form.
+Keys are strings too, so `^query$` matches an argument named `query`.
+Write each pattern to match what to block: a pattern that matches anything except an allowed value, such as a negative lookahead, also matches the keys and the JSON form, so it blocks every call.
 
 For the full per-tool surface reference, refer to [Rail Engine Support](/reference/rail-engine-support#tool-call-surfaces).
 

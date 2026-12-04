@@ -15,7 +15,7 @@
 
 import json
 import logging
-from typing import Any, List, Optional, Sequence, TypedDict
+from typing import Any, List, Optional, TypedDict
 
 from nemoguardrails import RailsConfig
 from nemoguardrails.actions import action
@@ -47,7 +47,7 @@ def _string_leaves(value: Any) -> List[str]:
     """Return every string in *value*: dict keys, dict values and list items, at any depth."""
     leaves: List[str] = []
     pending: List[Any] = [value]
-    # Callers json.dumps *value* first, which raises on the reference cycles this loop would never leave.
+    # *value* has already been through json.dumps, which raises on the reference cycles this loop would never leave.
     while pending:
         item = pending.pop()
         if isinstance(item, str):
@@ -60,12 +60,10 @@ def _string_leaves(value: Any) -> List[str]:
     return leaves
 
 
-def _match_patterns(
-    source: str, text: str, options: RegexDetectionOptions, leaves: Sequence[str] = ()
-) -> RegexDetectionResult:
+def _match_patterns(source: str, text: str, options: RegexDetectionOptions, value: Any = None) -> RegexDetectionResult:
     """Match *text* against a pattern group's pre-compiled patterns, logging as each miss/hit occurs.
 
-    A pattern also matches when it matches any of *leaves*, the raw strings behind a JSON *text*.
+    A pattern also matches when it matches any string in *value*, the value whose JSON form is *text*.
 
     Extracted from detect_regex_pattern's own matching loop so detect_tool_call_regex_pattern
     and detect_tool_result_regex_pattern don't duplicate it. detect_regex_pattern's inline loop
@@ -80,6 +78,7 @@ def _match_patterns(
         log.debug("Empty text provided, skipping regex check.")
         return RegexDetectionResult(is_match=False, text=text, detections=[])
 
+    leaves = _string_leaves(value)
     matched: List[str] = []
     for compiled, raw_pattern in zip(compiled_patterns, options.patterns):
         if compiled.search(text) or any(compiled.search(leaf) for leaf in leaves):
@@ -188,7 +187,7 @@ async def detect_tool_call_regex_pattern(
         log.debug("No regex patterns configured for tool %r under source: %s", tool_name, source)
         return _regex_outcome(source, RegexDetectionResult(is_match=False, text=text, detections=[]))
 
-    return _regex_outcome(source, _match_patterns(source, text, options, _string_leaves(arguments)))
+    return _regex_outcome(source, _match_patterns(source, text, options, arguments))
 
 
 @action(is_system_action=True)
@@ -222,5 +221,5 @@ async def detect_tool_result_regex_pattern(
         log.debug("No regex patterns configured for tool %r under source: %s", tool_name, source)
         return _regex_outcome(source, RegexDetectionResult(is_match=False, text=text, detections=[]))
 
-    leaves = () if isinstance(content, str) else _string_leaves(content)
-    return _regex_outcome(source, _match_patterns(source, text, options, leaves))
+    structured = None if isinstance(content, str) else content
+    return _regex_outcome(source, _match_patterns(source, text, options, structured))
