@@ -942,6 +942,7 @@ class TestExampleConfig:
         [
             ("claude-code", "Bash", {"command": "npm test"}, None),
             ("claude-code", "Bash", {"command": "git push --force origin main"}, "regex check tool call"),
+            ("claude-code", "Bash", {"command": "rm\t-rf /tmp/build"}, "regex check tool call"),
             ("claude-code", "Write", {"file_path": "C:\\project\\.env.local", "content": "x"}, "regex check tool call"),
             ("claude-code", "Read", {"file_path": "/home/user/project/.ENV"}, "regex check tool call"),
             (
@@ -958,7 +959,17 @@ class TestExampleConfig:
                 "tool call 'apply_patch' is not an allowed tool",
             ),
             ("codex", "Bash", {"command": "rm -rf /tmp/build"}, "regex check tool call"),
+            ("codex", "Bash", {"command": "cd /tmp\nrm -rf build"}, "regex check tool call"),
             ("codex", "apply_patch", CODEX_APPLY_PATCH["tool_input"], None),
+            (
+                "codex",
+                "apply_patch",
+                {
+                    "command": "*** Begin Patch\n*** Update File: src/settings.py\n"
+                    "@@\n-load('defaults.toml')\n+load('config/.env')\n*** End Patch\n"
+                },
+                None,
+            ),
             (
                 "codex",
                 "apply_patch",
@@ -995,13 +1006,16 @@ class TestExampleConfig:
         ids=[
             "claude-code-safe-command",
             "claude-code-force-push",
+            "claude-code-destructive-command-with-tab",
             "claude-code-secrets-file-on-windows",
             "claude-code-secrets-file-in-upper-case",
             "claude-code-source-file-edit",
             "claude-code-undeclared-tool",
             "claude-code-codex-tool",
             "codex-destructive-command",
+            "codex-destructive-command-on-second-line",
             "codex-safe-patch",
+            "codex-patch-to-source-file-naming-secrets-file",
             "codex-patch-to-secrets-file",
             "codex-patch-renaming-to-secrets-file",
             "codex-claude-code-tool",
