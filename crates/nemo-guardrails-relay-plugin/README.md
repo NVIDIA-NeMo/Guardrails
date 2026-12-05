@@ -57,7 +57,7 @@ An invalid config is reported with the diagnostic code `nemo_guardrails.invalid_
 
 Install the Rust toolchain with rustup and put the Protocol Buffers compiler, `protoc`, on `PATH`.
 The Relay host dependencies need `protoc` during compilation.
-On Debian or Ubuntu, run `sudo apt-get update` and `sudo apt-get install protobuf-compiler`.
+On Debian or Ubuntu, run `sudo apt-get update` and `sudo apt-get install protobuf-compiler libprotobuf-dev`.
 On macOS, run `brew install protobuf`.
 Verify the installation with `protoc --version`.
 
