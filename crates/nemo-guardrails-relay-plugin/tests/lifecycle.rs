@@ -22,8 +22,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use nemo_relay::plugin::dynamic::{initialize, relay_version_matches};
-use nemo_relay::plugin::{PluginConfig, list_plugin_kinds};
+use nemo_relay::plugin::{PluginConfig, initialize, list_plugin_kinds};
+use nemo_relay_plugin_host::dynamic::relay_version_matches;
 use semver::{Version, VersionReq};
 use serde_json::json;
 
@@ -126,9 +126,9 @@ async fn schema_rejects_priority_outside_32_bits() {
     assert!(!list_plugin_kinds().contains(&PLUGIN_ID.to_owned()));
 }
 
-/// The manifest's `compat.relay` refuses Relay 0.10 and the 0.11.0 alphas, and accepts the rest.
+/// The manifest accepts Relay from 1.0.0-rc.1 up to, but excluding, 2.0.0.
 #[test]
-fn manifest_refuses_relay_hosts_that_rerun_the_guardrail() {
+fn manifest_accepts_the_supported_relay_range() {
     let manifest: toml::Table = toml::from_str(
         &std::fs::read_to_string(crate_dir().join("relay-plugin.toml"))
             .expect("manifest template should be readable"),
@@ -145,9 +145,21 @@ fn manifest_refuses_relay_hosts_that_rerun_the_guardrail() {
         ("0.10.4", false),
         ("0.11.0-alpha.20261017", false),
         ("0.11.0-alpha.20261027", false),
-        ("0.11.0-rc.1", true),
-        ("0.11.0", true),
-        ("0.12.0", true),
+        ("0.11.0-rc.1", false),
+        ("0.11.0", false),
+        ("0.12.0", false),
+        ("1.0.0-alpha.1", false),
+        ("1.0.0-beta.1", false),
+        ("1.0.0-rc.0", false),
+        ("1.0.0-rc.1", true),
+        ("1.0.0-rc.4", true),
+        ("1.0.0-rc.5", true),
+        ("1.0.0-rc.6", true),
+        ("1.0.0", true),
+        ("1.1.0", true),
+        ("1.99.99", true),
+        ("2.0.0-rc.1", false),
+        ("2.0.0", false),
     ] {
         let version = Version::parse(version).expect("test version should parse");
         assert_eq!(

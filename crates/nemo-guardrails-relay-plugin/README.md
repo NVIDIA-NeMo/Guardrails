@@ -21,7 +21,8 @@ It runs on the tool calls Relay manages: calls through the Relay SDK and its Lan
   The detail gives the HTTP status, the service's `error.code` and message, and a hint for the service's known errors, or says that the request timed out or couldn't be sent.
 - The plugin doesn't retry a failed check, not even when the service answers 503 with `Retry-After`.
 
-A managed call gets the rejection or the error from Relay as is.
+A managed call gets a rejection from Relay as is.
+For a failed check, Relay prefixes the plugin's error with `Reported by plugin 'nvidia.nemo_guardrails': `.
 In the CLI's hook modes, an agent can see Relay's own text for a failed check instead, such as `daemon hook forward failed with HTTP 500`.
 So the plugin also logs each failed check as a warning, under the log target `nemo_relay.plugin.native.nvidia.nemo_guardrails`.
 Its message is the error text, and its fields are `event` (`nemo_guardrails_check_failed`), `tool_name`, `status` and `error_code`.
@@ -32,9 +33,9 @@ Relay runs the guardrail once per tool call, so the plugin sends one request per
 
 ## Compatibility
 
-- NeMo Relay 0.11.0-rc.1 and later 0.x releases (`compat.relay = ">=0.11.0-rc.1,<1.0"`), built against the 0.11 SDK (native ABI v8).
-- Relay 0.10 and the 0.11.0 alphas are excluded: they run the guardrail a second time when a CLI tool call reaches a permission prompt.
-- Each Relay minor release so far has changed the native ABI, so the plugin is rebuilt against each one.
+- NeMo Relay `>=1.0.0-rc.1,<2.0.0`, using the `v1.0` checked native contract.
+- Built and tested against the 1.0.0-rc.5 SDK and host.
+- Rebuild and replace the entire plugin bundle when upgrading from the 0.11 integration.
 
 ## Configuration
 
@@ -48,11 +49,21 @@ Most of its fields say how to reach the NeMo Guardrails service; the rails are c
 | `headers` | `{}` | Headers sent with every call to the service, as header names and string values. The service has no authentication of its own, so these serve a proxy or gateway in front of it, such as an `authorization` header. Values are treated as sensitive, and no error quotes one. Headers the plugin's HTTP client controls, such as `content-type`, `content-length` and `host`, are rejected. |
 | `timeout_millis` | `25000` | Time limit for one call to the service, in milliseconds. Keep it under the host's hook limit: 30 seconds for Claude Code and Codex hooks, 5 seconds by default for pi. |
 | `priority` | `0` | Priority of the plugin's tool conditional-execution guardrail among Relay's guardrails. Lower values run earlier. |
-| `executor` | — | Reserved by the Relay SDK for its executor settings. |
+| `executor` | — | Optional Relay SDK executor settings. The plugin enables a shared Tokio runtime by default; `worker_threads` must be positive. |
 
 An invalid config is reported with the diagnostic code `nemo_guardrails.invalid_config`.
 
 ## Building and testing
+
+Install the Rust toolchain with rustup and put the Protocol Buffers compiler, `protoc`, on `PATH`.
+The Relay host dependencies need `protoc` during compilation.
+On Debian or Ubuntu, run `sudo apt-get update` and `sudo apt-get install protobuf-compiler libprotobuf-dev`.
+On macOS, run `brew install protobuf`.
+Verify the installation with `protoc --version`.
+Install the [Buf CLI](https://buf.build/docs/installation/), which Relay's worker protocol build uses to export its locked Protovalidate dependency from `buf.build`.
+On macOS, run `brew install bufbuild/buf/buf`.
+Verify it with `buf --version`; CI uses 1.75.0.
+The first build needs network access to `buf.build`.
 
 From the repository root:
 
@@ -76,7 +87,7 @@ None of these tests needs a running NeMo Guardrails service.
 
 The end-to-end tests in the repository's `integration_tests/relay_plugin/` load the release library into Relay's Python plugin host and check calls against a real NeMo Guardrails service: managed tool calls, and a LangChain agent through Relay's middleware.
 They start the service from the repository's `.venv`, as a hooks server for each of their configurations, and run in their own Python 3.11 environment without Guardrails, `.venv-relay-plugin`, installed from the hash-pinned `integration_tests/relay_plugin/requirements.txt`.
-They run on Linux and macOS, need the Rust toolchain, and aren't part of `make test`.
+They run on Linux and macOS, need the Rust toolchain, `protoc`, and `buf`, and aren't part of `make test`.
 [`integration_tests/README.md`](../../integration_tests/README.md) covers all of the repository's end-to-end suites, this one included.
 From the repository root:
 

@@ -56,6 +56,8 @@ Prerequisites:
 
 - Linux or macOS, since the suite loads the plugin as a `.so` or `.dylib`.
 - The Rust toolchain from rustup, which reads `rust-toolchain.toml`, to build the plugin's release library.
+- The Protocol Buffers compiler, `protoc`, on `PATH`. Install it with `sudo apt-get install protobuf-compiler libprotobuf-dev` on Debian or Ubuntu (after `sudo apt-get update`), or `brew install protobuf` on macOS. Verify it with `protoc --version`.
+- The [Buf CLI](https://buf.build/docs/installation/) on `PATH` (`brew install bufbuild/buf/buf` on macOS). Verify it with `buf --version`; CI uses 1.75.0. Relay's worker protocol build needs network access to `buf.build` to export its locked Protovalidate dependency on the first build.
 - No machine-wide `/etc/nemo-relay/plugins.toml`: Relay would merge it into every test's plugin host, so the suite fails when it exists.
 - Network access the first time, to download the packages in `requirements.txt`, the Rust toolchain that `rust-toolchain.toml` pins, the plugin's Rust crates and, when the machine lacks it, Python 3.11.
 

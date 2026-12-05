@@ -7,8 +7,8 @@ name = "NVIDIA NeMo Guardrails Plugin"
 kind = "rust_dynamic"
 
 [compat]
-relay = ">=0.11.0-rc.1,<1.0"
-native_api = "1"
+relay = ">=1.0.0-rc.1,<2.0.0"
+native_api = "v1.0"
 
 [defaults]
 enabled = false
@@ -28,4 +28,3 @@ sha256 = "sha256:<artifact-sha256>"
 
 [load]
 library = "<platform-library-file>"
-symbol = "nemo_relay_register_plugin"
