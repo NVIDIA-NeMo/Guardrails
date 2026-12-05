@@ -24,7 +24,7 @@ rule sql_injection
         $re_semicolon = /;[^\r\n]+?/i
         $re_char = /(cha?r\(\d+\)([,+]|\|\|)?)+/i
         $re_system_catalog = /(SELECT|FROM)\s*?pg_\w+?/i
-        $re_union_select = /UNION\s+(ALL\s+)?SELECT\b/i
+        $re_union_select = /\bUNION[\s\x2F\*\(]+((ALL|DISTINCT)[\s\x2F\*\(]+)?SELECT\b/i
 
     condition:
         any of ($method*) and any of ($re*)
