@@ -55,6 +55,12 @@ An invalid config is reported with the diagnostic code `nemo_guardrails.invalid_
 
 ## Building and testing
 
+Install the Rust toolchain with rustup and put the Protocol Buffers compiler, `protoc`, on `PATH`.
+The Relay host dependencies need `protoc` during compilation.
+On Debian or Ubuntu, run `sudo apt-get update` and `sudo apt-get install protobuf-compiler`.
+On macOS, run `brew install protobuf`.
+Verify the installation with `protoc --version`.
+
 From the repository root:
 
 ```sh
@@ -77,7 +83,7 @@ None of these tests needs a running NeMo Guardrails service.
 
 The end-to-end tests in the repository's `integration_tests/relay_plugin/` load the release library into Relay's Python plugin host and check calls against a real NeMo Guardrails service: managed tool calls, and a LangChain agent through Relay's middleware.
 They start the service from the repository's `.venv`, as a hooks server for each of their configurations, and run in their own Python 3.11 environment without Guardrails, `.venv-relay-plugin`, installed from the hash-pinned `integration_tests/relay_plugin/requirements.txt`.
-They run on Linux and macOS, need the Rust toolchain, and aren't part of `make test`.
+They run on Linux and macOS, need the Rust toolchain and `protoc`, and aren't part of `make test`.
 [`integration_tests/README.md`](../../integration_tests/README.md) covers all of the repository's end-to-end suites, this one included.
 From the repository root:
 

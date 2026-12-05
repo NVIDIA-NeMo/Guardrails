@@ -58,6 +58,12 @@ jobs:
         with:
           cache-suffix: "3.11"
 
+      - name: Install the Protocol Buffers compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends protobuf-compiler
+          protoc --version
+
       # With no arguments, rustup installs the channel and components that rust-toolchain.toml pins.
       - name: Install the Rust toolchain
         run: rustup toolchain install
