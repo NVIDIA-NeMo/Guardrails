@@ -57,6 +57,10 @@ Before you install the plugin, meet the following prerequisites:
   On Debian or Ubuntu, run `sudo apt-get update` and `sudo apt-get install protobuf-compiler libprotobuf-dev`.
   On macOS, run `brew install protobuf`.
   Verify the installation with `protoc --version`.
+- The [Buf CLI](https://buf.build/docs/installation/) on `PATH`.
+  On macOS, run `brew install bufbuild/buf/buf`.
+  Verify the installation with `buf --version`; the plugin's CI uses 1.75.0.
+  Relay's worker protocol build uses Buf to export its locked Protovalidate dependency from `buf.build`, so the first build needs network access to that service.
 
 ## Build the Plugin Bundle
 
