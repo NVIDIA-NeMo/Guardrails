@@ -185,7 +185,7 @@ def test_discovery_rejects_tag_moved_while_selecting(responses, discovered_runs,
 
 def test_validation_only_workflow_prevents_writes_and_uses_resolved_run():
     workflow_path = SCRIPT.parents[1] / "workflows/publish-pypi-approval.yml"
-    workflow = yaml.load(workflow_path.read_text(), Loader=yaml.BaseLoader)
+    workflow = yaml.load(workflow_path.read_text(), Loader=yaml.BaseLoader)  # noqa: S506
     inputs = workflow["on"]["workflow_dispatch"]["inputs"]
     assert inputs["validate_only"]["type"] == "boolean"
     assert inputs["validate_only"]["default"] == "true"
