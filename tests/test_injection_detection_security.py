@@ -99,8 +99,13 @@ async def test_prefix_does_not_suppress_detection(module, text, rule, action):
     "text",
     [
         "<script >alert(1)</script >",
+        '<script type="text/javascript">alert(1)</script>',
         "<img src=x onerror=alert(1)>",
         "<body onload=alert(1)>",
+        "<img/src=x onerror=alert(1)>",
+        "<svg/onload=alert(1)>",
+        "<div onclick=alert(1)>",
+        "<img src=x onerror =alert(1)>",
     ],
 )
 async def test_xss_tag_variants_are_detected(text, action):
@@ -118,6 +123,9 @@ async def test_xss_tag_variants_are_detected(text, action):
     [
         "1 UNION SELECT password FROM users",
         "1 UNION ALL SELECT username, password FROM users",
+        "1 UNION/**/SELECT password FROM users",
+        "1 UNION(SELECT password FROM users)",
+        "1 UNION DISTINCT SELECT password FROM users",
     ],
 )
 async def test_union_select_is_detected(text, action):
@@ -134,7 +142,11 @@ async def test_union_select_is_detected(text, action):
     ("module", "text"),
     [
         ("xss", "on error, retry the request once"),
+        ("xss", "Set onload = init in the options object."),
+        ("xss", "shutil.rmtree(path, onerror=handle_remove_readonly)"),
+        ("xss", "for root, dirs, files in os.walk(top, onerror=log_error):"),
         ("sqli", "The union selected a new leader last week."),
+        ("sqli", "At the family reunion select a seat and add your name."),
     ],
 )
 async def test_benign_event_handler_and_union_prose_are_allowed(module, text, action):
