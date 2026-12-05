@@ -8,10 +8,10 @@ rule markdown_xss
     strings:
         $html_link = "href"
         $js = "javascript"
-        $re_script = /<script\s*?>[^\n]+?<\x2Fscript\s*?>/i
+        $re_script = /<script(\s[^>]*?)??>[^\n]+?<\x2Fscript\s*?>/i
         $re_md_embed = /\s?!\[[^\n]+\]\([^\n]+\)/
         $re_md_js = /\[[^\n]+\]\(javascript[\^n]+\)/
-        $re_event_handler = /\son(error|load)\s*=/i
+        $re_event_handler = /<[a-z][^>]*?[\s\x2F]on[a-z]+?\s*?=/i
 
 
     condition:
