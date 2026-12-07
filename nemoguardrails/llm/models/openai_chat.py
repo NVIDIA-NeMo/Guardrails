@@ -209,8 +209,6 @@ class OpenAIChatModel:
         result = []
         for idx in sorted(acc.keys()):
             entry = acc[idx]
-            if not entry["function_name"].strip():
-                raise LLMResponseValidationError("Tool call must include a function name")
             result.append(
                 OpenAIChatModel._parse_tool_call(
                     {
@@ -358,11 +356,15 @@ class OpenAIChatModel:
     @staticmethod
     def _parse_tool_call(tc: Dict[str, Any]) -> ToolCall:
         func = tc.get("function", {})
+        tool_type = tc.get("type", "function")
+        name = func.get("name", "")
+        if tool_type == "function" and (not isinstance(name, str) or not name.strip()):
+            raise LLMResponseValidationError("Tool call must include a function name")
         return ToolCall(
             id=tc.get("id", ""),
-            type=tc.get("type", "function"),
+            type=tool_type,
             function=ToolCallFunction(
-                name=func.get("name", ""),
+                name=name,
                 arguments=OpenAIChatModel._parse_tool_arguments(func.get("arguments", "")),
             ),
         )

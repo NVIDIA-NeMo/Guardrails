@@ -1001,3 +1001,27 @@ async def test_streamed_calls_require_function_names(finish_reason, name):
                 chunks.append(chunk)
         assert all(not chunk.delta_tool_calls for chunk in chunks)
     assert closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "function",
+    [None, {}, {"name": None}, {"name": ""}, {"name": "   "}, {"name": 7}],
+    ids=["missing-function", "missing-name", "null-name", "empty-name", "blank-name", "non-string-name"],
+)
+async def test_buffered_function_calls_require_names(function):
+    client = _mock_client()
+    tool_call = {"id": "call-clock", "type": "function"}
+    if function is not None:
+        tool_call["function"] = {**function, "arguments": ""}
+    client.chat_completion = AsyncMock(
+        return_value=_response(content="", tool_calls=[tool_call], finish_reason="tool_calls")
+    )
+    model = _model(client)
+
+    with pytest.raises(LLMResponseValidationError, match="function name") as caught:
+        await model.generate_async("Clock?")
+
+    assert caught.value.model_name == model.model_name
+    assert caught.value.provider_name == model.provider_name
+    assert caught.value.base_url == model.provider_url
