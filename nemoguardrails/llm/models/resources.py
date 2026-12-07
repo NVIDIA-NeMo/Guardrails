@@ -39,12 +39,25 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ModelResourcePlan:
-    """Validated selection; retain configuration order and duplicate entries."""
+    """Validated selection with a single configured or injected main model."""
 
-    main_config: Optional[Model]
-    main_model: Optional[LLMModel]
+    main: Model | LLMModel | None
     specialized_configs: Tuple[Model, ...]
     cache_configs: Tuple[Model, ...]
+
+    @property
+    def main_config(self) -> Optional[Model]:
+        return self.main if isinstance(self.main, Model) else None
+
+    @property
+    def main_model(self) -> Optional[LLMModel]:
+        return None if isinstance(self.main, Model) else self.main
+
+    @property
+    def model_configs(self) -> Tuple[Model, ...]:
+        """Configured models in construction order, excluding an injected main."""
+        main_config = self.main_config
+        return ((main_config,) if main_config is not None else ()) + self.specialized_configs
 
 
 @dataclass
@@ -88,25 +101,29 @@ def resolve_model_resources(
     cache without using a generation model.
     The first configured main wins, unless a caller supplies one.
     """
-    main_config = None
+    main: Model | LLMModel | None = main_model
     specialized_configs = []
     cache_configs = []
     for model in models:
         if model.type == "main":
-            if main_model is None and main_config is None:
-                main_config = model
+            if main is None:
+                main = model
         elif model.type not in {"embeddings", "jailbreak_detection"}:
             specialized_configs.append(model)
         if model.type not in {"main", "embeddings"} and model.cache and model.cache.enabled:
             _validate_model_cache(model)
             cache_configs.append(model)
 
-    selected_models = ([main_config] if main_config is not None else []) + specialized_configs
-    for model in selected_models:
+    plan = ModelResourcePlan(
+        main=main,
+        specialized_configs=tuple(specialized_configs),
+        cache_configs=tuple(cache_configs),
+    )
+    for model in plan.model_configs:
         if not model.model or not model.model.strip():
             raise InvalidModelConfigurationError(f"`model` field must be set for model type '{model.type}'.")
 
-    return ModelResourcePlan(main_config, main_model, tuple(specialized_configs), tuple(cache_configs))
+    return plan
 
 
 def prepare_model_kwargs(model: Model) -> Dict[str, Any]:

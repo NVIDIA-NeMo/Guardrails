@@ -63,6 +63,42 @@ def test_specialized_models_work_without_a_main_model(model_factory):
     model_factory.assert_called_once_with(model_name="safety", provider_name="fake", mode="chat", kwargs={})
 
 
+def test_first_configured_main_skips_later_main_validation_and_construction(model_factory):
+    config = RailsConfig(
+        models=[
+            Model(type="main", engine="fake", model="first"),
+            Model(type="main", engine="unused", model="second"),
+        ]
+    )
+    config.models[1].model = None
+    main = FakeLLMModel(responses=[])
+    model_factory.side_effect = [main]
+
+    plan = resources.resolve_model_resources(config.models)
+    built = resources.build_model_resources(plan)
+
+    assert plan.main_config is config.models[0]
+    assert plan.main_model is None
+    assert built.main_model is main
+    model_factory.assert_called_once_with(model_name="first", provider_name="fake", mode="chat", kwargs={})
+
+
+@pytest.mark.parametrize("model_name", [None, "", "   "])
+def test_invalid_main_fails_before_specialized_model_construction(model_factory, model_name):
+    config = RailsConfig(
+        models=[
+            Model(type="content_safety", engine="fake", model="safety"),
+            Model(type="main", engine="fake", model="main"),
+        ]
+    )
+    config.models[1].model = model_name
+
+    with pytest.raises(InvalidModelConfigurationError, match="model type 'main'"):
+        resources.build_model_resources(resources.resolve_model_resources(config.models))
+
+    model_factory.assert_not_called()
+
+
 def test_builder_preserves_configured_modes_and_specialized_mapping(model_factory):
     config = RailsConfig(
         models=[
