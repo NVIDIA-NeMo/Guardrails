@@ -49,21 +49,24 @@ Most of its fields say how to reach the NeMo Guardrails service; the rails are c
 | `headers` | `{}` | Headers sent with every call to the service, as header names and string values. The service has no authentication of its own, so these serve a proxy or gateway in front of it, such as an `authorization` header. Values are treated as sensitive, and no error quotes one. Headers the plugin's HTTP client controls, such as `content-type`, `content-length` and `host`, are rejected. |
 | `timeout_millis` | `25000` | Time limit for one call to the service, in milliseconds. Keep it under the host's hook limit: 30 seconds for Claude Code and Codex hooks, 5 seconds by default for pi. |
 | `priority` | `0` | Priority of the plugin's tool conditional-execution guardrail among Relay's guardrails. Lower values run earlier. |
-| `executor` | — | Optional Relay SDK executor settings. The plugin enables a shared Tokio runtime by default; `worker_threads` must be positive. |
+| `executor` | `worker_threads = 2` | Optional Relay SDK executor settings. The plugin enables a shared Tokio runtime with two worker threads by default; `worker_threads` must be positive. |
 
 An invalid config is reported with the diagnostic code `nemo_guardrails.invalid_config`.
 
 ## Building and testing
 
-Install the Rust toolchain with rustup and put the Protocol Buffers compiler, `protoc`, on `PATH`.
-The Relay host dependencies need `protoc` during compilation.
+Install the Rust toolchain with rustup to build the plugin library or run library-only Clippy checks.
+
+The Rust host tests (`cargo test`, in either profile) and `cargo clippy --all-targets` also build Relay's host dependencies.
+These commands need the Protocol Buffers compiler, `protoc`, its standard imports, and the Buf CLI on `PATH`.
 On Debian or Ubuntu, run `sudo apt-get update` and `sudo apt-get install protobuf-compiler libprotobuf-dev`.
 On macOS, run `brew install protobuf`.
 Verify the installation with `protoc --version`.
+
 Install the [Buf CLI](https://buf.build/docs/installation/), which Relay's worker protocol build uses to export its locked Protovalidate dependency from `buf.build`.
 On macOS, run `brew install bufbuild/buf/buf`.
 Verify it with `buf --version`; CI uses 1.75.0.
-The first build needs network access to `buf.build`.
+The first build of the Rust host dependencies needs network access to `buf.build`.
 
 From the repository root:
 
@@ -87,7 +90,8 @@ None of these tests needs a running NeMo Guardrails service.
 
 The end-to-end tests in the repository's `integration_tests/relay_plugin/` load the release library into Relay's Python plugin host and check calls against a real NeMo Guardrails service: managed tool calls, and a LangChain agent through Relay's middleware.
 They start the service from the repository's `.venv`, as a hooks server for each of their configurations, and run in their own Python 3.11 environment without Guardrails, `.venv-relay-plugin`, installed from the hash-pinned `integration_tests/relay_plugin/requirements.txt`.
-They run on Linux and macOS, need the Rust toolchain, `protoc`, and `buf`, and aren't part of `make test`.
+They run on Linux and macOS, need the Rust toolchain, and aren't part of `make test`.
+They build only the plugin library, so they do not need `protoc` or Buf.
 [`integration_tests/README.md`](../../integration_tests/README.md) covers all of the repository's end-to-end suites, this one included.
 From the repository root:
 

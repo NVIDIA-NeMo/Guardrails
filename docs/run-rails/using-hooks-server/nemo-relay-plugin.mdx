@@ -53,14 +53,8 @@ Before you install the plugin, meet the following prerequisites:
     If you list tools in `allowed_tools`, set `allow_unlisted_tools: false` to deny every tool you leave out: the hooks server refuses to start an allowlist that leaves it unset.
 - A clone of the [NeMo Guardrails repository](https://github.com/NVIDIA-NeMo/Guardrails), [rustup](https://rustup.rs/), a C compiler, and Python 3 to build the plugin.
   For the C compiler, install the Xcode Command Line Tools on macOS or `build-essential` on Debian and Ubuntu.
-- The Protocol Buffers compiler, `protoc`, on `PATH` for the Relay dependencies.
-  On Debian or Ubuntu, run `sudo apt-get update` and `sudo apt-get install protobuf-compiler libprotobuf-dev`.
-  On macOS, run `brew install protobuf`.
-  Verify the installation with `protoc --version`.
-- The [Buf CLI](https://buf.build/docs/installation/) on `PATH`.
-  On macOS, run `brew install bufbuild/buf/buf`.
-  Verify the installation with `buf --version`; the plugin's CI uses 1.75.0.
-  Relay's worker protocol build uses Buf to export its locked Protovalidate dependency from `buf.build`, so the first build needs network access to that service.
+
+For the additional tools required by Rust host tests and `cargo clippy --all-targets`, refer to the [plugin's build and test guide](https://github.com/NVIDIA-NeMo/Guardrails/tree/develop/crates/nemo-guardrails-relay-plugin#building-and-testing).
 
 ## Build the Plugin Bundle
 
@@ -350,7 +344,7 @@ The plugin reads its configuration from the `[plugins.dynamic.config]` table of 
 | `headers` | `{}` | Header names and string values to send with every check. Use headers to authenticate with a proxy or gateway, such as through an `authorization` header. The hooks server itself has no authentication. The plugin rejects headers that its HTTP client controls, including `content-type`, `content-length`, and `host`. For error-message handling, refer to [What Happens to a Call](#what-happens-to-a-call). |
 | `timeout_millis` | `25000` | A positive integer that sets the time limit for one check, in milliseconds. Keep it below the integration's hook timeout. Claude Code, Codex, and managed pi use 30 seconds. Standalone pi defaults to five seconds. |
 | `priority` | `0` | The plugin's place among Relay's tool guardrails. Lower values run earlier. |
-| `executor` | None | Optional Relay software development kit (SDK) executor settings. `worker_threads` must be a positive integer. |
+| `executor` | `worker_threads = 2` | Optional Relay software development kit (SDK) executor settings. The shared Tokio runtime starts two worker threads by default. `worker_threads` must be a positive integer. |
 
 The following example sends an `authorization` header to a proxy in front of the hooks server:
 

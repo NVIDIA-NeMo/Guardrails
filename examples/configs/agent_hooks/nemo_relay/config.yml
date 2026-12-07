@@ -1,4 +1,4 @@
-# Needs NeMo Relay 0.10.1 or later: at 0.10.0, an error from the guardrail let a Claude Code tool call run.
+# Needs NeMo Relay >=1.0.0-rc.1,<2.0.0; the plugin is built and tested against 1.0.0-rc.5.
 # Behind NeMo Relay's Claude Code or Codex integration, the agent's version is NeMo Relay's to set, not this server's.
 #
 # Checks the tool calls a NeMo Relay plugin's tool conditional-execution guardrail forwards, with

@@ -10,7 +10,7 @@ There is one configuration for each agent:
 | --- | --- | --- | --- |
 | `claude_code` | Claude Code | `/v1/hooks/claude-code` | 2.1.295, for `onFailure: "block"` |
 | `codex` | Codex | `/v1/hooks/codex` | 0.124.0; from 0.129.0, Codex runs a hook only after you trust it |
-| `nemo_relay` | A NeMo Relay plugin's tool guardrail | `/v1/hooks/nemo-relay` | NeMo Relay 0.10.1 |
+| `nemo_relay` | A NeMo Relay plugin's tool guardrail | `/v1/hooks/nemo-relay` | NeMo Relay 1.0.0-rc.1 (1.x only) |
 
 Each `config.yml` has `models: []`, a `hooks_server` section that lists the agent's tools with `allow_unlisted_tools: false`, and regular-expression rails under `rails.tool_call.per_tool`.
 None calls a model, so none needs an API key.
