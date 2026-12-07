@@ -30,6 +30,7 @@ from nemoguardrails.context import (
 from nemoguardrails.exceptions import LLMCallException
 from nemoguardrails.llm.call import llm_call
 from nemoguardrails.logging.explain import ExplainInfo, LLMCallInfo
+from nemoguardrails.logging.llm_tracker import track_llm_call
 from nemoguardrails.logging.processing_log import processing_log_var
 from nemoguardrails.logging.stats import LLMStats
 from nemoguardrails.testing.fake_model import FakeLLMModel
@@ -199,6 +200,66 @@ async def test_logging_failure_restores_context_without_masking_provider_failure
     assert caught.value.__cause__ is provider_error
     assert llm_call_info_var.get() is seed
     assert reasoning_trace_var.get() == "caller reasoning"
+    processing_log_var.set([])
+    await llm_call(FakeLLMModel(responses=["later"]), "later prompt")
+    assert llm_call_info_var.get().completion == "later"
+
+
+@pytest.mark.asyncio
+async def test_legacy_decorator_rejects_shared_call_before_model_generation():
+    seed = LLMCallInfo(task="caller")
+    llm_call_info_var.set(seed)
+    reasoning_trace_var.set("caller reasoning")
+    model = FakeLLMModel(responses=["answer"])
+
+    @track_llm_call
+    async def legacy_action():
+        return await llm_call(model, "prompt")
+
+    with pytest.raises(RuntimeError, match="Remove the outer @track_llm_call decorator"):
+        await legacy_action()
+
+    assert model.inference_count == 0
+    assert llm_call_info_var.get() is seed
+    assert reasoning_trace_var.get() == "caller reasoning"
+    assert llm_stats_var.get().get_stat("total_calls") == 1
+
+    response = await llm_call(model, "later prompt")
+    assert response.content == "answer"
+    assert llm_call_info_var.get().completion == "answer"
+    assert model.inference_count == 1
+
+
+@pytest.mark.asyncio
+async def test_logging_failure_after_success_restores_caller_context():
+    log_error = RuntimeError("log sink failed")
+
+    class RejectingLog(list):
+        def append(self, entry):
+            raise log_error
+
+    seed = LLMCallInfo(task="caller")
+    llm_call_info_var.set(seed)
+    reasoning_trace_var.set("caller reasoning")
+    tool_calls_var.set([{"id": "caller-tool"}])
+    llm_response_metadata_var.set({"caller": True})
+    processing_log_var.set(RejectingLog())
+    model = FakeLLMModel(
+        llm_responses=[LLMResponse(content="answer", reasoning="model reasoning", usage=UsageInfo(2, 1, 3))]
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        await llm_call(model, "prompt")
+
+    assert caught.value is log_error
+    assert model.inference_count == 1
+    assert llm_call_info_var.get() is seed
+    assert seed.completion is None
+    assert reasoning_trace_var.get() == "caller reasoning"
+    assert tool_calls_var.get() == [{"id": "caller-tool"}]
+    assert llm_response_metadata_var.get() == {"caller": True}
+    assert llm_stats_var.get().get_stat("total_tokens") == 3
+
     processing_log_var.set([])
     await llm_call(FakeLLMModel(responses=["later"]), "later prompt")
     assert llm_call_info_var.get().completion == "later"
