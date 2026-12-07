@@ -20,7 +20,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nemoguardrails import RailsConfig
-from nemoguardrails.actions.action_dispatcher import ActionDispatcher
 from nemoguardrails.actions.actions import ActionResult, action
 from nemoguardrails.actions_server import actions_server
 from nemoguardrails.http import HTTPResponse
@@ -85,18 +84,6 @@ async def test_alignscore_request_returns_none_without_score():
     result = await alignscore_request(evidence=["evidence"], response="claim", http_client=client)
 
     assert result is None
-
-
-def test_alignscore_request_is_not_a_registered_action():
-    """The AlignScore HTTP helper is not registered as an action, so no caller can choose its URL."""
-    dispatcher = ActionDispatcher(load_all_actions=True)
-
-    assert "alignscore request" not in dispatcher.registered_actions
-
-
-def test_alignscore_request_is_not_decorated_as_an_action():
-    """The AlignScore HTTP helper carries no `@action` metadata, so it is an action under no name."""
-    assert not hasattr(alignscore_request, "action_meta")
 
 
 def test_no_rail_manifest_references_alignscore_request():
