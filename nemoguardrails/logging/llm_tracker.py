@@ -35,7 +35,6 @@ log = logging.getLogger(__name__)
 
 
 _active_llm_call: ContextVar[bool] = ContextVar("active_llm_call", default=False)
-_active_legacy_llm_call: ContextVar[bool] = ContextVar("active_legacy_llm_call", default=False)
 
 
 def track_llm_call(func=None, *, isolated=False):
@@ -44,19 +43,12 @@ def track_llm_call(func=None, *, isolated=False):
     Shared model calls opt into isolated records. Direct legacy decorator users
     retain a reusable post-call object, but log entries are snapshots of each
     invocation. Nested calls restore the outer invocation's context.
-    Legacy wrappers around shared calls are rejected before model generation
-    to prevent an empty outer record from hiding the completed call.
     """
     if func is None:
         return lambda wrapped: track_llm_call(wrapped, isolated=isolated)
 
     @wraps(func)
     async def wrapper(*args, **kwargs):
-        if isolated and _active_legacy_llm_call.get():
-            raise RuntimeError(
-                "Cannot call llm_call() inside a legacy @track_llm_call wrapper. "
-                "Remove the outer @track_llm_call decorator to preserve per-call records."
-            )
         previous = llm_call_info_var.get()
         nested = _active_llm_call.get()
         llm_call_info = LLMCallInfo(task=previous.task if previous is not None else None)
@@ -74,7 +66,6 @@ def track_llm_call(func=None, *, isolated=False):
         llm_stats.inc("total_calls")
         info_token = llm_call_info_var.set(llm_call_info)
         active_token = _active_llm_call.set(True)
-        legacy_token = _active_legacy_llm_call.set(not isolated)
         reasoning_token = reasoning_trace_var.set(None)
         tools_token = tool_calls_var.set(None)
         metadata_token = llm_response_metadata_var.set(None)
@@ -105,7 +96,6 @@ def track_llm_call(func=None, *, isolated=False):
                     raise
                 log.warning("Failed to record an interrupted model call", exc_info=True)
             finally:
-                _active_legacy_llm_call.reset(legacy_token)
                 _active_llm_call.reset(active_token)
                 llm_call_info_var.reset(info_token)
                 if nested or not succeeded:

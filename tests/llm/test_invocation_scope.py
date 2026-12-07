@@ -30,7 +30,6 @@ from nemoguardrails.context import (
 from nemoguardrails.exceptions import LLMCallException
 from nemoguardrails.llm.call import llm_call
 from nemoguardrails.logging.explain import ExplainInfo, LLMCallInfo
-from nemoguardrails.logging.llm_tracker import track_llm_call
 from nemoguardrails.logging.processing_log import processing_log_var
 from nemoguardrails.logging.stats import LLMStats
 from nemoguardrails.testing.fake_model import FakeLLMModel
@@ -203,31 +202,6 @@ async def test_logging_failure_restores_context_without_masking_provider_failure
     processing_log_var.set([])
     await llm_call(FakeLLMModel(responses=["later"]), "later prompt")
     assert llm_call_info_var.get().completion == "later"
-
-
-@pytest.mark.asyncio
-async def test_legacy_decorator_rejects_shared_call_before_model_generation():
-    seed = LLMCallInfo(task="caller")
-    llm_call_info_var.set(seed)
-    reasoning_trace_var.set("caller reasoning")
-    model = FakeLLMModel(responses=["answer"])
-
-    @track_llm_call
-    async def legacy_action():
-        return await llm_call(model, "prompt")
-
-    with pytest.raises(RuntimeError, match="Remove the outer @track_llm_call decorator"):
-        await legacy_action()
-
-    assert model.inference_count == 0
-    assert llm_call_info_var.get() is seed
-    assert reasoning_trace_var.get() == "caller reasoning"
-    assert llm_stats_var.get().get_stat("total_calls") == 1
-
-    response = await llm_call(model, "later prompt")
-    assert response.content == "answer"
-    assert llm_call_info_var.get().completion == "answer"
-    assert model.inference_count == 1
 
 
 @pytest.mark.asyncio
