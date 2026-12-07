@@ -125,7 +125,7 @@ class ModelRuntime:
 
         plan = replace(
             selected,
-            main_config=normalize(selected.main_config) if selected.main_config else None,
+            main=normalize(selected.main_config) if selected.main_config is not None else selected.main,
             specialized_configs=tuple(normalize(model) for model in selected.specialized_configs),
         )
         self.resources = build_model_resources(
