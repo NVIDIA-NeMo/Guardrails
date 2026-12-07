@@ -762,6 +762,42 @@ def test_generate_value_with_NLD_keeps_author_escapes(nld_source, instructions):
     )
 
 
+@pytest.mark.parametrize(
+    "literal, value",
+    [
+        pytest.param(
+            "'''Syntax example: ...\"Pick a\\\n number\"'''",
+            'Syntax example: ..."Pick a number"',
+            id="triple-quoted-with-line-continuation",
+        ),
+        pytest.param(
+            "'''Syntax example: ...\"Pick a number\"'''", 'Syntax example: ..."Pick a number"', id="triple-quoted"
+        ),
+        pytest.param("\"Loading... 'please wait'\"", "Loading... 'please wait'", id="double-quoted"),
+    ],
+)
+def test_ellipsis_inside_string_literal_is_not_an_NLD_instruction(literal, value):
+    """An assignment whose `...` is inside a string literal assigns the literal's value instead of generating one."""
+
+    content = f"""
+    flow main
+      $test = {literal}
+      send StartUtteranceBotAction(script=$test)
+    """
+
+    config = _init_state(content)
+    state = run_to_completion(config, start_main_flow_event)
+    assert is_data_in_events(
+        state.outgoing_events,
+        [
+            {
+                "type": "StartUtteranceBotAction",
+                "script": value,
+            }
+        ],
+    )
+
+
 def test_flow_states_info():
     """Test the generation of flow states info."""
 

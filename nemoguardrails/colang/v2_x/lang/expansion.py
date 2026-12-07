@@ -725,18 +725,24 @@ def _expand_deactivate_element(
     return new_elements
 
 
+def _find_nld_instruction_literal(expression: str) -> Optional[str]:
+    """Return the first string literal written right after `...` in code, ignoring `...` inside other literals."""
+    code_start = 0
+    for literal in re.finditer(STRING_LITERAL_PATTERN, expression):
+        if re.search(r"\.\.\.\s*$", expression[code_start : literal.start()]):
+            return literal.group(0)
+        code_start = literal.end()
+    return None
+
+
 def _expand_assignment_stmt_element(element: Assignment) -> List[ElementType]:
     new_elements: List[ElementType] = []
 
-    # Check if the expression is an NLD instruction
-    nld_instruction_pattern = rf"\.\.\.\s*(?:{STRING_LITERAL_PATTERN})"
-    match = re.search(nld_instruction_pattern, element.expression)
+    # Pass the author's literal through as source, so its escapes and interpolations keep their meaning.
+    instruction_literal = _find_nld_instruction_literal(element.expression)
 
-    if match:
+    if instruction_literal:
         # Replace the assignment with the GenerateValueAction system action
-        literal_start = match.start(1) if match.group(1) else match.start(3)
-        # Pass the author's literal through as source, so its escapes and interpolations keep their meaning.
-        instruction_literal = element.expression[literal_start : match.end()]
         new_elements.append(
             SpecOp(
                 op="await",

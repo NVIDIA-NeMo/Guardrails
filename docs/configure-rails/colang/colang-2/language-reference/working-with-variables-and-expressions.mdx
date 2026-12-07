@@ -106,7 +106,7 @@ str(x: Any) -> str # Convert x to a string
 pretty_str(x: Any) -> str # Convert x to a formatted string
 int(x: Any) -> int # Convert x to a int
 float(x: Any) -> float # Convert x to a float
-escape(string: str) -> str # Return the string unchanged; kept for compatibility, since interpolation inserts values as plain text
+escape(string: str) -> str # Escape a string so it can be placed inside a string literal; returns it unchanged inside an interpolation
 is_bool(x: Any) -> bool # Check if x is a bool
 is_int(x: Any) -> bool # Check if x is an int
 is_float(x: Any) -> bool # Check if x is a float
@@ -192,8 +192,19 @@ A backslash written directly before an expression's opening brace, as in `"\{$na
 
 `escape()` is no longer needed inside interpolations.
 Earlier versions escaped interpolated values only partly, so flows wrote `"{escape($text)}"` to keep quotes, backslashes, and braces intact.
-Values are now inserted as plain text and `escape()` returns its input unchanged, so you can remove these calls.
-If you used `escape()` to build a string that is parsed or evaluated again, such as Colang source built at runtime, escape the value in a Python action instead.
+Inside an interpolation, `escape()` now returns its input unchanged, so you can remove these calls.
+
+Outside an interpolation, `escape()` escapes backslashes, quotes, control characters, braces, and `$`, so that the result can be placed inside any string literal of Colang source built at runtime.
+Call it before the interpolation rather than inside the braces:
+
+```text
+$safe_text = escape($text)
+$source = "flow echo\n  bot say \"{$safe_text}\""
+```
+
+Use the result only in text that is evaluated again.
+If you display it, or interpolate it into a string that is not evaluated again, its escapes, such as `\"` and `\x7b`, appear in the output.
+Earlier versions removed some of these escapes when the value was interpolated later.
 
 </Note>
 

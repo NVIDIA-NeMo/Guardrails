@@ -54,7 +54,7 @@ class ComparisonExpression:
         return self.operator(value)
 
 
-def eval_expression(expr: str, context: dict) -> Any:
+def eval_expression(expr: str, context: dict, *, inside_interpolation: bool = False) -> Any:
     """Evaluates the provided expression in the given."""
     # If it's not a string, we should return it as such
     if expr is None:
@@ -80,7 +80,7 @@ def eval_expression(expr: str, context: dict) -> Any:
                 inner_expression_values = []
                 for inner_expression in inner_expressions:
                     try:
-                        value = eval_expression(inner_expression, context)
+                        value = eval_expression(inner_expression, context, inside_interpolation=True)
                     except Exception as ex:
                         raise ColangValueError(f"Error evaluating inner expression: '{inner_expression}'") from ex
 
@@ -144,7 +144,8 @@ def eval_expression(expr: str, context: dict) -> Any:
                 "find_all": _regex_findall,
                 "uid": new_uuid,
                 "pretty_str": _pretty_str,
-                "escape": _escape_string,
+                # Interpolation inserts values as plain text, so escape() there must not add visible escapes.
+                "escape": _return_unchanged if inside_interpolation else escape_special_string_characters,
                 "is_int": _is_int,
                 "is_float": _is_float,
                 "is_bool": _is_bool,
@@ -216,8 +217,8 @@ def _pretty_str(data: Any) -> str:
     return str(data)
 
 
-def _escape_string(string: str) -> str:
-    """Return the string unchanged; kept for compatibility, since interpolation inserts values as plain text."""
+def _return_unchanged(string: str) -> str:
+    """Return the string unchanged."""
     return string
 
 
