@@ -306,6 +306,8 @@ Both engines support OpenTelemetry tracing and content capture on spans, and bot
 OpenTelemetry token and duration metrics (for example, `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`) are an `IORails` capability, and those metrics can be exported to Prometheus through an OpenTelemetry metrics exporter.
 For more information, see the [Observability](/observability) documentation.
 
+For model invocation failures, Python callers that previously caught `ModelEngineError` should catch `LLMCallException`. Its `__cause__` retains the provider exception. Its `status` carries the provider HTTP status when available and is `None` for connection failures or timeouts without an HTTP response.
+
 When upgrading IORails, update alert filters that match only `ModelEngineError`. On model-call spans, `error.type` identifies the provider failure, for example `LLMBadRequestError`, `LLMRateLimitError`, `LLMServerError`, `LLMConnectionError`, or `LLMTimeoutError`. The enclosing request can report `LLMCallException`. Group model errors by `error.type` and count failed requests at the request level to avoid counting one failure twice. Check both filters with a rejected model request in staging before retiring the old alert.
 
 ### LLM Frameworks and Providers
