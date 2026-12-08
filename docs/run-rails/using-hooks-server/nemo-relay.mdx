@@ -12,14 +12,14 @@ A plugin can forward that check to the Guardrails hooks server (`nemoguardrails 
 This page describes the endpoint such a plugin calls.
 To install the plugin that calls this endpoint, refer to [Check NeMo Relay Tool Calls with the NVIDIA NeMo Guardrails Plugin](/run-guardrailed-inference/using-hooks-server/nemo-relay-plugin).
 
-For how Relay runs these guardrails, refer to [conditional execution](https://github.com/NVIDIA/NeMo-Relay/blob/494018ac4d6abb0085853a02f4b6d75a75ff7049/docs/about-nemo-relay/concepts/middleware.mdx?plain=1#L235) in the NeMo Relay documentation.
+For how Relay runs these guardrails, refer to [conditional execution](https://github.com/NVIDIA/NeMo-Relay/blob/1.0.0-rc.5/docs/about-nemo-relay/concepts/middleware.mdx#conditional-execution) in the NeMo Relay documentation.
 
 ## Prerequisites
 
 Before you connect your plugin, meet the following prerequisites:
 
-- NeMo Relay 0.10.1 or later.
-  In 0.10.0, an error from the guardrail let a Claude Code tool call run.
+- NeMo Relay `>=1.0.0-rc.1,<2.0.0`.
+  The NVIDIA NeMo Guardrails plugin is built and tested against 1.0.0-rc.5.
 - A running hooks server.
   To start one with the [NeMo Relay example configuration](https://github.com/NVIDIA-NeMo/Guardrails/tree/develop/examples/configs/agent_hooks/nemo_relay), run the following command from a clone of the repository:
 
@@ -80,7 +80,7 @@ The plugin returns the hooks server's answer as the guardrail callback's result:
 Map every failure to `Err`, never to `Ok(None)`, so the plugin never reports a check that could not finish as an allow.
 What Relay then does with the call depends on the integration that runs the agent:
 
-- Relay's Claude Code and Codex integrations block the call on `Err` from Relay 0.10.1.
+- Relay's Claude Code and Codex integrations block the call on `Err`.
   Through the Relay CLI's gateway, the agent receives the plugin's error inside Relay's message.
   Through the managed Relay daemon, the agent receives only Relay's own message.
   Refer to [Check NeMo Relay Tool Calls with the NVIDIA NeMo Guardrails Plugin: Find the Reason for a Failed Check](/run-guardrailed-inference/using-hooks-server/nemo-relay-plugin#find-the-reason-for-a-failed-check).
@@ -95,14 +95,10 @@ Behind Relay's Claude Code or Codex integration, the names are that agent's, so 
 
 ## Check Each Call Once
 
-Account for the following sources of duplicate checks:
+Relay runs the tool guardrail on each `PreToolUse` hook, leaving `PermissionRequest` events to the agent's own permission rules.
 
-- **Use Relay or a direct agent hook, not both.**
-  With a Relay plugin and a direct Claude Code or Codex hook both pointed at hooks servers, every call is checked twice.
-- **Relay 0.10 checks some calls twice.**
-  Through the 0.10 releases, Relay also runs the guardrail on Claude Code's and Codex's `PermissionRequest` event.
-  A call that reaches a permission prompt then costs two requests to the hooks server, and two runs of any rail that calls a model.
-  When the second check allows the call, Relay also approves Claude Code's permission prompt, so Claude Code does not ask the user.
+Configure either the Relay plugin or a direct Claude Code or Codex hook to call the hooks server.
+If both point at hooks servers, every tool call is checked twice, repeating any model or service calls made by its rails.
 
 ## Related Topics
 

@@ -21,8 +21,8 @@
 //! each tool call. The plugin's part is to send Relay's tool calls to the service and turn its
 //! answers into Relay's results.
 //!
-//! Relay loads the `cdylib` through the `nemo_relay_register_plugin` symbol that
-//! `relay-plugin.toml` names. The plugin registers one tool conditional-execution guardrail,
+//! Relay loads the `cdylib` through the checked native entry point exported by the Relay SDK.
+//! The plugin registers one tool conditional-execution guardrail,
 //! which posts each tool call to the service: a deny rejects the call, and a check that fails
 //! returns an error, on which Relay also blocks the call.
 
@@ -32,7 +32,8 @@ pub mod config;
 use std::sync::Arc;
 
 use nemo_relay_plugin::{
-    ConfigDiagnostic, DiagnosticLevel, Json, NativePlugin, PluginContext, PluginRuntime,
+    ConfigDiagnostic, DiagnosticLevel, Json, NativeExecutorConfig, Plugin, PluginContext,
+    PluginRuntime,
 };
 use serde_json::{Map, json};
 
@@ -55,13 +56,18 @@ pub const CHECK_FAILED_EVENT: &str = "nemo_guardrails_check_failed";
 #[derive(Debug, Default)]
 pub struct NeMoGuardrailsClientPlugin;
 
-impl NativePlugin for NeMoGuardrailsClientPlugin {
+impl Plugin for NeMoGuardrailsClientPlugin {
     fn plugin_kind(&self) -> &str {
         PLUGIN_KIND
     }
 
     fn allows_multiple_components(&self) -> bool {
         false
+    }
+
+    // The HTTP client needs Tokio even when the component has no executor override.
+    fn executor_config(&self) -> Option<NativeExecutorConfig> {
+        Some(NativeExecutorConfig::default())
     }
 
     fn validate(&self, plugin_config: &Map<String, Json>) -> Vec<ConfigDiagnostic> {
@@ -75,25 +81,28 @@ impl NativePlugin for NeMoGuardrailsClientPlugin {
         executor.into_iter().chain(config).collect()
     }
 
-    fn register(
-        &mut self,
-        plugin_config: &Map<String, Json>,
-        ctx: &mut PluginContext<'_>,
-    ) -> nemo_relay_plugin::Result<()> {
-        let config = NeMoGuardrailsClientConfig::from_component_config(plugin_config)
-            .map_err(|error| invalid_config_message(&error))?;
-        let check = Arc::new(ToolCallCheck {
-            client: HooksClient::new(&config)?,
-            runtime: ctx.runtime(),
-        });
-        ctx.register_tool_conditional_execution_guardrail(
-            GUARDRAIL_NAME,
-            config.priority,
-            move |tool_name, tool_input| {
-                let check = Arc::clone(&check);
-                async move { check.run(&tool_name, &tool_input).await }
-            },
-        )
+    fn register<'a>(
+        &'a self,
+        plugin_config: &'a Map<String, Json>,
+        ctx: &'a mut PluginContext<'_>,
+    ) -> nemo_relay_plugin::PluginFuture<'a, ()> {
+        Box::pin(async move {
+            let config = NeMoGuardrailsClientConfig::from_component_config(plugin_config)
+                .map_err(|error| invalid_config_message(&error))?;
+            let check = Arc::new(ToolCallCheck {
+                client: HooksClient::new(&config)?,
+                runtime: ctx.runtime(),
+            });
+            ctx.register_tool_conditional_execution_guardrail(
+                GUARDRAIL_NAME,
+                config.priority,
+                move |tool_name, tool_input| {
+                    let check = Arc::clone(&check);
+                    async move { check.run(&tool_name, &tool_input).await }
+                },
+            )
+            .map_err(Into::into)
+        })
     }
 }
 
@@ -179,7 +188,7 @@ fn invalid_config_message(error: &ConfigError) -> String {
 }
 
 nemo_relay_plugin::nemo_relay_plugin!(
-    nemo_relay_register_plugin,
+    kind = "nvidia.nemo_guardrails",
     NeMoGuardrailsClientPlugin::default
 );
 
@@ -226,17 +235,17 @@ mod tests {
     /// A plugin that keeps the SDK's default `validate`, for comparison.
     struct SdkDefaultValidate;
 
-    impl NativePlugin for SdkDefaultValidate {
+    impl Plugin for SdkDefaultValidate {
         fn plugin_kind(&self) -> &str {
             PLUGIN_KIND
         }
 
-        fn register(
-            &mut self,
-            _plugin_config: &Map<String, Json>,
-            _ctx: &mut PluginContext<'_>,
-        ) -> nemo_relay_plugin::Result<()> {
-            Ok(())
+        fn register<'a>(
+            &'a self,
+            _plugin_config: &'a Map<String, Json>,
+            _ctx: &'a mut PluginContext<'_>,
+        ) -> nemo_relay_plugin::PluginFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
         }
     }
 

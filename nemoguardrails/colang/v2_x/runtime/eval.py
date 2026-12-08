@@ -27,6 +27,7 @@ from nemoguardrails.colang.v2_x.runtime import system_functions
 from nemoguardrails.colang.v2_x.runtime.errors import ColangValueError
 from nemoguardrails.colang.v2_x.runtime.flows import FlowState, State
 from nemoguardrails.colang.v2_x.runtime.utils import (
+    STRING_LITERAL_PATTERN,
     AttributeDict,
     escape_special_string_characters,
 )
@@ -53,7 +54,7 @@ class ComparisonExpression:
         return self.operator(value)
 
 
-def eval_expression(expr: str, context: dict) -> Any:
+def eval_expression(expr: str, context: dict, *, inside_interpolation: bool = False) -> Any:
     """Evaluates the provided expression in the given."""
     # If it's not a string, we should return it as such
     if expr is None:
@@ -66,8 +67,7 @@ def eval_expression(expr: str, context: dict) -> Any:
 
     # We search for all expressions in strings within curly brackets and evaluate them first
     # Find first all strings
-    string_pattern = r'("""|\'\'\')((?:\\\1|(?!\1)[\s\S])*?)\1|("|\')((?:\\\3|(?!\3).)*?)\3'
-    string_expressions_matches = re.findall(string_pattern, expr)
+    string_expressions_matches = re.findall(STRING_LITERAL_PATTERN, expr)
     string_expression_values = []
     for string_expression_match in string_expressions_matches:
         character = string_expression_match[0] or string_expression_match[2]
@@ -80,7 +80,7 @@ def eval_expression(expr: str, context: dict) -> Any:
                 inner_expression_values = []
                 for inner_expression in inner_expressions:
                     try:
-                        value = eval_expression(inner_expression, context)
+                        value = eval_expression(inner_expression, context, inside_interpolation=True)
                     except Exception as ex:
                         raise ColangValueError(f"Error evaluating inner expression: '{inner_expression}'") from ex
 
@@ -92,14 +92,14 @@ def eval_expression(expr: str, context: dict) -> Any:
                     inner_expression_values.append(value)
                 string_expression = re.sub(
                     expression_pattern,
-                    lambda x: inner_expression_values.pop(0),
+                    lambda match: _splice_escaped_value(match, inner_expression_values.pop(0)),
                     string_expression,
                 )
             string_expression = string_expression.replace("{{", "{").replace("}}", "}")
             string_expression_values.append(string_expression)
     if string_expression_values:
         expr = re.sub(
-            string_pattern,
+            STRING_LITERAL_PATTERN,
             lambda x: string_expression_values.pop(0),
             expr,
         )
@@ -144,7 +144,8 @@ def eval_expression(expr: str, context: dict) -> Any:
                 "find_all": _regex_findall,
                 "uid": new_uuid,
                 "pretty_str": _pretty_str,
-                "escape": _escape_string,
+                # Interpolation inserts values as plain text, so escape() there must not add visible escapes.
+                "escape": _return_unchanged if inside_interpolation else escape_special_string_characters,
                 "is_int": _is_int,
                 "is_float": _is_float,
                 "is_bool": _is_bool,
@@ -187,6 +188,16 @@ def eval_expression(expr: str, context: dict) -> Any:
         raise ColangValueError(f"Error evaluating '{expr}', {e}")
 
 
+def _splice_escaped_value(match: re.Match, escaped_value: str) -> str:
+    """Return the text replacing an interpolation, keeping a backslash just before it literal."""
+    preceding = match.string[: match.start()]
+    trailing_backslashes = len(preceding) - len(preceding.rstrip("\\"))
+    if trailing_backslashes % 2 == 1:
+        # An odd backslash would otherwise escape the value's first character, e.g. the `\` of an escaped quote.
+        return "\\" + escaped_value
+    return escaped_value
+
+
 def _create_regex(pattern: str) -> re.Pattern:
     return re.compile(pattern)
 
@@ -206,11 +217,9 @@ def _pretty_str(data: Any) -> str:
     return str(data)
 
 
-def _escape_string(string: str) -> str:
-    """Escape a string and inner expressions."""
-    return (
-        string.replace("\\", "\\\\").replace("{{", "\\{").replace("}}", "\\}").replace("'", "\\'").replace('"', '\\"')
-    )
+def _return_unchanged(string: str) -> str:
+    """Return the string unchanged."""
+    return string
 
 
 def _is_int(val: Any) -> bool:
