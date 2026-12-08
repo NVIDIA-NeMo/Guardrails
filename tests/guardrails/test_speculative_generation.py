@@ -698,6 +698,35 @@ async def _stream_with_failing_rail_models(config, exc):
         return await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
 
+async def _first_chunk_while_generation_stalls(io, tokens):
+    """Return the first chunk delivered while generation stalls after ``tokens``, then every chunk once it resumes."""
+    resume = asyncio.Event()
+    tokens_produced = asyncio.Event()
+
+    async def _stream_then_stall(model_type, messages, **kwargs):
+        for tok in tokens:
+            yield LLMResponseChunk(delta_content=tok)
+        tokens_produced.set()
+        await resume.wait()
+        yield LLMResponseChunk(delta_content=" end")
+
+    async def _input_passes_once_tokens_exist(messages, *, enabled=True):
+        await tokens_produced.wait()
+        return RailResult.allow()
+
+    _wire_stream(io, stream=_stream_then_stall)
+    io.rails_manager.is_input_safe = _input_passes_once_tokens_exist
+    stream = io.stream_async(MESSAGES)
+    try:
+        first = await asyncio.wait_for(anext(stream), timeout=3.0)
+        resume.set()
+        rest = await asyncio.wait_for(_collect(stream), timeout=3.0)
+    finally:
+        resume.set()
+        await stream.aclose()
+    return first, [first, *rest]
+
+
 @pytest_asyncio.fixture
 async def iorails_spec_stream():
     """Speculative streaming with output rails (check-first)."""
@@ -803,6 +832,23 @@ class TestSpeculativeStreaming:
         assert "speculative_max_buffered_chunks" in error["message"]
         assert generation_cancelled.is_set()
         assert input_cancelled.is_set()
+
+    @pytest.mark.asyncio
+    async def test_streaming_verdict_releases_held_chunks_while_generation_stalls(self, iorails_spec_stream_input_only):
+        """Held chunks reach the caller as soon as the input rails pass, without waiting for another chunk."""
+        first, chunks = await _first_chunk_while_generation_stalls(iorails_spec_stream_input_only, ["Hello", " there"])
+
+        assert first == "Hello"
+        assert _content_of(chunks) == "Hello there end"
+
+    @pytest.mark.asyncio
+    async def test_streaming_verdict_releases_validated_chunks_while_generation_stalls(self, iorails_spec_stream):
+        """Output-rail-validated chunks reach the caller as soon as the input rails pass, without waiting for another batch."""
+        tokens = [f"t{i} " for i in range(6)]
+        first, chunks = await _first_chunk_while_generation_stalls(iorails_spec_stream, tokens)
+
+        assert first == "t0 "
+        assert _content_of(chunks) == "".join(tokens) + " end"
 
     @pytest.mark.asyncio
     async def test_streaming_input_only_buffer_and_release(self, iorails_spec_stream_input_only):
@@ -1244,8 +1290,8 @@ class TestSpeculativeStreamingTelemetry:
                 await asyncio.wait_for(_collect(iorails.stream_async(MESSAGES)), timeout=3.0)
 
         attrs = await self._request_attrs(span_exporter)
-        assert attrs["speculative_generation.release_queue_token_count"] == len(STREAM_TOKENS)
-        assert attrs["speculative_generation.release_queue_duration_ms"] > 0.0
+        assert 1 <= attrs["speculative_generation.release_queue_token_count"] <= len(STREAM_TOKENS)
+        assert attrs["speculative_generation.release_queue_duration_ms"] >= 0.0
         assert "speculative_generation.output_rails_early_reject" not in attrs
 
     @pytest.mark.asyncio

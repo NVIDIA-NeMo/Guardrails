@@ -168,6 +168,10 @@ class _RailFailure:
     exc: BaseException
 
 
+# Returned by ``anext`` once a stream is exhausted, so a racing task need not raise StopAsyncIteration.
+_END_OF_CHUNKS = object()
+
+
 class SpeculationBufferOverflowError(Exception):
     """Generation filled the speculative release buffer before the input rails decided."""
 
@@ -2344,7 +2348,6 @@ class IORails(BaseGuardrails):
         output_rails = GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_OUTPUT_RAILS
         none_value = GuardrailsAttributes.SPECULATIVE_CANCELLATION_NONE
 
-        released = False
         held: list = []
         hold_start: Optional[float] = None
         spec_chunks = 0
@@ -2377,11 +2380,36 @@ class IORails(BaseGuardrails):
             if hold_start is not None:
                 spec_stats["release_queue_duration_ms"] = (time.monotonic() - hold_start) * 1000
 
+        def _verdict_frame(first_completed, cancellation_event):
+            """The frame that ends the stream on the input verdict, or None to release the held chunks."""
+            input_result = input_task.result()
+            if isinstance(input_result, _RailFailure):
+                log.error("[%s] Input rails failed (speculative streaming)", req_id)
+                return _mark_error(input_result.exc, first_completed, cancellation_event)
+            if not input_result.is_safe:
+                log.info("[%s] Input blocked (speculative streaming): %s", req_id, display_reason(input_result))
+                if self._metrics_enabled:
+                    record_request_blocked(RailDirection.INPUT)
+                return _mark_reject_input(client_reason(input_result), first_completed, cancellation_event)
+            _mark_release(first_completed)
+            return None
+
+        chunks = aiter(base_iterator)
+        next_chunk: Optional[asyncio.Future] = None
+        stream_ended = False
         try:
-            async for chunk in base_iterator:
-                if released:
-                    yield chunk
-                    continue
+            # Race each chunk against the verdict, so held chunks go out as soon as the verdict lands.
+            while not input_task.done():
+                if next_chunk is None:
+                    next_chunk = asyncio.ensure_future(anext(chunks, _END_OF_CHUNKS))
+                await asyncio.wait({next_chunk, input_task}, return_when=asyncio.FIRST_COMPLETED)
+                if not next_chunk.done():
+                    break
+                arrived, next_chunk = next_chunk, None
+                chunk = arrived.result()
+                if chunk is _END_OF_CHUNKS:
+                    stream_ended = True
+                    break
 
                 # An error chunk during the speculation window is either an
                 # output-rails violation or a generation error surfaced by the
@@ -2414,9 +2442,7 @@ class IORails(BaseGuardrails):
                     hold_start = time.monotonic()
                 held.append(chunk)
 
-                if not input_task.done():
-                    if len(held) < self._speculative_max_buffered_chunks:
-                        continue
+                if not input_task.done() and len(held) >= self._speculative_max_buffered_chunks:
                     # Aborting rather than waiting for the verdict stops generation, which caps what the request holds.
                     log.warning("[%s] Speculative release buffer full (%d) before the input verdict", req_id, len(held))
                     overflow = SpeculationBufferOverflowError(
@@ -2430,80 +2456,42 @@ class IORails(BaseGuardrails):
                     yield error_chunk
                     return
 
-                input_result = input_task.result()
-                if isinstance(input_result, _RailFailure):
-                    log.error("[%s] Input rails failed (speculative streaming)", req_id)
-                    error_chunk = _mark_error(
-                        input_result.exc,
-                        input_rails,
-                        GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION,
-                    )
-                    held.clear()
-                    yield error_chunk
-                    return
-
-                if not input_result.is_safe:
-                    log.info("[%s] Input blocked (speculative streaming): %s", req_id, display_reason(input_result))
-                    if self._metrics_enabled:
-                        record_request_blocked(RailDirection.INPUT)
-                    refusal = _mark_reject_input(
-                        client_reason(input_result),
-                        input_rails,
-                        GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION,
-                    )
-                    held.clear()
-                    yield refusal
-                    return
-
-                _mark_release(input_rails)
-                released = True
-                for held_chunk in held:
-                    yield held_chunk
+            if stream_ended:
+                # Generation finished first, so nothing is cancelled whatever the verdict.
+                await input_task
+                frame = _verdict_frame(generation, none_value)
+            else:
+                frame = _verdict_frame(input_rails, GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION)
+            if frame is not None:
                 held.clear()
+                yield frame
+                return
 
-            # Stream ended before the input verdict was applied (generation
-            # finished first, or an empty stream).  Await the verdict and either
-            # flush the held buffer or refuse.
-            if not released:
-                input_result = await input_task
-                if isinstance(input_result, _RailFailure):
-                    log.error("[%s] Input rails failed (speculative streaming, gen-first)", req_id)
-                    # Generation already completed, so nothing is cancelled here.
-                    error_chunk = _mark_error(input_result.exc, generation, none_value)
-                    held.clear()
-                    yield error_chunk
+            for held_chunk in held:
+                yield held_chunk
+            held.clear()
+            if next_chunk is not None:
+                pending, next_chunk = next_chunk, None
+                chunk = await pending
+                if chunk is _END_OF_CHUNKS:
                     return
-                if not input_result.is_safe:
-                    log.info(
-                        "[%s] Input blocked (speculative streaming, gen-first): %s",
-                        req_id,
-                        display_reason(input_result),
-                    )
-                    if self._metrics_enabled:
-                        record_request_blocked(RailDirection.INPUT)
-                    # Generation already completed, so nothing is cancelled here.
-                    refusal = _mark_reject_input(client_reason(input_result), generation, none_value)
-                    held.clear()
-                    yield refusal
-                    return
-                _mark_release(generation)
-                for held_chunk in held:
-                    yield held_chunk
-                held.clear()
+                yield chunk
+            if not stream_ended:
+                async for chunk in chunks:
+                    yield chunk
         finally:
             spec_stats["output_rails_speculation_chunks"] = spec_chunks
-            if not input_task.done():
-                input_task.cancel()
-            try:
-                await input_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                log.warning(
-                    "[%s] Speculative input-safety task raised during cleanup",
-                    req_id,
-                    exc_info=True,
-                )
+            for task in (next_chunk, input_task):
+                if task is None:
+                    continue
+                if not task.done():
+                    task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    log.warning("[%s] Speculative task raised during cleanup", req_id, exc_info=True)
 
     async def _run_output_rails_in_streaming(
         self,
