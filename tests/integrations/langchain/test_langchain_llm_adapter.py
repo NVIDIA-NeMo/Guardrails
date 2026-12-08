@@ -1053,7 +1053,8 @@ async def test_openai_adapter_preserves_exact_request_history(monkeypatch, strea
         {"id": str(index), "type": "function", "function": {"name": "weather", "arguments": argument}}
         for index, argument in enumerate(arguments)
     ]
-    history = [{"role": "assistant", "tool_calls": wire_calls}]
+    results = [{"role": "tool", "tool_call_id": call["id"], "content": "unavailable"} for call in wire_calls]
+    history = [{"role": "assistant", "tool_calls": wire_calls}, *results]
     seen = []
     captured_kwargs = []
 
@@ -1089,6 +1090,7 @@ async def test_openai_adapter_preserves_exact_request_history(monkeypatch, strea
     assert seen[0].tool_calls == []
     assert seen[0].invalid_tool_calls == []
     assert _convert_message_to_dict(seen[0])["tool_calls"] == wire_calls
+    assert [_convert_message_to_dict(message) for message in seen[1:]] == results
     response_calls = _construct_responses_api_input(seen)
     assert [call["arguments"] for call in response_calls if call["type"] == "function_call"] == arguments
 
