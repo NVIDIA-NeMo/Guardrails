@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Provider exception → LLMCallException / LLMCallException / HTTPStatusError → HTTP status."""
+"""Provider exceptions map to HTTP status codes through the server error handlers."""
 
 from unittest.mock import AsyncMock, patch
 
