@@ -531,13 +531,11 @@ class LLMRails(BaseGuardrails):
 
         for section in (self.config.rails.input, self.config.rails.output):
             for reference in section.flows:
-                if _normalize_flow_id(reference) in ("embedding topic check input", "embedding topic check output"):
-                    from nemoguardrails.manifests import parse_configured_surface
-
-                    name, params = parse_configured_surface(reference)
-                    if "policy" not in params:
+                name = _normalize_flow_id(reference)
+                if name in ("embedding topic check input", "embedding topic check output"):
+                    if not (_get_flow_params(reference).get("policy") or "").strip():
                         raise InvalidRailsConfigurationError(
-                            f"Flow '{name}' is missing required parameter 'policy'; set $policy= explicitly."
+                            f"Flow '{name}' is missing required parameter 'policy'; select a policy explicitly."
                         )
 
         if self.config.colang_version == "1.0":

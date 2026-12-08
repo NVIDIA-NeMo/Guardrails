@@ -350,10 +350,14 @@ async def test_algorithm_substitution_needs_no_action_change(topic_provider, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine", ["iorails", "llmrails"])
+@pytest.mark.parametrize(
+    "engine,selector",
+    [("iorails", " $policy=default"), ("llmrails", " $policy=default"), ("llmrails", "(policy=default)")],
+)
 @pytest.mark.parametrize("direction", ["input", "output"])
-async def test_engine_allow_block_and_failure(topic_provider, engine, direction):
+async def test_engine_allow_block_and_failure(topic_provider, engine, selector, direction):
     config = topic_config(direction)
+    getattr(config.rails, direction).flows = [f"embedding topic check {direction}{selector}"]
     rails = Guardrails(config) if engine == "iorails" else LLMRails(config)
     if engine == "iorails":
         assert rails.use_iorails_engine
