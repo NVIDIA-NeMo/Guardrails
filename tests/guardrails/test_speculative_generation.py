@@ -26,6 +26,7 @@ import pytest_asyncio
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from nemoguardrails.exceptions import LLMConnectionError
 from nemoguardrails.guardrails import telemetry
@@ -768,19 +769,40 @@ class TestSpeculativeStreaming:
         assert errs and json.loads(errs[0])["error"]["param"] == "output_rails"
 
     @pytest.mark.asyncio
-    async def test_streaming_backpressure_no_drop(self, iorails_spec_stream_small_buffer):
-        """A small release buffer applies backpressure without dropping tokens.
-
-        The cap comes from config, not a patched private attribute, so this also
-        covers the ``rails.input.speculative_max_buffered_chunks`` -> ``IORails``
-        wiring.
-        """
+    async def test_streaming_buffer_overflow_aborts_the_request(self, iorails_spec_stream_small_buffer):
+        """Filling the configured release buffer before the input verdict cancels generation and the input rails and ends the stream with an error."""
         io = iorails_spec_stream_small_buffer
         assert io._speculative_max_buffered_chunks == 2, "config value must reach the engine"
+        generation_cancelled = asyncio.Event()
+        input_cancelled = asyncio.Event()
 
-        _wire_stream(io, input_delay=0.05, stream=_token_stream(delay=0.0))
-        chunks = await _collect(io.stream_async(MESSAGES))
-        assert _content_of(chunks) == "".join(STREAM_TOKENS)
+        async def _stream_then_stall(model_type, messages, **kwargs):
+            for tok in STREAM_TOKENS:
+                yield LLMResponseChunk(delta_content=tok)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                generation_cancelled.set()
+                raise
+
+        async def _input_never_decides(messages, *, enabled=True):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                input_cancelled.set()
+                raise
+
+        _wire_stream(io, stream=_stream_then_stall)
+        io.rails_manager.is_input_safe = _input_never_decides
+
+        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        assert _content_of(chunks) == ""
+        error = json.loads(_error_chunks(chunks)[0])["error"]
+        assert error["type"] == "generation_error"
+        assert "speculative_max_buffered_chunks" in error["message"]
+        assert generation_cancelled.is_set()
+        assert input_cancelled.is_set()
 
     @pytest.mark.asyncio
     async def test_streaming_input_only_buffer_and_release(self, iorails_spec_stream_input_only):
@@ -1198,20 +1220,56 @@ class TestSpeculativeStreamingTelemetry:
         assert attrs["speculative_generation.first_rejector"] == "none"
 
     @pytest.mark.asyncio
-    async def test_release_queue_attrs_recorded_when_buffer_fills(self, test_tracer, span_exporter):
-        """Overflow path: the held buffer's size and hold time are both recorded."""
-        cfg = copy.deepcopy(NEMOGUARDS_SPECULATIVE_STREAMING_SMALL_BUFFER_CONFIG)
+    async def test_release_queue_attrs_recorded_when_held_chunks_are_released(self, test_tracer, span_exporter):
+        """Chunks held until the input rails pass record the release buffer's size and hold time, and no output-rail flag."""
+        cfg = copy.deepcopy(NEMOGUARDS_SPECULATIVE_STREAMING_INPUT_ONLY_CONFIG)
         cfg["tracing"] = {"enabled": True}
+        generation_done = asyncio.Event()
+
+        async def _stream(model_type, messages, **kwargs):
+            for tok in STREAM_TOKENS:
+                yield LLMResponseChunk(delta_content=tok)
+            generation_done.set()
+
+        async def _input_passes_after_generation(messages, *, enabled=True):
+            await generation_done.wait()
+            return RailResult.allow()
+
         with patch.object(telemetry, "_tracer", test_tracer):
             with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
                 iorails = IORails(RailsConfig.from_content(config=cfg))
             async with iorails:
-                _wire_stream(iorails, input_delay=0.05, stream=_token_stream(delay=0.0))
+                _wire_stream(iorails, stream=_stream)
+                iorails.rails_manager.is_input_safe = _input_passes_after_generation
                 await asyncio.wait_for(_collect(iorails.stream_async(MESSAGES)), timeout=3.0)
 
         attrs = await self._request_attrs(span_exporter)
-        assert attrs["speculative_generation.release_queue_token_count"] == 2  # the configured cap
+        assert attrs["speculative_generation.release_queue_token_count"] == len(STREAM_TOKENS)
         assert attrs["speculative_generation.release_queue_duration_ms"] > 0.0
-        # No output rails configured, so the output-rails-specific flag is absent
-        # rather than reported as a misleading False.
         assert "speculative_generation.output_rails_early_reject" not in attrs
+
+    @pytest.mark.asyncio
+    async def test_buffer_overflow_span_attrs(self, test_tracer, span_exporter):
+        """A release-buffer overflow marks the span ERROR with no rejector and generation cancelled."""
+        cfg = copy.deepcopy(NEMOGUARDS_SPECULATIVE_STREAMING_SMALL_BUFFER_CONFIG)
+        cfg["tracing"] = {"enabled": True}
+
+        async def _input_never_decides(messages, *, enabled=True):
+            await asyncio.Event().wait()
+
+        with patch.object(telemetry, "_tracer", test_tracer):
+            with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
+                iorails = IORails(RailsConfig.from_content(config=cfg))
+            async with iorails:
+                _wire_stream(iorails, stream=_token_stream())
+                iorails.rails_manager.is_input_safe = _input_never_decides
+                await asyncio.wait_for(_collect(iorails.stream_async(MESSAGES)), timeout=3.0)
+
+        request_span = next(s for s in span_exporter.get_finished_spans() if s.name == "guardrails.request")
+        attrs = dict(request_span.attributes)
+        assert request_span.status.status_code == StatusCode.ERROR
+        assert attrs["speculative_generation.first_completed"] == "generation"
+        assert attrs["speculative_generation.first_rejector"] == "none"
+        assert attrs["speculative_generation.cancellation_event"] == "generation_cancelled"
+        assert attrs["speculative_generation.output_rails_wasted_chunks"] == 2
+        assert attrs["speculative_generation.time_saved_ms"] == 0.0

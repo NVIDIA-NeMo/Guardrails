@@ -395,6 +395,7 @@ While the input-rail verdict is still pending (the *speculation window*), valida
     - **Input rails pass:** flush the held buffer to the client and continue streaming normally.
     - **Input rails reject:** discard the held buffer, abort the generation, and return the refusal message. No tokens are leaked.
     - **Output rails reject during the speculation window:** return the refusal early and cancel the still-running input rails — the request is refused before the input verdict is known.
+    - **The buffer fills before the input verdict:** cancel the generation and the input rails, and end the stream with an error. See [Tuning the Release Buffer](#tuning-the-release-buffer).
 
 Streaming speculation only supports check-first behavior. If `rails.output.streaming.stream_first` is `True`, it is overridden to check-first for speculative requests, and a warning is logged at engine startup.
 
@@ -422,10 +423,12 @@ The buffer only grows while the input rails are still pending — that is the sp
 
 At the default the bound is effectively unreachable: a request would time out long before the buffer fills.
 
-Lowering the value makes the engine stop consuming and wait for the input verdict sooner. With a slow input rail, the client stream pauses at the bound and resumes when the verdict arrives — you trade stream smoothness for a smaller held buffer.
+If the buffer reaches the bound before the input rails decide, the engine cancels the generation and the input rails and ends the stream with a `generation_error` payload.
+The request counts as an error, not a block, and the request span status is `ERROR` with the exception type `SpeculationBufferOverflowError`.
+Set the bound above the longest input-rail latency you expect, multiplied by the model's generation rate.
 
 <Note>
-    This setting does **not** cap total memory. While the gate waits, the main LLM keeps generating into the internal stream buffer, which applies no backpressure to the model. Resident memory is bounded by the maximum response length multiplied by the number of concurrent streams (up to 256), not by this value. Size hosts from expected response length and concurrency rather than from this setting.
+    The bound caps what speculation holds, not total memory. Tokens waiting for the output rails sit in the internal stream buffer as they do without speculation, so resident memory still scales with the response length and the number of concurrent streams (up to 256).
 </Note>
 
 ### Configuration Example

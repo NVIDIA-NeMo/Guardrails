@@ -2478,6 +2478,18 @@ async def iorails_speculative_streaming_tracing(tracer_from_provider):
             yield iorails
 
 
+@pytest_asyncio.fixture
+async def iorails_speculative_streaming_small_buffer_tracing(tracer_from_provider):
+    """Speculative streaming with a 2-chunk release buffer + tracing + metrics enabled."""
+    cfg = _make_speculative_streaming_tracing_config()
+    cfg["rails"]["input"]["speculative_max_buffered_chunks"] = 2
+    with patch.object(telemetry, "_tracer", tracer_from_provider):
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
+            iorails = IORails(RailsConfig.from_content(config=cfg))
+        async with iorails:
+            yield iorails
+
+
 class TestSpeculativeStreamingRailErrorTelemetry:
     """Speculative streaming counts rail failures as it does without speculation."""
 
@@ -2547,6 +2559,28 @@ class TestSpeculativeStreamingRailErrorTelemetry:
         points = collect_metric_points(metric_reader)
         assert points[counted][0].value == 1
         assert not_counted not in points
+
+    @pytest.mark.asyncio
+    async def test_buffer_overflow_counts_as_an_error(
+        self, iorails_speculative_streaming_small_buffer_tracing, metric_reader
+    ):
+        """A release-buffer overflow counts as an error of its own type, not a block."""
+        iorails = iorails_speculative_streaming_small_buffer_tracing
+        _stub_deep_streaming_pipeline(iorails)
+
+        async def _input_never_decides(messages, *, enabled=True):
+            await asyncio.Event().wait()
+
+        iorails.rails_manager.is_input_safe = _input_never_decides
+
+        async def _drain():
+            return [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        await asyncio.wait_for(_drain(), timeout=3.0)
+
+        points = collect_metric_points(metric_reader)
+        assert points["guardrails.requests.errors"][0].attributes["error.type"] == "SpeculationBufferOverflowError"
+        assert "guardrails.requests.blocked" not in points
 
     @pytest.mark.asyncio
     async def test_rail_block_still_counts_as_blocked(self, iorails_speculative_streaming_tracing, metric_reader):

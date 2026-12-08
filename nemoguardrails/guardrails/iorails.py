@@ -168,6 +168,10 @@ class _RailFailure:
     exc: BaseException
 
 
+class SpeculationBufferOverflowError(Exception):
+    """Generation filled the speculative release buffer before the input rails decided."""
+
+
 def _stream_error_field(chunk: Union[str, dict], field: str) -> Optional[str]:
     """Return ``error.<field>`` from a chunk already accepted by ``_is_stream_error_chunk``.
 
@@ -2256,16 +2260,12 @@ class IORails(BaseGuardrails):
                                 # both tasks start together; time_saved is the overlap for
                                 # safe requests and 0 for rejected ones.
                                 if use_speculative and spec_stats is not None:
-                                    # A rail raised inside the speculative input task.
-                                    # The gate converted it to an error chunk and
-                                    # returned normally, so request_metrics /
-                                    # traced_request never saw an exception — record
-                                    # the error here, mirroring _generation_task.
-                                    rail_error = spec_stats.get("rail_error")
-                                    if rail_error is not None:
-                                        record_span_error(request_span, rail_error)
+                                    # The gate turned this error into a chunk, so no exception reached request_metrics.
+                                    stream_error = spec_stats.get("error")
+                                    if stream_error is not None:
+                                        record_span_error(request_span, stream_error)
                                         if self._metrics_enabled:
-                                            record_request_error(rail_error)
+                                            record_request_error(stream_error)
                                     rails_ms = spec_stats.get("rails_duration_ms")
                                     gen_ms = spec_stats.get("generation_duration_ms")
                                     overlap_ms = (
@@ -2337,22 +2337,7 @@ class IORails(BaseGuardrails):
         *,
         include_metadata: Optional[bool] = False,
     ) -> AsyncGenerator[Union[str, dict], None]:
-        """Hold streamed chunks until the input rails verdict is known (SG2).
-
-        The LLM (and output rails, when configured) run concurrently with input
-        rails, so chunks arrive before anything may reach the caller.  They are
-        held in a bounded buffer: flushed on input PASS, discarded on a reject
-        or on an error chunk surfaced by the base iterator.  Teardown is split —
-        this gate cancels the input task on an output-rails early reject, while
-        the caller's ``finally`` tears down generation on input reject.
-
-        At ``speculative_max_buffered_chunks`` the gate stops consuming and
-        blocks on the verdict, forcing an early resolve.  This is backpressure
-        on the release buffer only — generation keeps producing into the stream
-        queue — so memory is bounded by input-rail latency and the model's
-        finite output, not by halting generation.  Aborting the request on
-        overflow was the considered alternative.
-        """
+        """Hold streamed chunks until the input rails decide, then release or drop them (SG2)."""
         req_id = get_request_id()
         input_rails = GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_INPUT_RAILS
         generation = GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_GENERATION
@@ -2375,9 +2360,9 @@ class IORails(BaseGuardrails):
                 include_metadata,
             )
 
-        def _mark_rail_error(exc, first_completed, cancellation_event):
-            """Report an escaped rail exception as a generation error; the caller's ``finally`` records it."""
-            spec_stats["rail_error"] = exc
+        def _mark_error(exc, first_completed, cancellation_event):
+            """End the stream on an error rather than a rejection; the caller's ``finally`` records it."""
+            spec_stats["error"] = exc
             spec_stats["first_completed"] = first_completed
             spec_stats["first_rejector"] = none_value
             spec_stats["cancellation_event"] = cancellation_event
@@ -2429,28 +2414,28 @@ class IORails(BaseGuardrails):
                     hold_start = time.monotonic()
                 held.append(chunk)
 
-                if input_task.done():
-                    input_result = input_task.result()
-                    first_completed = input_rails
-                elif len(held) >= self._speculative_max_buffered_chunks:
-                    # Release buffer full — stop consuming the base iterator and block
-                    # for the verdict (release on pass, teardown on reject).  This bounds
-                    # `held`, not the upstream stream queue: the generation task keeps
-                    # producing until the verdict resolves.  (To cap total memory instead,
-                    # switch this to abort the request on overflow — cancelling the
-                    # producer stops queue growth at the bound.)
-                    log.info("[%s] Speculative release buffer full (%d); awaiting input verdict", req_id, len(held))
-                    input_result = await input_task
-                    first_completed = generation
-                else:
-                    # Still speculating — keep holding.
-                    continue
+                if not input_task.done():
+                    if len(held) < self._speculative_max_buffered_chunks:
+                        continue
+                    # Aborting rather than waiting for the verdict stops generation, which caps what the request holds.
+                    log.warning("[%s] Speculative release buffer full (%d) before the input verdict", req_id, len(held))
+                    overflow = SpeculationBufferOverflowError(
+                        f"Generation filled rails.input.speculative_max_buffered_chunks ({len(held)}) "
+                        "before the input rails finished"
+                    )
+                    error_chunk = _mark_error(
+                        overflow, generation, GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION
+                    )
+                    held.clear()
+                    yield error_chunk
+                    return
 
+                input_result = input_task.result()
                 if isinstance(input_result, _RailFailure):
                     log.error("[%s] Input rails failed (speculative streaming)", req_id)
-                    error_chunk = _mark_rail_error(
+                    error_chunk = _mark_error(
                         input_result.exc,
-                        first_completed,
+                        input_rails,
                         GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION,
                     )
                     held.clear()
@@ -2463,14 +2448,14 @@ class IORails(BaseGuardrails):
                         record_request_blocked(RailDirection.INPUT)
                     refusal = _mark_reject_input(
                         client_reason(input_result),
-                        first_completed,
+                        input_rails,
                         GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION,
                     )
                     held.clear()
                     yield refusal
                     return
 
-                _mark_release(first_completed)
+                _mark_release(input_rails)
                 released = True
                 for held_chunk in held:
                     yield held_chunk
@@ -2484,7 +2469,7 @@ class IORails(BaseGuardrails):
                 if isinstance(input_result, _RailFailure):
                     log.error("[%s] Input rails failed (speculative streaming, gen-first)", req_id)
                     # Generation already completed, so nothing is cancelled here.
-                    error_chunk = _mark_rail_error(input_result.exc, generation, none_value)
+                    error_chunk = _mark_error(input_result.exc, generation, none_value)
                     held.clear()
                     yield error_chunk
                     return
