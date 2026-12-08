@@ -306,6 +306,8 @@ Both engines support OpenTelemetry tracing and content capture on spans, and bot
 OpenTelemetry token and duration metrics (for example, `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`) are an `IORails` capability, and those metrics can be exported to Prometheus through an OpenTelemetry metrics exporter.
 For more information, see the [Observability](/observability) documentation.
 
+When upgrading IORails, update alert filters that match only `ModelEngineError`. On model-call spans, `error.type` identifies the provider failure, for example `LLMBadRequestError`, `LLMRateLimitError`, `LLMServerError`, `LLMConnectionError`, or `LLMTimeoutError`. The enclosing request can report `LLMCallException`. Group model errors by `error.type` and count failed requests at the request level to avoid counting one failure twice. Check both filters with a rejected model request in staging before retiring the old alert.
+
 ### LLM Frameworks and Providers
 
 | Feature | LLMRails | IORails | Notes |
@@ -326,6 +328,8 @@ To use configured LangChain models, set `NEMOGUARDRAILS_LLM_FRAMEWORK=langchain`
 To inject a main model into IORails, pass an `LLMModel` to `Guardrails(config, llm=model, require_iorails=True)`. For a raw LangChain model, wrap it with `nemoguardrails.integrations.langchain.llm_adapter.LangChainLLMAdapter` first. Passing an unwrapped LangChain model retains the LLMRails fallback, or raises when `require_iorails=True`.
 
 `IORails` forwards the conversation messages directly to the main model. It does not render the `GENERAL` task prompt (`task: general`) or apply that prompt's `max_length` budget, for either configured or injected main models. Supply main-model instructions in the messages and enforce any conversation-size budget in your application. Configured rail task prompts remain supported; this limitation applies only to main generation.
+
+Previously, passing a main model forced the facade to fall back to LLMRails. If your application uses `explain()`, `update_llm()`, or custom Colang actions, select `Guardrails(config, llm=model, use_iorails=False)` to keep that behavior when upgrading.
 
 The injected model replaces only `main`; configured specialized models remain active. `rails.llm` returns that main model. Request-time `llm_params` are passed to it, while its own adapter supplies its defaults. IORails does not support `update_llm()`; create a new `Guardrails` instance to replace the model. For an example and ownership details, refer to [Custom Main Models on IORails](/run-guardrailed-inference/using-python-apis/core-classes#custom-main-models-on-iorails).
 
@@ -348,7 +352,7 @@ For example, `ChatOpenAI` accepts both parameters.
 An injected `llm` replaces the `main` model, so neither engine applies that entry's parameters to it.
 For configuration examples, refer to [Custom HTTP Headers](/configure-guardrails/yaml-schema/model-configuration#custom-http-headers) and [Model-Level Query Parameters](/configure-guardrails/yaml-schema/model-configuration#model-level-query-parameters).
 
-IORails retains its built-in transport defaults of a 30-second timeout, a 5-second connection timeout, and two retries. `timeout_connect` maps to `connect_timeout`, and `max_attempts` maps to `max_retries = max_attempts - 1`; conflicting settings raise `ValueError`. Custom provider factories do not receive these built-in transport defaults. The shared HTTP client applies timeout values per operation; the read timeout limits each wait for response data, including the gap between streamed chunks. It is not an overall request deadline.
+IORails retains its built-in transport defaults of a 30-second timeout, a 5-second connection timeout, and two retries. `timeout_connect` maps to `connect_timeout`, and `max_attempts` maps to `max_retries = max_attempts - 1`; conflicting settings raise `ValueError`. Custom provider factories do not receive these built-in transport defaults. The shared HTTP client applies timeout values per operation; the read timeout limits each wait for response data, including the gap between streamed chunks. The previous aiohttp transport used a total request deadline. The shared client retries timeouts within its retry budget, so a slow request can now take longer than the configured timeout. Set `max_retries: 0` to disable retries. Enforce an overall deadline in the calling application if you need one. The built-in client can retry a server disconnect before it delivers the first streamed chunk. After delivery starts, it surfaces the failure so the caller can handle the partial response.
 
 Both engines use the shared provider adapters for response parsing and reasoning-model parameter normalization. On OpenAI reasoning models, the adapter removes unsupported `temperature` and `stop` parameters and maps `max_tokens` to `max_completion_tokens`. Invalid JSON in a server-sent event raises a response-validation error instead of being silently skipped. Configure an OpenAI-compatible endpoint to emit valid SSE JSON.
 
