@@ -39,8 +39,10 @@ rails:
     regex_detection:
       tool_call:
         search:
-          # Each pattern is matched against the call's `query` as JSON, such as {"query": "weather"}. A call without
-          # `query` is matched against all its arguments, which the allowlist leaves empty: {}.
+          # Each pattern is matched against the call's `query` as JSON, such as {"query": "weather"}, and against each
+          # string in it: the key `query` and the query itself. A call without `query` is matched against all its
+          # arguments, which the allowlist leaves empty: {}. A query whose text is one of these shapes, such as {}, is
+          # denied too.
           patterns:
             # An empty query.
             - '^\{"query": ""\}$'

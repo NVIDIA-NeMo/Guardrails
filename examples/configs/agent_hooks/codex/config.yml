@@ -42,7 +42,8 @@ rails:
         - regex check tool call $argument=command
 
   config:
-    # Placeholder patterns for the per-tool rails above. Each is matched against the argument as JSON.
+    # Placeholder patterns for the per-tool rails above. Each is matched against the argument's value, and against
+    # the argument as JSON.
     # They show the shape of a policy, not a complete one: a regex is easy to get around, for example
     # with `rm -fr` or `rm -r -f` for the first Bash pattern.
     regex_detection:
@@ -58,4 +59,4 @@ rails:
           patterns:
             # A file header in the patch, such as `*** Update File: config/.env` or a rename's
             # `*** Move to: config/.env`, naming a secrets file.
-            - '\*\*\* ((Add|Update|Delete) File|Move to): ([^\\]*/)?(\.env\b|\.ssh/|\.aws/credentials\b)'
+            - '\*\*\* ((Add|Update|Delete) File|Move to): ([^\\\n]*/)?(\.env\b|\.ssh/|\.aws/credentials\b)'

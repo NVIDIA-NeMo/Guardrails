@@ -99,7 +99,7 @@ def make_tool_conversation(
     *,
     tool_name: str = "get_weather",
     arguments: str = '{"city": "Paris"}',
-    content: str = "18C",
+    content: str | list[dict] = "18C",
 ) -> list:
     """A user turn, an assistant tool call (id ``call_1``), then a tool result.
 

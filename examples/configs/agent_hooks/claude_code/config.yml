@@ -45,8 +45,9 @@ rails:
         - regex check tool call $argument=file_path
 
   config:
-    # Placeholder patterns for the per-tool rails above. Each is matched against the argument as JSON,
-    # such as {"file_path": "C:\\project\\.env"}, so a path separator can be `/` or an escaped `\`.
+    # Placeholder patterns for the per-tool rails above. Each is matched against the argument's value, such as
+    # C:\project\.env, and against the argument as JSON, such as {"file_path": ".env"}, so a path starts after a
+    # `/`, a `\` or a `"`.
     # They show the shape of a policy, not a complete one: a regex is easy to get around, for example
     # with `rm -fr` or `rm -r -f` for the first Bash pattern.
     # The secrets-file patterns ignore case, since macOS and Windows file systems do.
