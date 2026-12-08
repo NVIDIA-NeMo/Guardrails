@@ -19,8 +19,11 @@ from collections.abc import Callable
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextvars import copy_context
 from functools import lru_cache
+from importlib.metadata import PackageNotFoundError, version
 from threading import Event, Lock
 from typing import TypeVar
+
+from packaging.version import InvalidVersion, Version
 
 try:
     from presidio_analyzer import PatternRecognizer  # type: ignore[reportMissingImports]
@@ -128,10 +131,27 @@ def _get_ad_hoc_recognizers(sdd_config: SensitiveDataDetection):
     return ad_hoc_recognizers
 
 
+def _check_per_value_anonymizer_version() -> None:
+    """Require the overlap-resolution fix before exposing per-value masking."""
+    message = (
+        "masking_strategy='per_value' requires presidio-anonymizer>=2.2.365. "
+        "Please run `pip install --upgrade 'presidio-anonymizer>=2.2.365'`."
+    )
+    try:
+        installed_version = Version(version("presidio-anonymizer"))
+    except (PackageNotFoundError, InvalidVersion) as exc:
+        raise RuntimeError(message) from exc
+    if installed_version < Version("2.2.365"):
+        raise RuntimeError(message)
+
+
 def _anonymize(text: str, analyzer_results: list, entities: list[str], masking_strategy: MaskingStrategy) -> str:
     """Mask every detected entity, allocating placeholders per the strategy."""
     if masking_strategy not in ("per_type", "per_value"):
         raise ValueError(f"Unsupported masking strategy: {masking_strategy!r}")
+
+    if masking_strategy == "per_value":
+        _check_per_value_anonymizer_version()
 
     if not analyzer_results:
         return text
