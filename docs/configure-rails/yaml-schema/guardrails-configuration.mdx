@@ -400,7 +400,9 @@ Streaming speculation only supports check-first behavior. If `rails.output.strea
 
 If the main LLM fails during the speculation window, any chunks already held in the buffer are discarded along with the request. Without speculation those chunks would have reached the client before the failure.
 
-If an input rail *raises* rather than rejecting — for example the safety model is unreachable — the request fails with a `generation_error` payload rather than a `guardrails_violation`, and increments the errors counter rather than the blocked counter. An outage and a refusal are reported as different things.
+An input rail that fails is reported as it is without speculation.
+A rail that fails closed, for example because its safety model is unreachable, blocks the request with a `guardrails_violation` that names the failed rail, and increments the blocked counter.
+A rail model that answers with an HTTP error status ends the request with a `downstream_error` payload carrying that status, increments the errors counter, and marks the request span status `ERROR`.
 
 <Warning title="Speculation without output rails">
     Streaming speculation also runs when no output rails are configured. In that case there is nothing to validate tokens during the speculation window, so raw model tokens are held in the buffer and released once the input rails pass. The client receives no tokens at all until the input verdict, then receives the held tokens at once — expect a pause followed by a burst rather than a smooth stream. Responses on this path are **not** output-rail validated.

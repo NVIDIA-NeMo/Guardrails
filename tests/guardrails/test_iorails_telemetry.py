@@ -29,10 +29,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 
-from nemoguardrails.exceptions import StreamingCapacityExceededError
+from nemoguardrails.exceptions import LLMConnectionError, StreamingCapacityExceededError
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.guardrails.guardrails_types import REQUEST_ID_HEX_CHARS, RailResult, get_request_id
 from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails
+from nemoguardrails.guardrails.model_engine import ModelEngineError
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.rails.llm.options import RailStatus
 from nemoguardrails.tracing import constants as tracing_constants
@@ -2478,14 +2479,7 @@ async def iorails_speculative_streaming_tracing(tracer_from_provider):
 
 
 class TestSpeculativeStreamingRailErrorTelemetry:
-    """A rail that raises during speculation is an error, not a block.
-
-    Regression guard for the SG2 review finding: the speculative path
-    originally converted rail exceptions into ``is_safe=False`` verdicts, which
-    incremented ``guardrails.requests.blocked``, left ``requests.errors`` at
-    zero, and left the request span OK — making an outage indistinguishable
-    from a refusal on every dashboard.
-    """
+    """Speculative streaming counts rail failures as it does without speculation."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
@@ -2518,6 +2512,41 @@ class TestSpeculativeStreamingRailErrorTelemetry:
 
         span = _request_span(exporter.get_finished_spans())
         assert span.status.status_code == StatusCode.ERROR
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "make_exc, counted, not_counted",
+        [
+            (
+                lambda: LLMConnectionError(0, "Connection refused"),
+                "guardrails.requests.blocked",
+                "guardrails.requests.errors",
+            ),
+            (
+                lambda: ModelEngineError("upstream down", model_name="content_safety", status=503),
+                "guardrails.requests.errors",
+                "guardrails.requests.blocked",
+            ),
+        ],
+        ids=["fails-closed", "http-status"],
+    )
+    async def test_rail_model_failure_counts_as_without_speculation(
+        self, iorails_speculative_streaming_tracing, metric_reader, make_exc, counted, not_counted
+    ):
+        """A rail that fails closed counts as a block, and an HTTP error status from its model counts as an error."""
+        from nemoguardrails.guardrails.model_engine import ModelEngine
+
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        for name, engine in iorails.engine_registry._engines.items():
+            if isinstance(engine, ModelEngine) and name != "main":
+                engine.chat_completion = AsyncMock(side_effect=make_exc())
+
+        [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        points = collect_metric_points(metric_reader)
+        assert points[counted][0].value == 1
+        assert not_counted not in points
 
     @pytest.mark.asyncio
     async def test_rail_block_still_counts_as_blocked(self, iorails_speculative_streaming_tracing, metric_reader):

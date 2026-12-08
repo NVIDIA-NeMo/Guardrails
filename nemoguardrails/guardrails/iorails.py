@@ -163,14 +163,7 @@ def _is_stream_error_chunk(chunk: Union[str, dict]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class _RailFailure:
-    """A rail raised, as distinct from a rail rejecting.
-
-    Speculative streaming runs the input rails in their own task, so the gate
-    receives a verdict rather than an exception. This wrapper keeps an
-    infrastructure failure distinguishable from an ``is_safe=False`` policy
-    decision, so the two are reported as ``generation_error`` and
-    ``guardrails_violation`` respectively rather than collapsing into one.
-    """
+    """An exception that escaped the input rails, such as an HTTP error status a rail re-raised."""
 
     exc: BaseException
 
@@ -2323,20 +2316,13 @@ class IORails(BaseGuardrails):
         input_enabled: Union[bool, list[str]] = True,
         spec_stats: Optional[dict] = None,
     ) -> Union[RailResult, _RailFailure]:
-        """Concurrent input-rails check for speculative streaming (SG2).
-
-        A rail that *raises* comes back as ``_RailFailure`` rather than an
-        unsafe ``RailResult``, so the gate can report an outage as a generation
-        error instead of a block.  It is not re-raised: ``stream_async`` has
-        already committed a ``200 OK``, so a raise would truncate the SSE
-        stream.  ``CancelledError`` stays uncaught so the gate can still cancel
-        this task on short-circuit.
-        """
+        """Run the input rails for speculative streaming, returning an escaped exception as ``_RailFailure``."""
         req_id = get_request_id()
         t0 = time.monotonic()
         try:
             return await self.rails_manager.is_input_safe(messages, enabled=input_enabled)
         except Exception as e:
+            # Not re-raised: stream_async has already sent 200 OK, so a raise would truncate the stream.
             log.error("[%s] Speculative input rails failed: %s", req_id, e, exc_info=True)
             return _RailFailure(e)
         finally:
@@ -2390,16 +2376,7 @@ class IORails(BaseGuardrails):
             )
 
         def _mark_rail_error(exc, first_completed, cancellation_event):
-            """A rail raised: report an infrastructure failure, not a refusal.
-
-            ``first_rejector`` stays ``none`` because nothing rejected the
-            request — matching the generation-error branch above.  The exception
-            is stashed for the caller's ``finally``, which owns ``request_span``
-            and records the error metric and span status there.
-
-            Uses the same envelope builder as ``_generation_task`` so a rail
-            outage and a generation outage are indistinguishable to the client.
-            """
+            """Report an escaped rail exception as a generation error; the caller's ``finally`` records it."""
             spec_stats["rail_error"] = exc
             spec_stats["first_completed"] = first_completed
             spec_stats["first_rejector"] = none_value

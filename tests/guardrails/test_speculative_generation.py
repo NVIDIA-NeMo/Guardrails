@@ -27,10 +27,11 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from nemoguardrails.exceptions import LLMConnectionError
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.guardrails.guardrails_types import RailResult
 from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails, _is_stream_error_chunk
-from nemoguardrails.guardrails.model_engine import ModelEngineError
+from nemoguardrails.guardrails.model_engine import ModelEngine, ModelEngineError
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.rails.llm.options import GenerationResponse
@@ -674,6 +675,28 @@ def _wire_stream(iorails, *, input_safe=True, input_delay=0.0, output_safe=True,
     iorails.engine_registry.stream_model_call = stream if stream is not None else _token_stream()
 
 
+_SEQUENTIAL_STREAMING_INPUT_ONLY_CONFIG = {
+    **NEMOGUARDS_SPECULATIVE_STREAMING_INPUT_ONLY_CONFIG,
+    "rails": {
+        **NEMOGUARDS_SPECULATIVE_STREAMING_INPUT_ONLY_CONFIG["rails"],
+        "input": {
+            **NEMOGUARDS_SPECULATIVE_STREAMING_INPUT_ONLY_CONFIG["rails"]["input"],
+            "speculative_generation": False,
+        },
+    },
+}
+
+
+async def _stream_with_failing_rail_models(config, exc):
+    """Stream one turn through the real input rails while every rail model call raises ``exc``."""
+    async with started_iorails(config) as io:
+        for name, engine in io.engine_registry._engines.items():
+            if isinstance(engine, ModelEngine) and name != "main":
+                engine.chat_completion = AsyncMock(side_effect=exc)
+        io.engine_registry.stream_model_call = _token_stream()
+        return await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+
 @pytest_asyncio.fixture
 async def iorails_spec_stream():
     """Speculative streaming with output rails (check-first)."""
@@ -903,13 +926,7 @@ class TestSpeculativeStreaming:
     async def test_streaming_rail_failure_reports_outage_not_block(
         self, iorails_spec_stream_input_only, failing_rail, exc, expected_type, expected_code
     ):
-        """A rail that *raises* is an outage, not a refusal.
-
-        ``stream_async`` is an async generator, so the server has already sent
-        200 OK — the failure must arrive as an error chunk rather than a raise,
-        which would truncate the SSE response.  ``RailAction`` re-raises only
-        status-bearing errors, and that status becomes the chunk's ``code``.
-        """
+        """An exception escaping the input or tool-result rails arrives as an error chunk, never a block or a raise."""
         io = iorails_spec_stream_input_only
         io.rails_manager.are_tool_results_safe = AsyncMock(return_value=RailResult.allow())
         io.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
@@ -927,6 +944,25 @@ class TestSpeculativeStreaming:
         assert error["code"] == expected_code
         assert "boom" in error["message"]
         assert error["param"] is None  # no rail family attributed: this is not a block
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "make_exc, expected_type",
+        [
+            (lambda: LLMConnectionError(0, "Connection refused"), "guardrails_violation"),
+            (lambda: ModelEngineError("upstream down", model_name="content_safety", status=503), "downstream_error"),
+        ],
+        ids=["fails-closed", "http-status"],
+    )
+    async def test_streaming_rail_model_failure_matches_the_sequential_stream(self, make_exc, expected_type):
+        """A failing rail model produces the same stream with and without speculation."""
+        speculative = await _stream_with_failing_rail_models(
+            NEMOGUARDS_SPECULATIVE_STREAMING_INPUT_ONLY_CONFIG, make_exc()
+        )
+        sequential = await _stream_with_failing_rail_models(_SEQUENTIAL_STREAMING_INPUT_ONLY_CONFIG, make_exc())
+
+        assert speculative == sequential
+        assert json.loads(speculative[0])["error"]["type"] == expected_type
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
