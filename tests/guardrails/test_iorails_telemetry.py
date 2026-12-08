@@ -2488,12 +2488,13 @@ class TestSpeculativeStreamingRailErrorTelemetry:
     """
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
     async def test_rail_exception_emits_errors_counter_not_blocked(
-        self, iorails_speculative_streaming_tracing, metric_reader
+        self, iorails_speculative_streaming_tracing, metric_reader, failing_rail
     ):
         iorails = iorails_speculative_streaming_tracing
         _stub_deep_streaming_pipeline(iorails)
-        iorails.rails_manager.is_input_safe = AsyncMock(side_effect=RuntimeError("rail down"))
+        setattr(iorails.rails_manager, failing_rail, AsyncMock(side_effect=RuntimeError("rail down")))
 
         chunks = [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
         assert any(json.loads(c)["error"]["type"] == "generation_error" for c in chunks if c.startswith('{"error"'))
@@ -2505,10 +2506,13 @@ class TestSpeculativeStreamingRailErrorTelemetry:
         assert "guardrails.requests.blocked" not in points
 
     @pytest.mark.asyncio
-    async def test_rail_exception_marks_request_span_error(self, iorails_speculative_streaming_tracing, exporter):
+    @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
+    async def test_rail_exception_marks_request_span_error(
+        self, iorails_speculative_streaming_tracing, exporter, failing_rail
+    ):
         iorails = iorails_speculative_streaming_tracing
         _stub_deep_streaming_pipeline(iorails)
-        iorails.rails_manager.is_input_safe = AsyncMock(side_effect=RuntimeError("rail down"))
+        setattr(iorails.rails_manager, failing_rail, AsyncMock(side_effect=RuntimeError("rail down")))
 
         [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
 

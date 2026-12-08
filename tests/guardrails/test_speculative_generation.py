@@ -19,7 +19,7 @@ import asyncio
 import copy
 import json
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -34,7 +34,7 @@ from nemoguardrails.guardrails.model_engine import ModelEngineError
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.rails.llm.options import GenerationResponse
-from nemoguardrails.types import LLMResponse, LLMResponseChunk, UsageInfo
+from nemoguardrails.types import LLMResponse, LLMResponseChunk, ToolCall, ToolCallChunk, ToolCallFunction, UsageInfo
 from tests.guardrails.async_helpers import started_iorails
 from tests.guardrails.rail_stubs import (
     allow_with_mask_pending,
@@ -624,6 +624,7 @@ class TestASpeculativeTurnCarriesAnUndecidedMask:
 # ── Streaming speculative generation (SG2) ──
 
 STREAM_TOKENS = ["Hello", " from", " the", " streaming", " LLM", "!"]
+_WEATHER_CALL = ToolCall(id="call_1", function=ToolCallFunction(name="get_weather", arguments={"city": "Paris"}))
 
 
 def _token_stream(*, delay: float = 0.0, tokens=STREAM_TOKENS, emitted=None):
@@ -793,6 +794,101 @@ class TestSpeculativeStreaming:
         assert _content_of(chunks) == ""
         errs = _error_chunks(chunks)
         assert errs and json.loads(errs[0])["error"]["param"] == "tool_result_rails"
+
+    @pytest.mark.asyncio
+    async def test_streaming_tool_result_block_never_starts_generation(self, iorails_spec_stream_input_only):
+        """A tool-result block ends the stream before the input rails or the main model are called."""
+        io = iorails_spec_stream_input_only
+        _wire_stream(io)
+        io.rails_manager.are_tool_results_safe = AsyncMock(return_value=RailResult.block(reason="unlinked tool result"))
+        io.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
+        io.engine_registry.stream_model_call = MagicMock(side_effect=_token_stream())
+
+        chunks = await _collect(io.stream_async(MESSAGES))
+
+        assert json.loads(_error_chunks(chunks)[0])["error"]["param"] == "tool_result_rails"
+        io.rails_manager.is_input_safe.assert_not_called()
+        io.engine_registry.stream_model_call.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_streaming_input_rails_still_race_generation_after_tool_results_pass(
+        self, iorails_spec_stream_input_only
+    ):
+        """Once the tool-result rails pass, the input rails run while the main model is already streaming."""
+        io = iorails_spec_stream_input_only
+        generation_started = asyncio.Event()
+        tokens = _token_stream()
+
+        async def _stream(model_type, messages, **kwargs):
+            generation_started.set()
+            async for chunk in tokens(model_type, messages, **kwargs):
+                yield chunk
+
+        async def _input_waits_for_generation(messages, *, enabled=True):
+            await generation_started.wait()
+            return RailResult.allow()
+
+        _wire_stream(io, stream=_stream)
+        io.rails_manager.is_input_safe = _input_waits_for_generation
+
+        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        assert _content_of(chunks) == "".join(STREAM_TOKENS)
+
+    @pytest.mark.asyncio
+    async def test_streaming_input_reject_suppresses_tool_calls(self, iorails_spec_stream_input_only):
+        """An input reject that lands after a tool-call stream ends drops the tool calls unchecked."""
+        io = iorails_spec_stream_input_only
+        generation_done = asyncio.Event()
+
+        async def _stream(model_type, messages, **kwargs):
+            yield LLMResponseChunk(delta_tool_calls=[_WEATHER_CALL])
+            generation_done.set()
+
+        async def _input_rejects_after_generation(messages, *, enabled=True):
+            await generation_done.wait()
+            return RailResult.block(reason="unsafe")
+
+        _wire_stream(io, stream=_stream)
+        io.rails_manager.is_input_safe = _input_rejects_after_generation
+        io.rails_manager.are_tool_calls_safe = AsyncMock(return_value=RailResult.allow())
+
+        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        assert not [c for c in chunks if isinstance(c, ToolCallChunk)]
+        assert json.loads(_error_chunks(chunks)[0])["error"]["param"] == "input_rails"
+        io.rails_manager.are_tool_calls_safe.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_streaming_tool_call_rails_run_after_the_input_verdict(self, iorails_spec_stream_input_only):
+        """Tool-call rails check streamed tool calls only after the input rails pass, and their block names tool_call_rails."""
+        io = iorails_spec_stream_input_only
+        generation_done = asyncio.Event()
+        order = []
+
+        async def _stream(model_type, messages, **kwargs):
+            yield LLMResponseChunk(delta_content="Checking the weather")
+            yield LLMResponseChunk(delta_tool_calls=[_WEATHER_CALL])
+            generation_done.set()
+
+        async def _input_passes_after_generation(messages, *, enabled=True):
+            await generation_done.wait()
+            order.append("input_rails")
+            return RailResult.allow()
+
+        async def _tool_calls_blocked(tool_calls, llm_params, *, enabled=True):
+            order.append("tool_call_rails")
+            return RailResult.block(reason="disallowed tool")
+
+        _wire_stream(io, stream=_stream)
+        io.rails_manager.is_input_safe = _input_passes_after_generation
+        io.rails_manager.are_tool_calls_safe = _tool_calls_blocked
+
+        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        assert order == ["input_rails", "tool_call_rails"]
+        assert not [c for c in chunks if isinstance(c, ToolCallChunk)]
+        assert json.loads(_error_chunks(chunks)[0])["error"]["param"] == "tool_call_rails"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
@@ -1010,6 +1106,21 @@ class TestSpeculativeStreamingTelemetry:
         attrs = await self._request_attrs(span_exporter)
         assert attrs["speculative_generation.first_rejector"] == "input_rails"
         assert attrs["speculative_generation.cancellation_event"] == "generation_cancelled"
+
+    @pytest.mark.asyncio
+    async def test_streaming_tool_result_block_has_no_speculative_attrs(
+        self, iorails_spec_stream_tracing, span_exporter
+    ):
+        """A tool-result block ends the turn before the race, so the request span carries no speculative attributes."""
+        _wire_stream(iorails_spec_stream_tracing)
+        iorails_spec_stream_tracing.rails_manager.are_tool_results_safe = AsyncMock(
+            return_value=RailResult.block(reason="unlinked tool result")
+        )
+
+        await _collect(iorails_spec_stream_tracing.stream_async(MESSAGES))
+
+        attrs = await self._request_attrs(span_exporter)
+        assert [key for key in attrs if key.startswith("speculative_generation.")] == []
 
     @pytest.mark.asyncio
     async def test_streaming_output_early_reject_span_attrs(self, iorails_spec_stream_tracing, span_exporter):

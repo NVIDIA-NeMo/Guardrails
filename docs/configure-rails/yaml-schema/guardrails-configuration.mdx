@@ -381,6 +381,9 @@ The engine handles three outcomes:
 Output rails always run after the main LLM completes.
 Speculative generation does not change the output-rail path.
 
+Tool-result rails stay out of the race, for both non-streaming and streaming requests.
+They run before it, so a blocked tool result ends the request before the main LLM is called.
+
 ### Streaming Speculative Generation
 
 For streaming requests (`stream_async`), speculative generation runs the input rails, the main LLM, and the output rails concurrently.
