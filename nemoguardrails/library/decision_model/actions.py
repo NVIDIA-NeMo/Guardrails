@@ -102,8 +102,9 @@ async def decision_model_check(
         triggered=[rule] if blocked else [],
         violations=[{"question": rule, "score": answer.probability, "threshold": threshold}] if blocked else [],
     )
-    if answer.model is not None:
-        metadata["model"] = answer.model
+    resolved_model = getattr(answer, "model", None)
+    if resolved_model is not None:
+        metadata["model"] = resolved_model
     if blocked:
         return RailOutcome.block(reason=f"Decision model flagged: {rule}", metadata=metadata)
     return RailOutcome.allow(metadata=metadata)

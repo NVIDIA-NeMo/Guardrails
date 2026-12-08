@@ -15,6 +15,10 @@ flow decision model check input $rule $model
   global $user_message
   $result = await DecisionModelCheckAction(source="input", rule=$rule, model_name=$model, text=$user_message)
 
+  if $result is None
+    bot say "I'm sorry, an internal error has occurred."
+    abort
+
   if $result.is_blocked
     if $system.config.enable_rails_exceptions
       send DecisionModelCheckRailException(message="Decision model check triggered on input: " + $result.reason)
@@ -25,11 +29,19 @@ flow decision model check input $rule $model
 flow decision model check output $rule $model
   """Guardrail based on decision model answers to the configured output questions."""
   global $bot_message
+  global $output_rails_in_progress
   $result = await DecisionModelCheckAction(source="output", rule=$rule, model_name=$model, text=$bot_message)
+
+  if $result is None
+    bot say "I'm sorry, an internal error has occurred."
+    $output_rails_in_progress = False
+    abort
 
   if $result.is_blocked
     if $system.config.enable_rails_exceptions
       send DecisionModelCheckRailException(message="Decision model check triggered on output: " + $result.reason)
     else
       bot refuse to respond
+    # Keep refusal messages out of output screening, then restore it before aborting.
+    $output_rails_in_progress = False
     abort

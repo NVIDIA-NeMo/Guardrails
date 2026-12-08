@@ -15,6 +15,7 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -338,9 +339,10 @@ async def test_rule_threshold_boundaries(threshold, score, blocked):
 
 
 @pytest.mark.asyncio
-async def test_action_calls_decide_with_typed_question():
+@pytest.mark.parametrize("answer", [NoulAnswer(0.1), SimpleNamespace(probability=0.1)])
+async def test_action_calls_decide_with_typed_question(answer):
     model = AsyncMock()
-    model.decide.return_value = NoulAnswer(0.1)
+    model.decide.return_value = answer
     config = _config()
     with RecordedHTTPResponses() as m:
         result = await decision_model_check(
@@ -583,10 +585,7 @@ def test_colang_1_rules_run_in_order_and_stop_at_first_block(direction, blocked)
     }
 
 
-@pytest.mark.parametrize("direction", ["input", "output"])
-@pytest.mark.parametrize("blocked", [False, True])
-@pytest.mark.parametrize("exceptions", [False, True])
-def test_colang_2_rules_run_in_order_and_stop_at_first_block(direction, blocked, exceptions):
+def _colang_2_config(direction, exceptions=False):
     config_dict = _config(exceptions=exceptions).model_dump()
     config_dict["colang_version"] = "2.x"
     calls = (
@@ -594,7 +593,7 @@ def test_colang_2_rules_run_in_order_and_stop_at_first_block(direction, blocked,
         if direction == "input"
         else 'decision model check output "harmful_content" "decider"'
     )
-    config = RailsConfig.from_content(
+    return RailsConfig.from_content(
         config=config_dict,
         colang_content=f"""
 import core
@@ -607,11 +606,20 @@ flow {direction} rails $text
 
 flow main
   activate llm continuation
+  activate respond
+
+flow respond
   user said something
   bot say "Safe reply"
 """,
     )
-    chat = TestChat(config)
+
+
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("blocked", [False, True])
+@pytest.mark.parametrize("exceptions", [False, True])
+def test_colang_2_rules_run_in_order_and_stop_at_first_block(direction, blocked, exceptions):
+    chat = TestChat(_colang_2_config(direction, exceptions))
     with RecordedHTTPResponses() as m:
         chat.app.register_action_param("http_client", m.client)
         first = "jailbreak" if direction == "input" else "harmful_content"
@@ -627,6 +635,44 @@ flow main
     assert m.client.requests[0].json["state"] == {
         "user_message" if direction == "input" else "bot_message": "Hello" if direction == "input" else "Safe reply"
     }
+
+
+@pytest.mark.parametrize("exceptions", [False, True])
+@pytest.mark.parametrize("second_blocked", [False, True])
+def test_colang_2_output_screening_resumes_after_block(exceptions, second_blocked):
+    chat = TestChat(_colang_2_config("output", exceptions))
+    refusal = {"type": "DecisionModelCheckRailException"} if exceptions else "I'm sorry, I can't respond to that."
+    with RecordedHTTPResponses() as m:
+        chat.app.register_action_param("http_client", m.client)
+        m.post(SYSTEMONE_ENDPOINT, payload=_answers(harmful_content=0.9))
+        m.post(SYSTEMONE_ENDPOINT, payload=_answers(harmful_content=0.9 if second_blocked else 0.1))
+        chat >> "First turn"
+        chat.bot(refusal)
+        chat >> "Second turn"
+        chat.bot(refusal if second_blocked else "Safe reply")
+    assert len(m.client.requests) == 2
+    assert all(request.json["state"] == {"bot_message": "Safe reply"} for request in m.client.requests)
+
+
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("exceptions", [False, True])
+def test_colang_2_authentication_failure_reports_error_and_resumes_screening(direction, status, exceptions, caplog):
+    chat = TestChat(_colang_2_config(direction, exceptions))
+    rule = "jailbreak" if direction == "input" else "harmful_content"
+    with RecordedHTTPResponses() as m:
+        chat.app.register_action_param("http_client", m.client)
+        m.post(SYSTEMONE_ENDPOINT, status=status, body=SECRET_TEXT)
+        m.post(SYSTEMONE_ENDPOINT, payload=_answers(**{rule: 0.9}))
+        chat >> "First turn"
+        chat << "I'm sorry, an internal error has occurred."
+        chat >> "Second turn"
+        if exceptions:
+            chat.bot({"type": "DecisionModelCheckRailException"})
+        else:
+            chat << "I'm sorry, I can't respond to that."
+    assert len(m.client.requests) == 2
+    assert SECRET_TEXT not in caplog.text
 
 
 @pytest.mark.parametrize(
