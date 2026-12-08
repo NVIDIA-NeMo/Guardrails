@@ -16,13 +16,15 @@
 """Shared text checking with input, output, and tool adapters."""
 
 import asyncio
+import logging
 
 from nemoguardrails.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
-from nemoguardrails.embeddings import providers
 from nemoguardrails.guardrails.tool_schema import Tool, ToolResult, tool_call_validation
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.types import ToolCall
+
+log = logging.getLogger(__name__)
 
 
 class EmbeddingTopicError(RuntimeError):
@@ -44,10 +46,17 @@ async def embedding_topic_check(source: str, text: str, config: RailsConfig, pol
 
     try:
         result = await asyncio.get_running_loop().run_in_executor(
-            providers.embeddings_executor, settings._runtime.match, settings, text
+            settings._runtime.embedding.executor, settings._runtime.match, settings, text
         )
-    except Exception:
+    except ImportError:
+        # Imports can also fail inside model code; never forward arbitrary text.
+        package = "sentence-transformers" if settings.embedding_engine == "SentenceTransformers" else "fastembed"
+        raise EmbeddingTopicError(
+            f"Embedding topic matching failed. Check provider dependencies: `pip install {package}`."
+        ) from None
+    except Exception as exc:
         # Provider exception messages may contain checked text or download credentials.
+        log.error("Embedding topic matching failed (%s).", type(exc).__name__)
         raise EmbeddingTopicError("Embedding topic matching failed.") from None
 
     metadata = {

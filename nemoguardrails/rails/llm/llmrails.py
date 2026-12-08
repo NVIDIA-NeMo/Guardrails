@@ -529,6 +529,17 @@ class LLMRails(BaseGuardrails):
     def _validate_config(self):
         """Runs additional validation checks on the config."""
 
+        for section in (self.config.rails.input, self.config.rails.output):
+            for reference in section.flows:
+                if _normalize_flow_id(reference) in ("embedding topic check input", "embedding topic check output"):
+                    from nemoguardrails.manifests import parse_configured_surface
+
+                    name, params = parse_configured_surface(reference)
+                    if "policy" not in params:
+                        raise InvalidRailsConfigurationError(
+                            f"Flow '{name}' is missing required parameter 'policy'; set $policy= explicitly."
+                        )
+
         if self.config.colang_version == "1.0":
             existing_flows_names = set([flow.get("id") for flow in self.config.flows])
         else:

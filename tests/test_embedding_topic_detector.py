@@ -15,7 +15,9 @@
 
 import asyncio
 import json
+import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -54,6 +56,17 @@ def test_multiple_topics_and_ties():
     assert matcher.match(np.array([1.0, 0.0]), 1).topic == "first"
     assert matcher.match(np.array([0.0, 1.0]), 1) == MatchResult(True, "tea", 1.0)
     assert not matrix.flags.writeable
+
+
+@pytest.mark.asyncio
+async def test_blocklist_exact_match_at_one(topic_provider):
+    topic_provider.vectors["coffee"] = [1, 1]
+    config = topic_config(mode="blocklist", threshold=1.0, examples={"coffee": ["coffee"]})
+    result = await embedding_topic_check("input", "coffee", config, policy="default")
+    assert result.is_blocked
+    assert result.metadata["score"] == 1.0
+    topic_provider.vectors["other"] = [1, 1.0001]
+    assert not (await embedding_topic_check("input", "other", config, policy="default")).is_blocked
 
 
 @pytest.mark.parametrize(
@@ -235,14 +248,30 @@ def test_examples_are_immutable_and_round_trip():
 
 
 @pytest.mark.asyncio
-async def test_failure_is_redacted_and_preparation_can_retry(topic_provider):
+@pytest.mark.parametrize("error_type", [RuntimeError, ImportError])
+async def test_failure_is_redacted_and_preparation_can_retry(topic_provider, caplog, monkeypatch, error_type):
     config = topic_config(mode="blocklist")
-    topic_provider.failure = True
-    with pytest.raises(EmbeddingTopicError, match="matching failed") as error:
-        await embedding_topic_check("input", "coffee", config, policy="default")
+
+    def fail(self, documents):
+        raise error_type("sensitive provider payload")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(topic_provider, "encode", fail)
+        with pytest.raises(EmbeddingTopicError, match="matching failed") as error:
+            await embedding_topic_check("input", "coffee", config, policy="default")
     assert "sensitive" not in str(error.value)
-    topic_provider.failure = False
+    assert "sensitive" not in caplog.text
+    if error_type is RuntimeError:
+        assert "RuntimeError" in caplog.text
     assert (await embedding_topic_check("input", "coffee", config, policy="default")).is_blocked
+
+
+@pytest.mark.asyncio
+async def test_missing_sentence_transformers_keeps_install_hint(monkeypatch):
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
+    config = topic_config(embedding_engine="SentenceTransformers")
+    with pytest.raises(EmbeddingTopicError, match="pip install sentence-transformers"):
+        await embedding_topic_check("input", "coffee", config, policy="default")
 
 
 @pytest.mark.asyncio
@@ -266,19 +295,32 @@ async def test_bad_query_embeddings_fail_instead_of_allowing_blocklist(topic_pro
 
 
 @pytest.mark.asyncio
-async def test_cancellation_does_not_publish_partial_state(topic_provider):
+async def test_queued_checks_and_cancellation(topic_provider, monkeypatch):
+    from nemoguardrails.embeddings import providers
+
     config = topic_config()
     topic_provider.release.clear()
-    task = asyncio.create_task(embedding_topic_check("input", "coffee", config, policy="default"))
-    try:
-        assert await asyncio.to_thread(topic_provider.started.wait, 3)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    finally:
-        topic_provider.release.set()
-    assert not (await asyncio.wait_for(embedding_topic_check("input", "tea", config, policy="default"), 3)).is_blocked
-    assert topic_provider.calls.count(("coffee", "tea")) == 1
+    tasks = []
+    with ThreadPoolExecutor(max_workers=2) as shared_executor:
+        monkeypatch.setattr(providers, "embeddings_executor", shared_executor)
+        try:
+            tasks.append(asyncio.create_task(embedding_topic_check("input", "coffee", config, policy="default")))
+            assert await asyncio.to_thread(topic_provider.started.wait, 3)
+            tasks.append(asyncio.create_task(embedding_topic_check("input", "other", config, policy="default")))
+            await asyncio.sleep(0)
+            marker = asyncio.get_running_loop().run_in_executor(shared_executor, lambda: "free")
+            assert await asyncio.wait_for(marker, 1) == "free"
+            other_config = prepare_hash_policies(topic_config(embedding_model="another-model"))
+            result = await asyncio.wait_for(embedding_topic_check("input", "tea", other_config, policy="default"), 1)
+            assert not result.is_blocked
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            topic_provider.release.set()
+    result = await embedding_topic_check("input", "tea", config, policy="default")
+    assert not result.is_blocked
+    assert topic_provider.calls == [("coffee", "tea"), ("coffee",), ("tea",)]
 
 
 @pytest.mark.asyncio
@@ -355,6 +397,9 @@ import guardrails
 import nemoguardrails.library.embedding_topic_detector
 
 flow main
+  activate respond
+
+flow respond
   await user said something
   bot say "{text if direction == "output" else "coffee"}"
 
@@ -379,8 +424,9 @@ flow {direction} rails $text
         },
     )
     chat = TestChat(config, llm_completions=[])
-    chat >> (text if direction == "input" else "coffee")
-    chat << expected
+    for _ in range(2):
+        chat >> (text if direction == "input" else "coffee")
+        chat << expected
     if provider_fails:
         assert "EmbeddingTopicError" in caplog.text
         assert "sensitive provider payload" not in caplog.text
@@ -439,11 +485,16 @@ async def test_named_policies_compose_and_select_by_stage(engine, input_names, u
             await rails.rails_engine.stop()
 
 
-def test_policy_selector_is_required():
+@pytest.mark.parametrize("engine", ["iorails", "llmrails"])
+@pytest.mark.parametrize("direction", ["input", "output"])
+def test_policy_selector_is_required(engine, direction):
     config = topic_config()
-    config.rails.input.flows = ["embedding topic check input"]
+    getattr(config.rails, direction).flows = [f"embedding topic check {direction}"]
     with pytest.raises(ValueError, match="missing required parameter.*policy"):
-        Guardrails(config, require_iorails=True)
+        if engine == "iorails":
+            Guardrails(config, require_iorails=True)
+        else:
+            LLMRails(config)
 
 
 CALL_FLOW = "embedding topic check tool call $policy=default $argument=query"

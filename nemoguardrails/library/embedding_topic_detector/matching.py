@@ -76,6 +76,9 @@ class NearestExample:
         similarities = self.vectors @ query
         index = int(np.argmax(similarities))
         score = float(np.clip(similarities[index], -1.0, 1.0))
+        # Normalizing and dotting identical vectors can round just below one.
+        if 1.0 - score <= 8 * np.finfo(np.float64).eps:
+            score = 1.0
         return MatchResult(score >= threshold, self.topics[index], score)
 
 

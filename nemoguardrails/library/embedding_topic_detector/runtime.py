@@ -13,11 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Configuration-scoped preparation, executed entirely in a worker thread."""
+"""Configuration-scoped preparation and per-model worker queues."""
 
-from _thread import LockType
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from threading import Lock
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -44,7 +43,10 @@ class PreparedTopic:
 @dataclass
 class SharedEmbeddingModel:
     model: EmbeddingModel | None = None
-    lock: LockType = field(default_factory=Lock, repr=False)
+    # Workers start on first submission; waiting checks occupy only queue slots.
+    executor: ThreadPoolExecutor = field(
+        default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="embedding-topic"), repr=False
+    )
 
 
 @dataclass
@@ -53,24 +55,23 @@ class TopicRuntime:
     prepared: PreparedTopic | None = None
 
     def __deepcopy__(self, memo: dict) -> "TopicRuntime":
-        # IORails copies config for synchronous calls. Share immutable preparation,
-        # and its lock, rather than copying model clients or thread primitives.
+        # IORails copies config for synchronous calls. Share preparation and its
+        # worker queue rather than copying model clients or thread primitives.
         return self
 
     def match(self, settings: "EmbeddingTopicDetector", text: str) -> MatchResult:
-        with self.embedding.lock:
-            if self.embedding.model is None:
-                provider = EmbeddingProviderRegistry().get(settings.embedding_engine)
-                self.embedding.model = provider(embedding_model=settings.embedding_model)
-            model = self.embedding.model
-            if self.prepared is None:
-                self.prepared = self._prepare(settings, model)
-            prepared = self.prepared
-            query = normalized_vectors(model.encode([text]), 1, prepared.dimension)[0]
-            result = prepared.matcher.match(query, settings.threshold)
-            if not isinstance(result, MatchResult):
-                raise TypeError("Embedding algorithms must return MatchResult.")
-            return result
+        if self.embedding.model is None:
+            provider = EmbeddingProviderRegistry().get(settings.embedding_engine)
+            self.embedding.model = provider(embedding_model=settings.embedding_model)
+        model = self.embedding.model
+        if self.prepared is None:
+            self.prepared = self._prepare(settings, model)
+        prepared = self.prepared
+        query = normalized_vectors(model.encode([text]), 1, prepared.dimension)[0]
+        result = prepared.matcher.match(query, settings.threshold)
+        if not isinstance(result, MatchResult):
+            raise TypeError("Embedding algorithms must return MatchResult.")
+        return result
 
     @staticmethod
     def _prepare(settings: "EmbeddingTopicDetector", model: EmbeddingModel) -> PreparedTopic:

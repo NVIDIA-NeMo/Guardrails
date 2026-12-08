@@ -45,7 +45,7 @@ rails:
       - embedding topic check output $policy=answers
 ```
 
-Each flow selects a named policy with `$policy=`. Input checks evaluate the user
+Each flow requires its own `$policy=` selector. Input checks evaluate the user
 message; output checks evaluate the assistant response. Topics within one policy
 are alternatives: matching coffee or tea satisfies the allowlist. If you enable
 multiple policy flows, every check must pass.
@@ -102,6 +102,9 @@ corresponding tool call in the conversation. See
 | `algorithm` | `nearest_example`, the only built-in matcher. |
 | `batch_size` | Examples encoded per preparation batch; defaults to 32. |
 
+Cosine scores within floating-point roundoff of `1` are rounded to `1`, so an
+identical embedding matches at threshold `1.0`.
+
 Empty text blocks in either mode. Unknown policies, invalid embeddings, and
 provider failures use the engine's error handling; they never count as a non-match.
 
@@ -129,7 +132,9 @@ rails:
 
 Use a compatible text-embedding model ID or local model directory. The provider
 selects CUDA when available, otherwise CPU. The rail uses the standard `encode()`
-interface; model-specific prompts and backend options are not exposed.
+interface; model-specific prompts and backend options are not exposed. Missing
+provider dependencies report an install hint when the first nonempty check runs;
+the manifest does not yet validate dependencies for the selected provider at startup.
 
 ## Performance and limitations
 
@@ -137,9 +142,10 @@ Both providers run locally and may download the model on first use. Within a
 configuration, policies with identical `embedding_engine` and `embedding_model`
 values share one model instance. Each policy caches its own example embeddings
 in batches. Later checks embed the text once per policy and score it against those
-vectors. Inference runs in a worker thread and is serialized per shared
-model. Different model settings or separately loaded configurations use separate
-instances.
+vectors. Inference runs in a dedicated worker per shared model. Waiting checks
+queue without occupying shared executor threads. Cancelled queued checks do not
+run; an in-progress encode finishes before the next check. Different model
+settings or separately loaded configurations use separate instances.
 
 The thresholds above are illustrative. Calibrate each policy with representative
 matching and non-matching texts; similarity scores are not probabilities. Use
