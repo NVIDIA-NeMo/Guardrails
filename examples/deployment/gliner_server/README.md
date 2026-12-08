@@ -66,6 +66,17 @@ Main endpoint for entity extraction. This is the endpoint used by NeMo Guardrail
 }
 ```
 
+The server splits `text` into chunks of `chunk_length` characters, each starting `chunk_length - overlap` characters after the previous one.
+It rejects the request with HTTP 422 when any of these holds:
+
+- `chunk_length` is less than 1 or greater than 4096.
+- `overlap` is negative, or not less than `chunk_length`.
+- `text` would split into more than 1000 chunks. With the default `chunk_length` and `overlap`, that is text longer than 256,000 characters.
+
+To change the limits, edit `MAX_CHUNK_LENGTH` and `MAX_CHUNKS` in `src/gliner_server/models.py`.
+The 422 response lists each validation error without echoing the request body.
+GLiNER truncates a chunk that has more tokens than the model's `max_len`, which counts tokens, not characters, so choose a `chunk_length` that fits your model.
+
 **Response:**
 ```json
 {
@@ -129,7 +140,9 @@ gliner_server/
 │       └── server.py       # FastAPI server
 └── tests/
     ├── __init__.py
-    └── test_pii_utils.py   # Unit tests
+    ├── test_models.py      # Request validation tests
+    ├── test_pii_utils.py   # Unit tests
+    └── test_server.py      # Endpoint tests with a stub model
 ```
 
 ## Testing
@@ -165,7 +178,7 @@ rails:
       - gliner detect pii on input
 ```
 
-See the [GLiNER User Guide](../../../docs/user-guides/community/gliner.md) for more details.
+See the [GLiNER User Guide](../../../docs/configure-rails/guardrail-catalog/community/gliner.mdx) for more details.
 
 ## Docker Deployment
 

@@ -15,7 +15,13 @@
 
 """Pydantic models for GLiNER server API."""
 
-from pydantic import BaseModel, Field
+import math
+
+from pydantic import BaseModel, Field, model_validator
+
+# Bound how many chunks, and how long each, a single request can send to the model.
+MAX_CHUNK_LENGTH = 4096
+MAX_CHUNKS = 1000
 
 # =============================================================================
 # Core Entity Models
@@ -38,9 +44,18 @@ class GLiNERRequest(BaseModel):
     text: str
     labels: list[str] | None = None  # None means use server defaults
     threshold: float = Field(default=0.5, ge=0.0, le=1.0)
-    chunk_length: int = 384
-    overlap: int = 128
+    chunk_length: int = Field(default=384, gt=0, le=MAX_CHUNK_LENGTH)
+    overlap: int = Field(default=128, ge=0)
     flat_ner: bool = False
+
+    @model_validator(mode="after")
+    def _validate_chunking(self) -> "GLiNERRequest":
+        if self.overlap >= self.chunk_length:
+            raise ValueError("overlap must be less than chunk_length")
+        chunk_count = math.ceil(len(self.text) / (self.chunk_length - self.overlap))
+        if chunk_count > MAX_CHUNKS:
+            raise ValueError(f"text splits into {chunk_count} chunks, but at most {MAX_CHUNKS} are allowed")
+        return self
 
 
 class GLiNERResponse(BaseModel):
