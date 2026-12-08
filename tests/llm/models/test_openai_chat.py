@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
@@ -1029,7 +1030,9 @@ async def test_buffered_function_calls_require_names(function):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
-@pytest.mark.parametrize("arguments", [' {"query": "Paris"} ', "{broken", "[1]", "null", ""])
+@pytest.mark.parametrize(
+    "arguments", [' {"query": "Paris"} ', '{"query":"東京"}', '{"amount":1e-1000}', "", "{broken", "[1]", "null"]
+)
 async def test_llm_call_preserves_request_tool_argument_strings(arguments, streaming):
     from nemoguardrails.llm.call import llm_call
     from nemoguardrails.streaming import StreamingHandler
@@ -1064,3 +1067,42 @@ async def test_generated_arguments_still_require_json_object(arguments):
     )
     with pytest.raises(LLMResponseValidationError, match="valid JSON object"):
         await _model(client).generate_async("next")
+
+
+@pytest.mark.parametrize(
+    "original,updated",
+    [
+        (' {"city": "Paris"} ', {"city": "Berlin"}),
+        (' {"options": {"enabled": true}} ', {"options": {"enabled": 1}}),
+        (' {"cities": ["Paris", "Berlin"]} ', {"cities": ["Paris", "London"]}),
+    ],
+)
+def test_native_history_serialization_uses_edited_arguments(original, updated):
+    message = ChatMessage.from_dict(
+        {"role": "assistant", "tool_calls": [{"id": "old", "function": {"name": "weather", "arguments": original}}]},
+        preserve_tool_arguments=True,
+    )
+    arguments = message.tool_calls[0].function.arguments
+    arguments.clear()
+    arguments.update(updated)
+
+    sent = _model()._to_messages([message])
+
+    assert sent[0]["tool_calls"][0]["function"]["arguments"] == json.dumps(updated)
+    assert message.to_dict()["tool_calls"][0]["function"]["arguments"] == updated
+
+
+@pytest.mark.parametrize("raw", ["{broken", '{"city":"Berlin"}', "null"])
+def test_native_history_serialization_does_not_trust_stale_raw_metadata(raw):
+    message = ChatMessage.from_assistant(
+        "",
+        tool_calls=[
+            ToolCall(
+                id="old", function=ToolCallFunction(name="weather", arguments={"city": "Paris"}, raw_arguments=raw)
+            )
+        ],
+    )
+
+    sent = _model()._to_messages([message])
+
+    assert sent[0]["tool_calls"][0]["function"]["arguments"] == '{"city": "Paris"}'

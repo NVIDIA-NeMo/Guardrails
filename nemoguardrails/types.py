@@ -34,6 +34,7 @@ from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Protocol, 
 __all__ = [
     "ChatMessage",
     "FinishReason",
+    "HistoryToolCall",
     "LLMFramework",
     "LLMModel",
     "LLMResponse",
@@ -58,32 +59,11 @@ class Role(str, Enum):
 
 @dataclass
 class ToolCallFunction:
-    """A generated or executable tool function with parsed JSON arguments."""
+    """A tool function with parsed arguments and optional original history text."""
 
     name: str
     arguments: Dict[str, Any]
-
-
-@dataclass
-class _HistoryToolCallFunction:
-    name: str
-    arguments: str
-
-
-@dataclass
-class _HistoryToolCall:
-    """A previous assistant call whose arguments must round-trip verbatim."""
-
-    id: str
-    type: str
-    function: _HistoryToolCallFunction
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            "id": self.id,
-            "type": self.type,
-            "function": {"name": self.function.name, "arguments": self.function.arguments},
-        }
+    raw_arguments: Optional[str] = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -100,6 +80,27 @@ class ToolCall:
                 "name": self.function.name,
                 "arguments": self.function.arguments,
             },
+        }
+
+
+@dataclass
+class HistoryToolCall:
+    """Opaque prior assistant call, not a generated or executable tool call.
+
+    Valid object arguments use ToolCall instead. Adapters must preserve this
+    call or reject unsupported history; never substitute empty arguments.
+    """
+
+    id: str
+    name: str
+    raw_arguments: str = field(repr=False)
+    type: str = "function"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "function": {"name": self.name, "arguments": self.raw_arguments},
         }
 
 
@@ -173,7 +174,7 @@ _ROLE_ALIASES = {
 class ChatMessage:
     role: Role
     content: Optional[Union[str, List[Dict[str, Any]]]] = None
-    tool_calls: Optional[List[Union[ToolCall, _HistoryToolCall]]] = None
+    tool_calls: Optional[List[Union[ToolCall, HistoryToolCall]]] = None
     tool_call_id: Optional[str] = None
     name: Optional[str] = None
     provider_metadata: Dict[str, Any] = field(default_factory=dict)
@@ -221,9 +222,11 @@ class ChatMessage:
         Accepts both the canonical nested tool call format
         (``{"function": {"name": ..., "arguments": ...}}``) and the legacy
         flat format (``{"name": ..., "args": ...}``). JSON string arguments
-        are parsed automatically unless ``preserve_tool_arguments`` is set for
-        request history, where strings are retained verbatim without validation.
-        This option must not be used to validate generated or executable calls.
+        are parsed automatically. In request history, preserve_tool_arguments
+        retains the original text in ToolCallFunction.raw_arguments for valid
+        objects and uses HistoryToolCall for malformed or non-object strings.
+        An empty history argument string represents a no-argument call. Default
+        parsing rejects malformed and non-object strings.
         Role aliases like "bot", "human", and
         "developer" are mapped to canonical Role values. Unknown keys are
         captured into ``provider_metadata``.
@@ -236,7 +239,7 @@ class ChatMessage:
         if role is None:
             raise ValueError(f"Unknown role: {raw_role}")
 
-        tool_calls = None
+        tool_calls: Optional[List[Union[ToolCall, HistoryToolCall]]] = None
         raw_tool_calls = d.get("tool_calls")
         if raw_tool_calls is not None:
             tool_calls = []
@@ -248,24 +251,27 @@ class ChatMessage:
                     raw_args = tc.get("args", {})
                     func_data = {"name": tc.get("name", "")}
 
-                if isinstance(raw_args, str) and preserve_tool_arguments:
-                    tool_calls.append(
-                        _HistoryToolCall(
-                            id=tc.get("id", ""),
-                            type=tc.get("type", "function"),
-                            function=_HistoryToolCallFunction(name=func_data.get("name", ""), arguments=raw_args),
-                        )
-                    )
-                    continue
                 if isinstance(raw_args, str):
                     try:
-                        arguments = json.loads(raw_args)
+                        arguments = {} if preserve_tool_arguments and raw_args == "" else json.loads(raw_args)
                     except json.JSONDecodeError:
-                        raise ValueError(f"Tool call arguments are not valid JSON: {raw_args!r}")
+                        if not preserve_tool_arguments:
+                            raise ValueError(f"Tool call arguments are not valid JSON: {raw_args!r}")
+                        arguments = None
                     if not isinstance(arguments, dict):
-                        raise ValueError(
-                            f"Tool call arguments must be a JSON object, got {type(arguments).__name__}: {raw_args!r}"
+                        if not preserve_tool_arguments:
+                            raise ValueError(
+                                f"Tool call arguments must be a JSON object, got {type(arguments).__name__}: {raw_args!r}"
+                            )
+                        tool_calls.append(
+                            HistoryToolCall(
+                                id=tc.get("id", ""),
+                                type=tc.get("type", "function"),
+                                name=func_data.get("name", ""),
+                                raw_arguments=raw_args,
+                            )
                         )
+                        continue
                 else:
                     if not isinstance(raw_args, dict):
                         raise ValueError(
@@ -280,6 +286,7 @@ class ChatMessage:
                         function=ToolCallFunction(
                             name=func_data.get("name", ""),
                             arguments=arguments,
+                            raw_arguments=raw_args if preserve_tool_arguments and isinstance(raw_args, str) else None,
                         ),
                     )
                 )

@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1047,7 +1048,7 @@ async def test_openai_adapter_preserves_exact_request_history(monkeypatch, strea
     from langchain_openai import ChatOpenAI
     from langchain_openai.chat_models.base import _construct_responses_api_input, _convert_message_to_dict
 
-    arguments = [' {"city": "Paris"} ', "{broken", "[1]", "null", ""]
+    arguments = ["{broken", ' {"city": "Paris"} ', "[1]", '{"city":"東京"}', "", "null"]
     wire_calls = [
         {"id": str(index), "type": "function", "function": {"name": "weather", "arguments": argument}}
         for index, argument in enumerate(arguments)
@@ -1084,6 +1085,9 @@ async def test_openai_adapter_preserves_exact_request_history(monkeypatch, strea
         await llm_call(adapter, history)
 
     assert seen[0].additional_kwargs["tool_calls"] == wire_calls
+    # OpenAI export must use the original ordered calls rather than parsed groups.
+    assert seen[0].tool_calls == []
+    assert seen[0].invalid_tool_calls == []
     assert _convert_message_to_dict(seen[0])["tool_calls"] == wire_calls
     response_calls = _construct_responses_api_input(seen)
     assert [call["arguments"] for call in response_calls if call["type"] == "function_call"] == arguments
@@ -1096,18 +1100,76 @@ async def test_openai_adapter_preserves_exact_request_history(monkeypatch, strea
         assert captured_kwargs[0]["temperature"] == 0.2
 
 
-def test_generic_langchain_message_keeps_parsed_and_invalid_calls():
+def test_generic_langchain_message_keeps_parsed_history_in_order():
     history = ChatMessage.from_dict(
         {
             "role": "assistant",
             "tool_calls": [
-                {"id": "good", "function": {"name": "weather", "arguments": ' {"city": "Paris"} '}},
-                {"id": "bad", "function": {"name": "weather", "arguments": "{broken"}},
-                {"id": "array", "function": {"name": "weather", "arguments": "[1]"}},
+                {"id": "first", "function": {"name": "weather", "arguments": ' {"city": "東京"} '}},
+                {"id": "second", "function": {"name": "weather", "arguments": '{"city":"Paris"}'}},
             ],
         },
         preserve_tool_arguments=True,
     )
     converted = chatmessage_to_langchain_message(history)
-    assert converted.tool_calls[0]["args"] == {"city": "Paris"}
-    assert [call["args"] for call in converted.invalid_tool_calls] == ["{broken", "[1]"]
+    assert [call["id"] for call in converted.tool_calls] == ["first", "second"]
+    assert [call["args"] for call in converted.tool_calls] == [{"city": "東京"}, {"city": "Paris"}]
+    assert converted.invalid_tool_calls == []
+
+
+def test_preserving_langchain_conversion_serializes_unicode_dict_arguments():
+    from langchain_openai.chat_models.base import _convert_message_to_dict
+
+    message = ChatMessage.from_assistant(
+        "",
+        tool_calls=[ToolCall(id="unicode", function=ToolCallFunction(name="weather", arguments={"city": "東京"}))],
+    )
+    from langchain_openai import ChatOpenAI
+
+    adapter = LangChainLLMAdapter(ChatOpenAI(model="test-model", api_key="unused"))
+    converted = adapter._to_langchain_input([message])[0]
+
+    assert _convert_message_to_dict(converted)["tool_calls"][0]["function"]["arguments"] == r'{"city": "\u6771\u4eac"}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("arguments", ["{broken", "[1]", "null"])
+async def test_other_langchain_providers_reject_invalid_history_before_sdk_invocation(streaming, arguments):
+    from nemoguardrails.streaming import StreamingHandler
+
+    model = MockAnthropicLLM()
+    model.ainvoke = AsyncMock(return_value=AIMessage(content="unused"))
+    model.astream = MagicMock()
+    history = [
+        {"role": "assistant", "tool_calls": [{"id": "bad", "function": {"name": "weather", "arguments": arguments}}]}
+    ]
+
+    with pytest.raises(LLMCallException, match="Opaque tool call history") as caught:
+        await llm_call(LangChainLLMAdapter(model), history, streaming_handler=StreamingHandler() if streaming else None)
+
+    assert isinstance(caught.value.__cause__, ValueError)
+    model.ainvoke.assert_not_awaited()
+    model.astream.assert_not_called()
+
+
+@pytest.mark.parametrize("updated", [{"city": "Berlin"}, {"city": ["Paris", "London"]}])
+def test_openai_langchain_history_serialization_uses_edited_arguments(updated):
+    from langchain_openai import ChatOpenAI
+    from langchain_openai.chat_models.base import _convert_message_to_dict
+
+    history = ChatMessage.from_dict(
+        {
+            "role": "assistant",
+            "tool_calls": [{"id": "old", "function": {"name": "weather", "arguments": ' {"city": "Paris"} '}}],
+        },
+        preserve_tool_arguments=True,
+    )
+    history.tool_calls[0].function.arguments.clear()
+    history.tool_calls[0].function.arguments.update(updated)
+    adapter = LangChainLLMAdapter(ChatOpenAI(model="test-model", api_key="unused"))
+
+    converted = adapter._to_langchain_input([history])[0]
+
+    assert _convert_message_to_dict(converted)["tool_calls"][0]["function"]["arguments"] == json.dumps(updated)
+    assert history.to_dict()["tool_calls"][0]["function"]["arguments"] == updated

@@ -67,6 +67,7 @@ from nemoguardrails.guardrails.tool_schema import (
     ToolResult,
     Toolset,
 )
+from nemoguardrails.llm._openai_tools import _tool_call_to_openai_dict
 from nemoguardrails.llm.clients._errors import ErrorContext, raise_for_sse_error, raise_for_status
 from nemoguardrails.rails.llm.config import Model
 from nemoguardrails.tracing.constants import (
@@ -174,10 +175,8 @@ def _to_wire_messages(prompt: str | list) -> LLMMessages:
     for message in prompt:
         wire_message = message.to_dict()
         wire_message.pop("provider_metadata", None)
-        for tool_call in wire_message.get("tool_calls", []):
-            function = tool_call.get("function", {})
-            if isinstance(function.get("arguments"), dict):
-                function["arguments"] = json.dumps(function["arguments"])
+        if message.tool_calls is not None:
+            wire_message["tool_calls"] = [_tool_call_to_openai_dict(call) for call in message.tool_calls]
         messages.append(wire_message)
     return messages
 

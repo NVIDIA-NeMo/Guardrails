@@ -237,3 +237,82 @@ async def test_logging_failure_after_success_restores_caller_context():
     processing_log_var.set([])
     await llm_call(FakeLLMModel(responses=["later"]), "later prompt")
     assert llm_call_info_var.get().completion == "later"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_custom_models_receive_parsed_tool_history(streaming):
+    import json
+
+    from nemoguardrails.streaming import StreamingHandler
+    from nemoguardrails.types import ToolCall
+
+    inspected = []
+
+    def check_history(prompt):
+        call = prompt[0].tool_calls[0]
+        assert isinstance(call, ToolCall)
+        assert call.function.arguments.get("city") == "東京"
+        assert call.to_dict()["function"]["arguments"] == {"city": "東京"}
+        assert json.loads(json.dumps(call.function.arguments)) == {"city": "東京"}
+        inspected.append(call)
+
+    class TypedHistoryModel(FakeLLMModel):
+        async def generate_async(self, prompt, *, stop=None, **kwargs):
+            check_history(prompt)
+            return await super().generate_async(prompt, stop=stop, **kwargs)
+
+        async def stream_async(self, prompt, *, stop=None, **kwargs):
+            check_history(prompt)
+            async for chunk in super().stream_async(prompt, stop=stop, **kwargs):
+                yield chunk
+
+    model = TypedHistoryModel(responses=["ok"])
+    arguments = ' {"city": "東京"} '
+    history = [
+        {"role": "assistant", "tool_calls": [{"id": "old", "function": {"name": "weather", "arguments": arguments}}]}
+    ]
+
+    response = await llm_call(model, history, streaming_handler=StreamingHandler() if streaming else None)
+
+    assert response.content == "ok"
+    assert model.inference_count == 1
+    assert len(inspected) == 1
+    assert inspected[0].function.raw_arguments == arguments
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("arguments", ["{broken", "[1]", "null"])
+async def test_custom_models_can_explicitly_handle_opaque_history(arguments, streaming):
+    from nemoguardrails import HistoryToolCall
+    from nemoguardrails.streaming import StreamingHandler
+
+    inspected = []
+
+    def check_history(prompt):
+        call = prompt[0].tool_calls[0]
+        assert isinstance(call, HistoryToolCall)
+        assert call.raw_arguments == arguments
+        inspected.append(call)
+
+    class HistoryAwareModel(FakeLLMModel):
+        async def generate_async(self, prompt, *, stop=None, **kwargs):
+            check_history(prompt)
+            return await super().generate_async(prompt, stop=stop, **kwargs)
+
+        async def stream_async(self, prompt, *, stop=None, **kwargs):
+            check_history(prompt)
+            async for chunk in super().stream_async(prompt, stop=stop, **kwargs):
+                yield chunk
+
+    model = HistoryAwareModel(responses=["ok"])
+    history = [
+        {"role": "assistant", "tool_calls": [{"id": "old", "function": {"name": "weather", "arguments": arguments}}]}
+    ]
+
+    response = await llm_call(model, history, streaming_handler=StreamingHandler() if streaming else None)
+
+    assert response.content == "ok"
+    assert model.inference_count == 1
+    assert len(inspected) == 1

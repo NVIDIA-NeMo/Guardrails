@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+
 import pytest
 
 from nemoguardrails.types import (
@@ -491,9 +493,9 @@ class TestLLMFrameworkProtocol:
         assert not isinstance(IncompleteFramework(), LLMFramework)
 
 
-@pytest.mark.parametrize("arguments", [' {"city": "Paris"} ', "{broken", "[1]", "null", ""])
+@pytest.mark.parametrize("arguments", [' {"city": "Paris"} ', '{"city":"東京"}', "", '{"amount":1e-1000}'])
 @pytest.mark.parametrize("nested", [True, False])
-def test_request_history_preserves_tool_argument_strings(arguments, nested):
+def test_request_history_preserves_parsed_tool_call_contract(arguments, nested):
     call = {"id": "old", "function": {"name": "weather", "arguments": arguments}}
     if not nested:
         call = {"id": "old", "name": "weather", "args": arguments}
@@ -501,11 +503,14 @@ def test_request_history_preserves_tool_argument_strings(arguments, nested):
 
     restored = ChatMessage.from_dict(message, preserve_tool_arguments=True)
 
-    assert not isinstance(restored.tool_calls[0], ToolCall)
-    assert restored.tool_calls[0].function.arguments == arguments
-    assert restored.to_dict()["tool_calls"][0]["function"]["arguments"] == arguments
-    if arguments.strip().startswith('{"'):
-        assert ChatMessage.from_dict(message).tool_calls[0].function.arguments == {"city": "Paris"}
+    parsed = json.loads(arguments) if arguments else {}
+    assert isinstance(restored.tool_calls[0], ToolCall)
+    assert restored.tool_calls[0].function.arguments == parsed
+    assert restored.tool_calls[0].function.raw_arguments == arguments
+    assert restored.to_dict()["tool_calls"][0]["function"]["arguments"] == parsed
+    assert "raw_arguments" not in restored.to_dict()["tool_calls"][0]["function"]
+    if arguments:
+        assert ChatMessage.from_dict(message).tool_calls[0].function.arguments == parsed
     else:
         with pytest.raises(ValueError):
             ChatMessage.from_dict(message)
@@ -518,3 +523,27 @@ def test_request_history_does_not_accept_untyped_arguments(arguments):
             {"role": "assistant", "tool_calls": [{"function": {"name": "weather", "arguments": arguments}}]},
             preserve_tool_arguments=True,
         )
+
+
+@pytest.mark.parametrize("arguments", ["{broken", "[1]", "null", "42", "false", "   "])
+@pytest.mark.parametrize("nested", [True, False])
+def test_opaque_request_history_has_explicit_public_type(arguments, nested):
+    from nemoguardrails import HistoryToolCall
+
+    call = {"id": "old", "function": {"name": "weather", "arguments": arguments}}
+    if not nested:
+        call = {"id": "old", "name": "weather", "args": arguments}
+    message = {"role": "assistant", "tool_calls": [call]}
+
+    restored = ChatMessage.from_dict(message, preserve_tool_arguments=True)
+
+    opaque = restored.tool_calls[0]
+    assert isinstance(opaque, HistoryToolCall)
+    assert not isinstance(opaque, ToolCall)
+    assert opaque.name == "weather"
+    assert opaque.raw_arguments == arguments
+    assert restored.to_dict()["tool_calls"] == [
+        {"id": "old", "type": "function", "function": {"name": "weather", "arguments": arguments}}
+    ]
+    with pytest.raises(ValueError, match="Tool call arguments"):
+        ChatMessage.from_dict(message)

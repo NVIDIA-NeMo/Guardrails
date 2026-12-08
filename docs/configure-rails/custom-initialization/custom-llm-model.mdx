@@ -135,6 +135,7 @@ Follow these conventions so the rest of the pipeline works:
 class ToolCallFunction:
     name: str
     arguments: Dict[str, Any]
+    raw_arguments: Optional[str] = None
 
 @dataclass
 class ToolCall:
@@ -144,6 +145,10 @@ class ToolCall:
 ```
 
 `function.name` must be a nonempty string containing more than whitespace. `function.arguments` is a `Dict[str, Any]`, not a JSON string. If your provider returns arguments as a JSON string, parse it with `json.loads()` and require a JSON object before constructing the `ToolCall`. Raise `LLMResponseValidationError` for malformed JSON or non-object arguments in buffered and streamed responses. The built-in OpenAI-compatible adapter treats an empty or omitted argument string as `{}` for a named no-argument call; this is distinct from malformed JSON.
+
+When `llm_call()` passes conversation history to your model, valid calls are `ToolCall` objects. Read the parsed arguments from `call.function.arguments`. If the caller supplied JSON text, `call.function.raw_arguments` retains it. OpenAI-compatible adapters reuse that text until the argument values change. An empty argument string represents `{}`.
+
+If an earlier call contains malformed JSON or a non-object JSON value, your model receives a `HistoryToolCall` with `id`, `type`, `name`, and `raw_arguments`. Forward it in its original position if your provider supports it, or raise an error before calling the provider. This type is for input history only. Return `ToolCall` objects for generated calls.
 
 ### Properties
 

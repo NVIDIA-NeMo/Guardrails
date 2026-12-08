@@ -166,10 +166,13 @@ class LangChainLLMAdapter:
     def _to_langchain_input(self, prompt):
         if isinstance(prompt, list):
             from nemoguardrails.integrations.langchain.message_utils import (
+                _chatmessage_to_openai_message,
                 chatmessages_to_langchain_messages,
             )
 
-            return chatmessages_to_langchain_messages(prompt, preserve_tool_arguments=self.provider_name == "openai")
+            if self.provider_name == "openai":
+                return [_chatmessage_to_openai_message(message) for message in prompt]
+            return chatmessages_to_langchain_messages(prompt)
         return prompt
 
     async def generate_async(
