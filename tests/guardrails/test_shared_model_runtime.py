@@ -161,6 +161,22 @@ def test_injected_main_skips_invalid_configured_transport(selected_provider):
     factory.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "parameters,reason",
+    [
+        ({"timeout_connect": 2, "connect_timeout": 5}, "Specify only one of timeout_connect and connect_timeout"),
+        ({"max_attempts": 0}, "max_attempts must be at least 1"),
+        ({"max_attempts": 2, "max_retries": 2}, "max_attempts and max_retries specify different retry counts"),
+    ],
+)
+def test_invalid_transport_aliases_are_rejected_at_startup(parameters, reason):
+    config = RailsConfig.from_content(
+        config={"models": [{"type": "main", "engine": "openai", "model": "test", "parameters": parameters}]}
+    )
+    with pytest.raises(ValueError, match=reason):
+        Guardrails(config, require_iorails=True)
+
+
 def test_legacy_transport_aliases_do_not_mutate_configuration():
     config = RailsConfig.from_content(
         config={
@@ -469,3 +485,84 @@ async def test_builtin_secret_key_is_unwrapped_without_mutating_config(httpx_moc
         assert isinstance(config.models[0].parameters["api_key"], SecretStr)
     finally:
         await rails.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [False, True])
+async def test_tool_validation_uses_effective_langchain_binding(monkeypatch, override):
+    from langchain_core.messages import AIMessage
+    from langchain_openai import ChatOpenAI
+
+    from nemoguardrails.integrations.langchain.llm_adapter import LangChainLLMAdapter
+
+    tool = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {}}}}
+    model = ChatOpenAI(model="test", api_key="unused").bind_tools([tool])
+    seen = []
+
+    async def invoke(self, messages, config=None, **kwargs):
+        seen.append(kwargs["tools"])
+        return AIMessage(content="", tool_calls=[{"id": "call-1", "name": "lookup", "args": {}}])
+
+    monkeypatch.setattr(ChatOpenAI, "ainvoke", invoke)
+    config = RailsConfig.from_content(
+        config={"models": [], "rails": {"tool_call": {"flows": ["tool call validation"]}}}
+    )
+    async with Guardrails(config, llm=LangChainLLMAdapter(model), require_iorails=True) as rails:
+        result = await rails.generate_async(
+            messages=[{"role": "user", "content": "Search"}],
+            options={"llm_params": {"tools": []} if override else {}},
+        )
+    assert seen == [([] if override else model.kwargs["tools"])]
+    assert [tc["function"]["name"] for tc in result.tool_calls or []] == ([] if override else ["lookup"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_iorails_model_logs_correlate_and_truncate_content(httpx_mock, caplog, streaming):
+    import json
+    import logging
+    import re
+
+    prompt = "prompt-" + "x" * 300 + "-prompt-end"
+    completion = "reply-" + "y" * 300 + "-reply-end"
+    if streaming:
+        chunk = {"choices": [{"index": 0, "delta": {"content": completion}, "finish_reason": "stop"}]}
+        httpx_mock.add_response(text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+    else:
+        httpx_mock.add_response(json={"choices": [{"message": {"content": completion}, "finish_reason": "stop"}]})
+    config = RailsConfig.from_content(
+        config={
+            "models": [
+                {
+                    "type": "main",
+                    "engine": "openai",
+                    "model": "test",
+                    "parameters": {"api_key": "unused", "base_url": "https://model.test"},
+                }
+            ]
+        }
+    )
+    caplog.set_level(logging.DEBUG, logger="nemoguardrails.llm")
+    async with Guardrails(config, require_iorails=True) as rails:
+        messages = [{"role": "user", "content": prompt}]
+        if streaming:
+            assert "".join([piece async for piece in rails.stream_async(messages=messages)]) == completion
+        else:
+            assert (await rails.generate_async(messages=messages))["content"] == completion
+    [post] = [
+        r.getMessage() for r in caplog.records if r.name.endswith("clients.base") and "HTTP POST" in r.getMessage()
+    ]
+    match = re.match(r"\[([0-9a-f]{16})\]", post)
+    assert match, post
+    content_logs = [
+        r
+        for r in caplog.records
+        if r.name == "nemoguardrails.llm.call" and any(prefix in r.getMessage() for prefix in ("prompt-", "reply-"))
+    ]
+    assert len(content_logs) == 2
+    for record in content_logs:
+        message = record.getMessage()
+        assert record.levelno == logging.DEBUG
+        assert match[0] in message
+        assert message.endswith("...")
+        assert "-prompt-end" not in message and "-reply-end" not in message

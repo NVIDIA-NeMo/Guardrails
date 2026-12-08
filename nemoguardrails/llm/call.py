@@ -41,6 +41,7 @@ from nemoguardrails.context import (
     tool_calls_var,
 )
 from nemoguardrails.exceptions import LLMCallException, LLMClientError
+from nemoguardrails.guardrails.guardrails_types import NO_REQUEST_ID, get_request_id, truncate
 from nemoguardrails.logging.explain import LLMCallInfo
 from nemoguardrails.logging.llm_tracker import track_llm_call
 from nemoguardrails.types import (
@@ -300,6 +301,15 @@ def _prompt_message_content(message: Union[dict, ChatMessage]) -> str:
     return content if isinstance(content, str) else ""
 
 
+def _log_call_content(title: str, content: str, info: LLMCallInfo) -> None:
+    request_id = get_request_id()
+    extra = {"id": info.id, "task": info.task}
+    if request_id == NO_REQUEST_ID:
+        logger.info("%s :: %s", title, content, extra=extra)
+    elif logger.isEnabledFor(logging.DEBUG):
+        logger.debug("[%s] %s :: %s", request_id, title, truncate(content), extra=extra)
+
+
 def _log_prompt(prompt: Union[str, List[dict], List[ChatMessage]]) -> None:
     """Log the prompt to LLM call info.
 
@@ -313,7 +323,7 @@ def _log_prompt(prompt: Union[str, List[dict], List[ChatMessage]]) -> None:
 
     if isinstance(prompt, str):
         llm_call_info.prompt = prompt
-        logger.info("Prompt :: %s", prompt, extra={"id": llm_call_info.id, "task": llm_call_info.task})
+        _log_call_content("Prompt", prompt, llm_call_info)
     else:
         type_map = {
             "human": "User",
@@ -335,11 +345,7 @@ def _log_prompt(prompt: Union[str, List[dict], List[ChatMessage]]) -> None:
             ]
         )
         llm_call_info.prompt = formatted_prompt
-        logger.info(
-            "Prompt Messages :: %s",
-            formatted_prompt,
-            extra={"id": llm_call_info.id, "task": llm_call_info.task},
-        )
+        _log_call_content("Prompt Messages", formatted_prompt, llm_call_info)
 
 
 def _log_completion(response: LLMResponse) -> None:
@@ -355,11 +361,7 @@ def _log_completion(response: LLMResponse) -> None:
     else:
         full_completion = completion_text
 
-    logger.info(
-        "Completion :: %s",
-        full_completion,
-        extra={"id": llm_call_info.id, "task": llm_call_info.task},
-    )
+    _log_call_content("Completion", full_completion, llm_call_info)
 
 
 def _update_token_stats(response: LLMResponse) -> None:

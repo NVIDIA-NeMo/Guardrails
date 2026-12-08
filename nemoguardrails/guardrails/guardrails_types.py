@@ -214,7 +214,8 @@ LOG_CONTENT_TRUNCATE_LENGTH = 200
 REQUEST_ID_BYTES = 8
 REQUEST_ID_HEX_CHARS = REQUEST_ID_BYTES * 2
 
-_request_id_var: ContextVar[str] = ContextVar("request_id", default="no-req-id")
+NO_REQUEST_ID = "no-req-id"
+_request_id_var: ContextVar[str] = ContextVar("request_id", default=NO_REQUEST_ID)
 
 
 def set_new_request_id() -> Token[str]:

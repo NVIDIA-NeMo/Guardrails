@@ -133,6 +133,18 @@ class LangChainLLMAdapter:
         self._llm = llm
 
     @property
+    def default_parameters(self) -> Dict[str, Any]:
+        """Expose the effective bound tools for IORails tool validation."""
+        from langchain_core.runnables.base import RunnableBindingBase
+
+        model = self._llm
+        while isinstance(model, RunnableBindingBase):
+            if "tools" in model.kwargs:
+                return {"tools": model.kwargs["tools"]}
+            model = model.bound
+        return {}
+
+    @property
     def raw_llm(self) -> Any:
         return self._llm
 

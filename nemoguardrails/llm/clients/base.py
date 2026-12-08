@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 import httpx
 
 from nemoguardrails.exceptions import LLMConnectionError, LLMResponseValidationError, LLMTimeoutError
+from nemoguardrails.guardrails.guardrails_types import NO_REQUEST_ID, get_request_id
 from nemoguardrails.llm.clients._errors import (
     ErrorContext,
     _parse_retry_after_value,
@@ -198,8 +199,14 @@ class BaseClient:
         log.info("Retrying (delay=%.1fs, attempted=%d)", delay, retries_attempted)
         await asyncio.sleep(delay)
 
+    @staticmethod
+    def _log_post(payload: Dict[str, Any], *, streaming: bool = False) -> None:
+        request_id = get_request_id()
+        prefix = "" if request_id == NO_REQUEST_ID else f"[{request_id}] "
+        log.info("%sHTTP POST model=%s%s", prefix, payload.get("model", "unknown"), " (stream)" if streaming else "")
+
     async def _apost(self, path: str, payload: Dict[str, Any]) -> HTTPResponse:
-        log.info("HTTP POST model=%s", payload.get("model", "unknown"))
+        self._log_post(payload)
         retries_remaining = self._max_retries
         retries_attempted = 0
         ctx = self._error_context()
@@ -219,7 +226,7 @@ class BaseClient:
                     retries_attempted += 1
                     continue
                 raise LLMTimeoutError(0, f"Request timed out: {err}", **ctx.as_kwargs()) from err
-            except httpx.NetworkError as err:
+            except (httpx.NetworkError, httpx.RemoteProtocolError) as err:
                 if retries_remaining > 0:
                     await self._sleep_for_retry(retries_attempted)
                     retries_remaining -= 1
@@ -257,7 +264,7 @@ class BaseClient:
             return HTTPResponse(body=data, headers=dict(response.headers), status_code=response.status_code)
 
     async def _apost_stream(self, path: str, payload: Dict[str, Any]) -> AsyncGenerator[HTTPResponse, None]:
-        log.info("HTTP POST model=%s (stream)", payload.get("model", "unknown"))
+        self._log_post(payload, streaming=True)
         retries_remaining = self._max_retries
         retries_attempted = 0
         ctx = self._error_context()
@@ -324,7 +331,7 @@ class BaseClient:
                 retries_remaining -= 1
                 retries_attempted += 1
                 continue
-            except httpx.NetworkError as err:
+            except (httpx.NetworkError, httpx.RemoteProtocolError) as err:
                 if first_yielded or retries_remaining <= 0:
                     raise LLMConnectionError(0, f"Connection error: {err}", **ctx.as_kwargs()) from err
                 await self._sleep_for_retry(retries_attempted)
