@@ -139,6 +139,9 @@ navigation:
           - page: Language Detector
             path: configure-rails/guardrail-catalog/language-detector.mdx
             slug: language-detector
+          - page: Embedding Topic Detector
+            path: configure-rails/guardrail-catalog/embedding-topic-detector.mdx
+            slug: embedding-topic-detector
           - section: Third-Party APIs
             path: configure-rails/guardrail-catalog/third-party.mdx
             slug: third-party

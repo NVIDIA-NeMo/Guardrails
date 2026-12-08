@@ -9,13 +9,13 @@ content:
   type: "reference"
 ---
 
-The NVIDIA NeMo Guardrails library ships 37 built-in rails under `nemoguardrails/library`.
+The NVIDIA NeMo Guardrails library ships 39 built-in rails under `nemoguardrails/library`.
 Each rail declares its behavior in a [rail manifest](/reference/rail-manifests), and each manifest exposes one or more *surfaces*.
 A surface is the flow name you list under `rails.input.flows`, `rails.output.flows`, or `rails.retrieval.flows` in `config.yml`.
 
-The 37 manifests declare 88 surfaces in total.
-`LLMRails` runs 82 of them through its Colang runtime, in both Colang 1.0 and Colang 2.x.
-`IORails` runs 69 of them by compiling the manifest directly, without Colang.
+The 39 manifests declare 93 surfaces in total.
+`LLMRails` runs 85 of them through its Colang runtime, in both Colang 1.0 and Colang 2.x.
+`IORails` runs 74 of them by compiling the manifest directly, without Colang.
 
 This page lists every surface and the engine that can run it.
 For capability areas that are not tied to a specific rail, such as streaming, observability, and the generation API, refer to [Engine Feature Support](/reference/engine-feature-support).
@@ -37,12 +37,12 @@ The following table summarizes surface support by direction:
 
 | Direction | Surfaces | LLMRails | IORails |
 |---|---:|---:|---:|
-| Input | 35 | 35 | 34 |
-| Output | 37 | 37 | 30 |
+| Input | 36 | 36 | 35 |
+| Output | 38 | 38 | 31 |
 | Retrieval | 11 | 11 | 0 |
-| Tool_call | 3 | 0 | 3 |
-| Tool_result | 3 | 0 | 3 |
-| **Total** | **89** | **83** | **70** |
+| Tool_call | 4 | 0 | 4 |
+| Tool_result | 4 | 0 | 4 |
+| **Total** | **93** | **85** | **74** |
 
 `IORails` does not accept a `rails.retrieval` section at all, so every retrieval surface is an `LLMRails` capability.
 A configuration that declares one routes to `LLMRails` by default.
@@ -67,6 +67,7 @@ The following table lists the input surfaces:
 | `context bloat detection on input` | Context Bloat Detection | ✓ | ✓ | Rewrites `user_message` |
 | `crowdstrike aidr guard input` | CrowdStrike AIDR | ✓ | ✓ | Rewrites `user_message` |
 | `decision model check input` | Decision Model | ✓ | ✓ | |
+| `embedding topic check input` | Embedding Topic Detector | ✓ | ✓ | Local FastEmbed inference |
 | `f5 guardrails scan input` | F5 AI Guardrails | ✓ | ✓ | |
 | `fiddler user safety` | Fiddler Guardrails | ✓ | ✓ | |
 | `gcpnlp moderation` | GCP Text Moderation | ✓ | ✓ | |
@@ -111,6 +112,7 @@ The following table lists the output surfaces:
 | `content safety check output` | Content Safety | ✓ | ✓ | |
 | `crowdstrike aidr guard output` | CrowdStrike AIDR | ✓ | ✓ | Rewrites `bot_message` |
 | `decision model check output` | Decision Model | ✓ | ✓ | |
+| `embedding topic check output` | Embedding Topic Detector | ✓ | ✓ | Local FastEmbed inference |
 | `f5 guardrails scan output` | F5 AI Guardrails | ✓ | ✓ | |
 | `fiddler bot faithfulness` | Fiddler Guardrails | ✓ | ✗ | Reads `relevant_chunks` |
 | `fiddler bot safety` | Fiddler Guardrails | ✓ | ✓ | |
@@ -166,6 +168,7 @@ Per-tool checks are an `IORails`-only capability by design:
 | Flow | Rail | LLMRails | IORails | Notes |
 |---|---|:---:|:---:|---|
 | `cel check tool call` | Common Expression Language (CEL) | ✗ | ✓ | IORails-only capability by design |
+| `embedding topic check tool call` | Embedding Topic Detector | ✗ | ✓ | Requires a selected string argument |
 | `regex check tool call` | Regex Detection | ✗ | ✓ | IORails-only capability by design |
 | `tool safety check tool call` | Tool Safety Check | ✗ | ✓ | IORails-only capability by design |
 
@@ -177,6 +180,7 @@ Per-tool checks are an `IORails`-only capability by design:
 | Flow | Rail | LLMRails | IORails | Notes |
 |---|---|:---:|:---:|---|
 | `cel check tool result` | Common Expression Language (CEL) | ✗ | ✓ | IORails-only capability by design |
+| `embedding topic check tool result` | Embedding Topic Detector | ✗ | ✓ | Plain-text results only |
 | `regex check tool result` | Regex Detection | ✗ | ✓ | IORails-only capability by design |
 | `tool safety check tool result` | Tool Safety Check | ✗ | ✓ | IORails-only capability by design |
 

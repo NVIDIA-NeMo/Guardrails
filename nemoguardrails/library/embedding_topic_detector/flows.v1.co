@@ -1,0 +1,14 @@
+define bot refuse to respond
+  "I'm sorry, I can't respond to that."
+
+define subflow embedding topic check input
+  $result = execute embedding_topic_check(source="input", text=$user_message, policy=$policy)
+  if $result.is_blocked
+    bot refuse to respond
+    stop
+
+define subflow embedding topic check output
+  $result = execute embedding_topic_check(source="output", text=$bot_message, policy=$policy)
+  if $result.is_blocked
+    bot refuse to respond
+    stop

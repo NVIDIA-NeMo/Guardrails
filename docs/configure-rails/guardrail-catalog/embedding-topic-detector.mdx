@@ -1,0 +1,165 @@
+---
+title: "Embedding Topic Detector"
+description: "Match input, output, and tool text against topic examples using local embedding models."
+content:
+  type: "Reference"
+---
+
+The NVIDIA NeMo Guardrails library matches text against topic examples using local
+embeddings. Input and output checks support IORails and LLMRails; tool checks
+require IORails.
+
+## Input and output
+
+This complete `config.yml` uses separate allowlists for requests and answers.
+`models: []` supports checking supplied text without configuring a generation model.
+
+```yaml
+models: []
+rails:
+  config:
+    embedding_topic_detector:
+      requests:
+        mode: allowlist
+        threshold: 0.70
+        examples:
+          coffee:
+            - "How do I brew coffee?"
+            - "Which beans work well for espresso?"
+          tea:
+            - "How long should green tea steep?"
+            - "How do I make black tea?"
+      answers:
+        mode: allowlist
+        threshold: 0.70
+        examples:
+          coffee:
+            - "Use freshly ground coffee beans and hot water."
+          tea:
+            - "Steep green tea for two to three minutes."
+  input:
+    flows:
+      - embedding topic check input $policy=requests
+  output:
+    flows:
+      - embedding topic check output $policy=answers
+```
+
+Each flow requires its own `$policy=` selector. Input checks evaluate the user
+message; output checks evaluate the assistant response. Topics within one policy
+are alternatives: matching coffee or tea satisfies the allowlist. If you enable
+multiple policy flows, every check must pass.
+
+For Colang 2, import `nemoguardrails.library.embedding_topic_detector` and pass the
+policy as a flow argument, for example `embedding topic check input "requests"`.
+
+## Tool calls and results
+
+This complete configuration blocks search queries and results that match lemonade
+examples. You can select different policies for calls and results.
+
+```yaml
+models: []
+rails:
+  config:
+    embedding_topic_detector:
+      excluded_topics:
+        mode: blocklist
+        threshold: 0.80
+        examples:
+          lemonade:
+            - "How do I make lemonade?"
+            - "Mix lemon juice, water, and sugar to make lemonade."
+  tool_call:
+    per_tool:
+      search:
+        - embedding topic check tool call $policy=excluded_topics $argument=query
+  tool_result:
+    per_tool:
+      search:
+        - embedding topic check tool result $policy=excluded_topics
+```
+
+`$argument=query` selects one top-level string argument; other arguments are not
+checked. Result checks accept plain-text content. Missing arguments, non-string
+values, and empty text cannot pass. Only tools listed in `per_tool` are checked.
+
+Declare `search` with a string `query` argument in your tool configuration. With
+`Guardrails.check_async`, pass the tool declaration through `tools=` and select
+`RailType.TOOL_CALL` or `RailType.TOOL_RESULT`. Result messages must include the
+corresponding tool call in the conversation. See
+[Tool Calling](/configure-guardrails/guardrail-catalog/tool-calling).
+
+## Policy settings
+
+| Setting | Meaning |
+| --- | --- |
+| `examples` | Required mapping of topic names to nonempty lists of example texts. |
+| `threshold` | Required cosine similarity in `[-1, 1]`; a score at or above it is a match. |
+| `mode` | `allowlist` (default): allow matches, block non-matches. `blocklist`: block matches, allow non-matches. |
+| `embedding_engine` | `FastEmbed` (default) or `SentenceTransformers`. |
+| `embedding_model` | Defaults to `all-MiniLM-L6-v2`. |
+| `algorithm` | `nearest_example`, the only built-in matcher. |
+| `batch_size` | Examples encoded per preparation batch; defaults to 32. |
+
+Cosine scores within floating-point roundoff of `1` are rounded to `1`, so an
+identical embedding matches at threshold `1.0`.
+
+Empty text blocks in either mode. Unknown policies, invalid embeddings, and
+provider failures use the engine's error handling; they never count as a non-match.
+
+## Optional SentenceTransformers provider
+
+Install `pip install "sentence-transformers>=5.1.2,<6"` to use NeMo's existing
+SentenceTransformers provider. This also installs PyTorch. For example:
+
+```yaml
+models: []
+rails:
+  config:
+    embedding_topic_detector:
+      drinks:
+        embedding_engine: SentenceTransformers
+        embedding_model: sentence-transformers/all-MiniLM-L6-v2
+        threshold: 0.70
+        examples:
+          coffee: ["How do I brew coffee?"]
+          tea: ["How long should green tea steep?"]
+  input:
+    flows:
+      - embedding topic check input $policy=drinks
+```
+
+Use a compatible text-embedding model ID or local model directory. The provider
+selects CUDA when available, otherwise CPU. The rail uses the standard `encode()`
+interface; model-specific prompts and backend options are not exposed. Missing
+provider dependencies report an install hint when the first nonempty check runs;
+the manifest does not yet validate dependencies for the selected provider at startup.
+
+## Performance and limitations
+
+Both providers run locally and may download the model on first use. Within a
+configuration, policies with identical `embedding_engine` and `embedding_model`
+values share one model instance. Each policy caches its own example embeddings
+in batches. Later checks embed the text once per policy and score it against those
+vectors. Inference runs in a dedicated worker per shared model. Waiting checks
+queue without occupying shared executor threads. Cancelled queued checks do not
+run; an in-progress encode finishes before the next check. Different model
+settings or separately loaded configurations use separate instances.
+
+The thresholds above are illustrative. Calibrate each policy with representative
+matching and non-matching texts; similarity scores are not probabilities. Use
+answer examples for output policies and request examples for input policies.
+
+Long text may be truncated by the embedding model; this rail does not chunk it.
+Checks use the current text, without conversation history. Mixed topics, negation,
+and short follow-ups can be ambiguous. Topic matching does not replace prompt
+injection detection.
+
+## Adding a matcher
+
+Implement `Matcher.validate_threshold()` and `Matcher.match()` in `matching.py`,
+register the algorithm in `ALGORITHMS`, and add its name to the configuration
+schema. The matcher receives normalized vectors and returns `MatchResult`; the
+shared action applies allowlist or blocklist semantics. Add contract tests for the
+new scoring rule. Engine and flow changes are not required.

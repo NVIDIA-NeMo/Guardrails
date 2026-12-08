@@ -1333,6 +1333,25 @@ def _decision_model_outcome(*, blocked: bool) -> RailOutcome:
 
 
 FIXTURES = [
+    *[
+        _case(
+            f"embedding_topic_{direction}_{decision.value}",
+            RailSpec(
+                name=f"embedding_topic_{direction}",
+                flow=f"embedding topic check {direction} $policy=default",
+                direction=direction,
+                action="embedding_topic_check",
+            ),
+            outcome,
+            observable,
+            decision,
+        )
+        for direction in ("input", "output")
+        for outcome, observable, decision in (
+            (RailOutcome.allow(), ObservableOutcome.ALLOW, FlowDecision.ALLOW),
+            (RailOutcome.block(), ObservableOutcome.REFUSAL, FlowDecision.BLOCK),
+        )
+    ],
     _case(
         "self_check_output_allows_outcome_allow",
         SELF_CHECK_OUTPUT,
@@ -3232,13 +3251,19 @@ def _iorails_decision(run: _IORailsRun) -> FlowDecision:
 
 
 def test_every_enabled_surface_has_an_iorails_case():
-    """The enabled tier and the surfaces this table drives through IORails match exactly."""
+    """The enabled tier matches the flow-gate and real public-check case inventories."""
+    from tests.test_embedding_topic_detector import TOOL_SURFACES
+
     enabled = {
         (direction.value, name)
         for (direction, name) in default_rail_catalog().surfaces()
         if direction is not RailDirection.RETRIEVAL and unservable_reason(name, direction) is None
     }
     covered = {(case.spec.direction, normalize_configured_surface_name(case.spec.flow)) for case in IORAILS_FIXTURES}
+    # These parameterized cases exercise real actions through check_async without stubbing verdicts.
+    covered.update(
+        (direction.value, normalize_configured_surface_name(flow)) for direction, flow in TOOL_SURFACES.items()
+    )
 
     assert enabled == covered, (
         f"enabled surfaces without an IORails case: {sorted(enabled - covered)}; "

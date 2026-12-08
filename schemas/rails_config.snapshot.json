@@ -324,6 +324,68 @@
       "title": "DecisionModelRule",
       "type": "object"
     },
+    "EmbeddingTopicDetector": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "const": "nearest_example",
+          "default": "nearest_example",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "batch_size": {
+          "default": 32,
+          "minimum": 1,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "embedding_engine": {
+          "default": "FastEmbed",
+          "enum": [
+            "FastEmbed",
+            "SentenceTransformers"
+          ],
+          "title": "Embedding Engine",
+          "type": "string"
+        },
+        "embedding_model": {
+          "default": "all-MiniLM-L6-v2",
+          "minLength": 1,
+          "title": "Embedding Model",
+          "type": "string"
+        },
+        "examples": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "minProperties": 1,
+          "title": "Examples",
+          "type": "object"
+        },
+        "mode": {
+          "default": "allowlist",
+          "enum": [
+            "allowlist",
+            "blocklist"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "threshold": {
+          "title": "Threshold",
+          "type": "number"
+        }
+      },
+      "required": [
+        "threshold",
+        "examples"
+      ],
+      "title": "EmbeddingTopicDetector",
+      "type": "object"
+    },
     "F5GuardrailsRailConfig": {
       "description": "Configuration for the F5 Guardrails integration.\n\nNote: The API key is intentionally not part of this config. It is a secret\nand must be provided via the F5_GUARDRAILS_API_KEY environment variable.",
       "properties": {
@@ -1421,6 +1483,22 @@
       ],
       "default": null,
       "description": "Configuration for the decision model rail."
+    },
+    "embedding_topic_detector": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/EmbeddingTopicDetector"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Named embedding topic policies referenced by flows.",
+      "title": "Embedding Topic Detector"
     },
     "f5": {
       "anyOf": [
