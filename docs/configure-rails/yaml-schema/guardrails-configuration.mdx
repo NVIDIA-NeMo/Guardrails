@@ -398,6 +398,7 @@ While the input-rail verdict is still pending (the *speculation window*), valida
     - **The buffer fills before the input verdict:** cancel the generation and the input rails, and end the stream with an error. See [Tuning the Release Buffer](#tuning-the-release-buffer).
 
 Streaming speculation only supports check-first behavior. If `rails.output.streaming.stream_first` is `True`, it is overridden to check-first for speculative requests, and a warning is logged at engine startup.
+For how the override affects latency, see [Streaming Latency by Output-Rail Mode](#streaming-latency-by-output-rail-mode).
 
 If the main LLM fails during the speculation window, any chunks already held in the buffer are discarded along with the request. Without speculation those chunks would have reached the client before the failure.
 
@@ -408,6 +409,23 @@ A rail model that answers with an HTTP error status ends the request with a `dow
 <Warning title="Speculation without output rails">
     Streaming speculation also runs when no output rails are configured. In that case there is nothing to validate tokens during the speculation window, so raw model tokens are held in the buffer and released once the input rails pass. The client receives no tokens at all until the input verdict, then receives the held tokens at once — expect a pause followed by a burst rather than a smooth stream. Responses on this path are **not** output-rail validated.
 </Warning>
+
+#### Streaming Latency by Output-Rail Mode
+
+Because of the check-first override, where streaming speculation saves time depends on the output-rail configuration.
+In the following table, *I* is the input-rail latency, *O* is the latency of one output-rail check, and *T* is the main LLM's time to first token.
+Each cell compares a speculative streaming request with the same request without speculation, when generation takes longer than the input rails.
+
+| Output rails | First chunk | Last chunk | End of stream |
+| --- | --- | --- | --- |
+| None | Earlier by the smaller of *I* and *T* | Earlier by *I* | Earlier by *I* |
+| `stream_first: False` | Earlier by *I* | Earlier by *I* | Earlier by *I* |
+| `stream_first: True` | Later by *O* - *I* | Later by *O* - *I* | Earlier by *I* |
+
+Without speculation, `stream_first: True` sends each batch before its output-rail check, so the first and last chunks wait for the input rails but not for an output-rail check.
+With speculation, the override makes the first and last chunks wait for an output-rail check instead.
+When the output rails take about as long as the input rails, the client receives the chunks at the same times as without speculation, and only the end of the stream arrives earlier.
+When the output rails are slower than the input rails, speculation delays the first chunk.
 
 #### Tuning the Release Buffer
 
