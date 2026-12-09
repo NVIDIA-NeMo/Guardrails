@@ -63,23 +63,39 @@ def _hi_model() -> AsyncMock:
     )
 
 
-def _rails(*, safe=True, delay=0.0):
-    """Input-rail stub returning ``safe`` after ``delay`` seconds."""
+def _never() -> asyncio.Event:
+    """An event nobody sets, for a stub that must stay pending until it is cancelled."""
+    return asyncio.Event()
+
+
+def _set_once_this_task_ends(event: asyncio.Event) -> None:
+    """Set ``event`` from the current task's done callback, which runs after the one the race registered first."""
+    task = asyncio.current_task()
+    assert task is not None
+    task.add_done_callback(lambda _task: event.set())
+
+
+def _rails(*, safe=True, after=None, finished=None):
+    """Input-rail stub returning ``safe`` once ``after`` is set, and setting ``finished`` once the race has seen it end."""
 
     async def _check(messages, *, enabled=True):
-        if delay:
-            await asyncio.sleep(delay)
+        if finished is not None:
+            _set_once_this_task_ends(finished)
+        if after is not None:
+            await after.wait()
         return RailResult.allow() if safe else RailResult.block(reason="unsafe")
 
     return _check
 
 
-def _model(content, *, delay=0.0):
-    """Main-model stub returning ``content`` after ``delay`` seconds."""
+def _model(content, *, after=None, finished=None):
+    """Main-model stub returning ``content`` once ``after`` is set, and setting ``finished`` once the race has seen it end."""
 
     async def _call(model_type, messages):
-        if delay:
-            await asyncio.sleep(delay)
+        if finished is not None:
+            _set_once_this_task_ends(finished)
+        if after is not None:
+            await after.wait()
         return LLMResponse(content=content)
 
     return _call
@@ -125,8 +141,9 @@ class TestSpeculativeGeneration:
     @pytest.mark.asyncio
     async def test_rails_first_pass(self, iorails):
         """Rails finish first and pass — generation is awaited, output rails run."""
-        iorails.rails_manager.is_input_safe = _rails()
-        iorails.engine_registry.model_call = _model("Hello from LLM", delay=0.05)
+        rails_done = asyncio.Event()
+        iorails.rails_manager.is_input_safe = _rails(finished=rails_done)
+        iorails.engine_registry.model_call = _model("Hello from LLM", after=rails_done)
         iorails.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
 
         result = await iorails.generate_async(messages=MESSAGES)
@@ -136,18 +153,19 @@ class TestSpeculativeGeneration:
     @pytest.mark.asyncio
     async def test_rails_first_reject(self, iorails):
         """Rails finish first and reject — generation is cancelled, refusal returned."""
-        llm_started = False
-        llm_completed = False
+        llm_started = asyncio.Event()
+        llm_cancelled = asyncio.Event()
 
-        async def slow_llm(model_type, messages):
-            nonlocal llm_started, llm_completed
-            llm_started = True
-            await asyncio.sleep(0.5)
-            llm_completed = True
-            return LLMResponse(content="Should not be used")
+        async def stalled_llm(model_type, messages):
+            llm_started.set()
+            try:
+                await _never().wait()
+            except asyncio.CancelledError:
+                llm_cancelled.set()
+                raise
 
         iorails.rails_manager.is_input_safe = _rails(safe=False)
-        iorails.engine_registry.model_call = slow_llm
+        iorails.engine_registry.model_call = stalled_llm
         iorails.rails_manager.is_output_safe = AsyncMock()
 
         result = await iorails.generate_async(messages=MESSAGES)
@@ -156,15 +174,16 @@ class TestSpeculativeGeneration:
         iorails.rails_manager.is_output_safe.assert_not_called()
         # The speculative LLM call must have been started but cancelled mid-flight.
         # Without these, the test would still pass on a regression where gen_task
-        # silently completed in the background instead of being cancelled.
-        assert llm_started, "LLM should have started speculatively"
-        assert not llm_completed, "LLM should have been cancelled before completion"
+        # was left running in the background instead of being cancelled.
+        assert llm_started.is_set(), "LLM should have started speculatively"
+        assert llm_cancelled.is_set(), "LLM should have been cancelled before completion"
 
     @pytest.mark.asyncio
     async def test_gen_first_pass(self, iorails):
         """Generation finishes first — rails verdict awaited, response served on pass."""
-        iorails.rails_manager.is_input_safe = _rails(delay=0.05)
-        iorails.engine_registry.model_call = _model("Fast LLM response")
+        generation_done = asyncio.Event()
+        iorails.rails_manager.is_input_safe = _rails(after=generation_done)
+        iorails.engine_registry.model_call = _model("Fast LLM response", finished=generation_done)
         iorails.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
 
         result = await iorails.generate_async(messages=MESSAGES)
@@ -174,8 +193,9 @@ class TestSpeculativeGeneration:
     @pytest.mark.asyncio
     async def test_gen_first_reject(self, iorails):
         """Generation finishes first, then rails reject — response discarded."""
-        iorails.rails_manager.is_input_safe = _rails(safe=False, delay=0.05)
-        iorails.engine_registry.model_call = _model("Should be discarded")
+        generation_done = asyncio.Event()
+        iorails.rails_manager.is_input_safe = _rails(safe=False, after=generation_done)
+        iorails.engine_registry.model_call = _model("Should be discarded", finished=generation_done)
         iorails.rails_manager.is_output_safe = AsyncMock()
 
         result = await iorails.generate_async(messages=MESSAGES)
@@ -209,17 +229,11 @@ class TestSpeculativeGeneration:
         generation_done = asyncio.Event()
 
         async def rails_failing_after_generation(messages, *, enabled=True):
-            # Created first and so scheduled first, this suspends here until generation has
-            # returned, which is what puts the race the other way round without a clock.
             await generation_done.wait()
             return rail_failure("f5 guardrails scan input")
 
-        async def generation_finishing_first(model_type, messages):
-            generation_done.set()
-            return LLMResponse(content="Should be discarded")
-
         iorails.rails_manager.is_input_safe = rails_failing_after_generation
-        iorails.engine_registry.model_call = generation_finishing_first
+        iorails.engine_registry.model_call = _model("Should be discarded", finished=generation_done)
         iorails.rails_manager.is_output_safe = AsyncMock()
 
         result = await iorails.generate_async(messages=MESSAGES)
@@ -229,7 +243,7 @@ class TestSpeculativeGeneration:
     @pytest.mark.asyncio
     async def test_llm_error_cancels_rails(self, iorails):
         """LLM errors while rails still running — rails cancelled, error propagated."""
-        iorails.rails_manager.is_input_safe = _rails(delay=0.5)
+        iorails.rails_manager.is_input_safe = _rails(after=_never())
         iorails.engine_registry.model_call = AsyncMock(side_effect=RuntimeError("LLM crashed"))
 
         with pytest.raises(RuntimeError, match="LLM crashed"):
@@ -239,7 +253,7 @@ class TestSpeculativeGeneration:
     async def test_rails_error_cancels_generation(self, iorails):
         """Rails error while LLM still running — generation cancelled, error propagated."""
         iorails.rails_manager.is_input_safe = AsyncMock(side_effect=RuntimeError("Rails crashed"))
-        iorails.engine_registry.model_call = _model("Should not be used", delay=0.5)
+        iorails.engine_registry.model_call = _model("Should not be used", after=_never())
 
         with pytest.raises(RuntimeError, match="Rails crashed"):
             await iorails.generate_async(messages=MESSAGES)
@@ -248,15 +262,9 @@ class TestSpeculativeGeneration:
     async def test_rails_reject_with_simultaneous_llm_exception(self, iorails, caplog_iorails):
         """Rails reject + LLM raises in the same scheduling window — refusal returned, exception drained."""
 
-        async def slow_raises(model_type, messages):
-            # Yield once so rails wins the race, then raise — the cleanup path
-            # must drain gen_task's stored exception via gather rather than
-            # letting it leak through suppress(CancelledError).
-            await asyncio.sleep(0)
-            raise RuntimeError("LLM crashed late")
-
+        # Both tasks end in their first step, so cleanup must drain gen_task's stored exception via gather.
         iorails.rails_manager.is_input_safe = _rails(safe=False)
-        iorails.engine_registry.model_call = slow_raises
+        iorails.engine_registry.model_call = AsyncMock(side_effect=RuntimeError("LLM crashed late"))
         iorails.rails_manager.is_output_safe = AsyncMock()
 
         with caplog_iorails.at_level("WARNING", logger="nemoguardrails.guardrails.iorails"):
@@ -270,15 +278,8 @@ class TestSpeculativeGeneration:
     async def test_both_tasks_raise_during_race(self, iorails, caplog_iorails):
         """Both rails and gen raise — outer cleanup logs the loser exception, winner propagates."""
 
-        async def rails_raises(messages, *, enabled=True):
-            raise RuntimeError("Rails crashed")
-
-        async def gen_raises(model_type, messages):
-            await asyncio.sleep(0)
-            raise RuntimeError("LLM crashed too")
-
-        iorails.rails_manager.is_input_safe = rails_raises
-        iorails.engine_registry.model_call = gen_raises
+        iorails.rails_manager.is_input_safe = AsyncMock(side_effect=RuntimeError("Rails crashed"))
+        iorails.engine_registry.model_call = AsyncMock(side_effect=RuntimeError("LLM crashed too"))
 
         with caplog_iorails.at_level("WARNING", logger="nemoguardrails.guardrails.iorails"):
             with pytest.raises(RuntimeError):
@@ -294,7 +295,7 @@ class TestSpeculativeGeneration:
 
         async with started_iorails(cfg) as iorails:
             iorails.rails_manager.is_input_safe = _rails(safe=False)
-            iorails.engine_registry.model_call = _model("Should not be used", delay=0.5)
+            iorails.engine_registry.model_call = _model("Should not be used", after=_never())
             iorails.rails_manager.is_output_safe = AsyncMock()
 
             with patch("nemoguardrails.guardrails.iorails.record_request_blocked") as record_mock:
@@ -311,8 +312,9 @@ class TestSpeculativeGeneration:
         cfg["metrics"] = {"enabled": True}
 
         async with started_iorails(cfg) as iorails:
-            iorails.rails_manager.is_input_safe = _rails(safe=False, delay=0.05)
-            iorails.engine_registry.model_call = _model("Should be discarded")
+            generation_done = asyncio.Event()
+            iorails.rails_manager.is_input_safe = _rails(safe=False, after=generation_done)
+            iorails.engine_registry.model_call = _model("Should be discarded", finished=generation_done)
             iorails.rails_manager.is_output_safe = AsyncMock()
 
             with patch("nemoguardrails.guardrails.iorails.record_request_blocked") as record_mock:
@@ -386,15 +388,9 @@ class TestSpeculativeGenerationTelemetry:
     async def test_rails_first_pass_span_attrs(self, iorails_speculative_tracing, span_exporter):
         """Rails finish first and pass — first_completed=input_rails, first_rejector=none."""
 
-        async def fast_rails(messages, *, enabled=True):
-            return RailResult.allow()
-
-        async def slow_llm(model_type, messages):
-            await asyncio.sleep(0.05)
-            return LLMResponse(content="Hello from LLM")
-
-        iorails_speculative_tracing.rails_manager.is_input_safe = fast_rails
-        iorails_speculative_tracing.engine_registry.model_call = slow_llm
+        rails_done = asyncio.Event()
+        iorails_speculative_tracing.rails_manager.is_input_safe = _rails(finished=rails_done)
+        iorails_speculative_tracing.engine_registry.model_call = _model("Hello from LLM", after=rails_done)
         iorails_speculative_tracing.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
 
         result = await iorails_speculative_tracing.generate_async(messages=MESSAGES)
@@ -412,15 +408,8 @@ class TestSpeculativeGenerationTelemetry:
     async def test_rails_first_reject_span_attrs(self, iorails_speculative_tracing, span_exporter):
         """Rails finish first and reject — first_completed=input_rails, first_rejector=input_rails."""
 
-        async def fast_reject(messages, *, enabled=True):
-            return RailResult.block(reason="unsafe")
-
-        async def slow_llm(model_type, messages):
-            await asyncio.sleep(0.5)
-            return LLMResponse(content="Should not be used")
-
-        iorails_speculative_tracing.rails_manager.is_input_safe = fast_reject
-        iorails_speculative_tracing.engine_registry.model_call = slow_llm
+        iorails_speculative_tracing.rails_manager.is_input_safe = _rails(safe=False)
+        iorails_speculative_tracing.engine_registry.model_call = _model("Should not be used", after=_never())
         iorails_speculative_tracing.rails_manager.is_output_safe = AsyncMock()
 
         result = await iorails_speculative_tracing.generate_async(messages=MESSAGES)
@@ -438,15 +427,9 @@ class TestSpeculativeGenerationTelemetry:
     async def test_gen_first_pass_span_attrs(self, iorails_speculative_tracing, span_exporter):
         """Generation finishes first, rails pass — first_completed=generation, first_rejector=none."""
 
-        async def slow_rails(messages, *, enabled=True):
-            await asyncio.sleep(0.05)
-            return RailResult.allow()
-
-        async def fast_llm(model_type, messages):
-            return LLMResponse(content="Fast LLM response")
-
-        iorails_speculative_tracing.rails_manager.is_input_safe = slow_rails
-        iorails_speculative_tracing.engine_registry.model_call = fast_llm
+        generation_done = asyncio.Event()
+        iorails_speculative_tracing.rails_manager.is_input_safe = _rails(after=generation_done)
+        iorails_speculative_tracing.engine_registry.model_call = _model("Fast LLM response", finished=generation_done)
         iorails_speculative_tracing.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
 
         result = await iorails_speculative_tracing.generate_async(messages=MESSAGES)
@@ -464,15 +447,9 @@ class TestSpeculativeGenerationTelemetry:
     async def test_gen_first_reject_span_attrs(self, iorails_speculative_tracing, span_exporter):
         """Generation finishes first, then rails reject — first_completed=generation, first_rejector=input_rails."""
 
-        async def slow_reject(messages, *, enabled=True):
-            await asyncio.sleep(0.05)
-            return RailResult.block(reason="unsafe")
-
-        async def fast_llm(model_type, messages):
-            return LLMResponse(content="Should be discarded")
-
-        iorails_speculative_tracing.rails_manager.is_input_safe = slow_reject
-        iorails_speculative_tracing.engine_registry.model_call = fast_llm
+        generation_done = asyncio.Event()
+        iorails_speculative_tracing.rails_manager.is_input_safe = _rails(safe=False, after=generation_done)
+        iorails_speculative_tracing.engine_registry.model_call = _model("Should be discarded", finished=generation_done)
         iorails_speculative_tracing.rails_manager.is_output_safe = AsyncMock()
 
         result = await iorails_speculative_tracing.generate_async(messages=MESSAGES)
@@ -530,16 +507,13 @@ class TestSpeculativeGenerationTiming:
         assert gen_call.duration is not None
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "reject_rails",
-        [_rails(safe=False, delay=0.05), _rails(safe=False)],
-        ids=["gen-first", "rails-first-simultaneous"],
-    )
-    async def test_blocked_speculative_records_completed_call(self, iorails, reject_rails):
+    @pytest.mark.parametrize("generation_first", [True, False], ids=["gen-first", "rails-first-simultaneous"])
+    async def test_blocked_speculative_records_completed_call(self, iorails, generation_first):
         """A speculative main call that completed before the input rails blocked is still logged —
         whether generation finished first or both finished in the same tick."""
-        iorails.rails_manager.is_input_safe = reject_rails
-        iorails.engine_registry.model_call = _hi_model()
+        generation_done = asyncio.Event()
+        iorails.rails_manager.is_input_safe = _rails(safe=False, after=generation_done if generation_first else None)
+        iorails.engine_registry.model_call = _model("Hi", finished=generation_done)
 
         result = await iorails.generate_async(messages=MESSAGES, options={"log": {"llm_calls": True}})
 
@@ -629,20 +603,20 @@ STREAM_TOKENS = ["Hello", " from", " the", " streaming", " LLM", "!"]
 _WEATHER_CALL = ToolCall(id="call_1", function=ToolCallFunction(name="get_weather", arguments={"city": "Paris"}))
 
 
-def _token_stream(*, delay: float = 0.0, tokens=STREAM_TOKENS, emitted=None):
-    """Build a mock LLM stream over ``tokens`` with an optional per-token delay.
-
-    ``emitted`` (if given) records each token as it is produced, so tests can
-    assert whether the generation ran to completion or was aborted mid-stream.
-    """
+def _token_stream(*, tokens=STREAM_TOKENS, produced=None, cancelled=None):
+    """Mock LLM stream over ``tokens`` that sets ``produced`` after the last one, then, given ``cancelled``, stalls until cancelled and sets it."""
 
     async def _stream(model_type, messages, **kwargs):
         for tok in tokens:
-            if delay:
-                await asyncio.sleep(delay)
-            if emitted is not None:
-                emitted.append(tok)
             yield LLMResponseChunk(delta_content=tok)
+        if produced is not None:
+            produced.set()
+        if cancelled is not None:
+            try:
+                await _never().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
 
     return _stream
 
@@ -660,16 +634,10 @@ def _error_chunks(chunks):
     return [c for c in chunks if isinstance(c, str) and _is_stream_error_chunk(c)]
 
 
-def _wire_stream(iorails, *, input_safe=True, input_delay=0.0, output_safe=True, stream=None):
-    """Attach input/tool/output rail mocks and a streaming LLM to an IORails instance."""
-
-    async def _input(messages, *, enabled=True):
-        if input_delay:
-            await asyncio.sleep(input_delay)
-        return RailResult.allow() if input_safe else RailResult.block(reason="blocked")
-
+def _wire_stream(iorails, *, input_safe=True, input_after=None, output_safe=True, stream=None):
+    """Attach rail mocks and a streaming LLM to an IORails instance; the input rails decide once ``input_after`` is set."""
     iorails.rails_manager.are_tool_results_safe = AsyncMock(return_value=RailResult.allow())
-    iorails.rails_manager.is_input_safe = _input
+    iorails.rails_manager.is_input_safe = _rails(safe=input_safe, after=input_after)
     iorails.rails_manager.is_output_safe = AsyncMock(
         return_value=(RailResult.allow() if output_safe else RailResult.block(reason="blocked"))
     )
@@ -698,24 +666,67 @@ async def _stream_with_failing_rail_models(config, exc):
         return await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
 
-async def _first_chunk_while_generation_stalls(io, tokens):
-    """Return the first chunk delivered while generation stalls after ``tokens``, then every chunk once it resumes."""
+def _wrap_gate_source(io, wrap_source) -> None:
+    """Make ``io``'s speculative gate read its chunks through ``wrap_source(source)``."""
+    gate = io._gate_on_input
+    io._gate_on_input = lambda source, *args, **kwargs: gate(wrap_source(source), *args, **kwargs)
+
+
+def _event_when_gate_reads_stream_end(io) -> asyncio.Event:
+    """Return an event set once the speculative gate has read the end of the stream."""
+    stream_read = asyncio.Event()
+
+    async def _source(chunks):
+        async for chunk in chunks:
+            yield chunk
+        stream_read.set()
+
+    _wrap_gate_source(io, _source)
+    return stream_read
+
+
+def _event_when_gate_waits_after(io, reads: int) -> asyncio.Event:
+    """Return an event set once the speculative gate has read ``reads`` chunks and is waiting for another."""
+    waiting = asyncio.Event()
+
+    async def _source(chunks):
+        chunks = aiter(chunks)
+        for _ in range(reads):
+            yield await anext(chunks)
+        waiting.set()
+        async for chunk in chunks:
+            yield chunk
+
+    _wrap_gate_source(io, _source)
+    return waiting
+
+
+def _undecided_input_rails(cancelled: asyncio.Event):
+    """Input-rail stub that never decides, and sets ``cancelled`` once it is cancelled."""
+
+    async def _check(messages, *, enabled=True):
+        try:
+            await _never().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    return _check
+
+
+async def _first_chunk_while_generation_stalls(io, tokens, *, readable=None, tail=(" end",)):
+    """Return the first chunk released once generation stalls after ``tokens`` and the gate has read ``readable`` chunks (default: all), then every chunk once generation resumes with ``tail``."""
     resume = asyncio.Event()
-    tokens_produced = asyncio.Event()
 
     async def _stream_then_stall(model_type, messages, **kwargs):
         for tok in tokens:
             yield LLMResponseChunk(delta_content=tok)
-        tokens_produced.set()
         await resume.wait()
-        yield LLMResponseChunk(delta_content=" end")
+        for tok in tail:
+            yield LLMResponseChunk(delta_content=tok)
 
-    async def _input_passes_once_tokens_exist(messages, *, enabled=True):
-        await tokens_produced.wait()
-        return RailResult.allow()
-
-    _wire_stream(io, stream=_stream_then_stall)
-    io.rails_manager.is_input_safe = _input_passes_once_tokens_exist
+    gate_waiting = _event_when_gate_waits_after(io, len(tokens) if readable is None else readable)
+    _wire_stream(io, input_after=gate_waiting, stream=_stream_then_stall)
     stream = io.stream_async(MESSAGES)
     try:
         first = await asyncio.wait_for(anext(stream), timeout=3.0)
@@ -752,11 +763,16 @@ class TestSpeculativeStreaming:
     """Streaming speculation (SG2): input rails race the LLM + output rails."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("input_delay", [0.0, 0.2], ids=["rails-first", "held-then-released"])
-    async def test_streaming_pass_delivers_every_token(self, iorails_spec_stream, input_delay):
+    @pytest.mark.parametrize("verdict_after_generation", [False, True], ids=["rails-first", "held-then-released"])
+    async def test_streaming_pass_delivers_every_token(self, iorails_spec_stream, verdict_after_generation):
         """Passing input rails deliver every token, whether the verdict lands
         before generation starts or after tokens are already held."""
-        _wire_stream(iorails_spec_stream, input_delay=input_delay, stream=_token_stream(delay=0.005))
+        generation_done = asyncio.Event()
+        _wire_stream(
+            iorails_spec_stream,
+            input_after=generation_done if verdict_after_generation else None,
+            stream=_token_stream(produced=generation_done),
+        )
         chunks = await _collect(iorails_spec_stream.stream_async(MESSAGES))
         assert _content_of(chunks) == "".join(STREAM_TOKENS)
         assert not _error_chunks(chunks)
@@ -764,33 +780,25 @@ class TestSpeculativeStreaming:
     @pytest.mark.asyncio
     async def test_streaming_input_reject_no_leak_and_aborts(self, iorails_spec_stream):
         """Input rails reject: no content leaks, refusal emitted, generation aborted mid-stream."""
-        emitted = []
-        many = [f"tok{i} " for i in range(50)]
+        tokens_produced = asyncio.Event()
+        generation_cancelled = asyncio.Event()
         _wire_stream(
             iorails_spec_stream,
             input_safe=False,
-            input_delay=0.02,
-            stream=_token_stream(delay=0.01, tokens=many, emitted=emitted),
+            input_after=tokens_produced,
+            stream=_token_stream(produced=tokens_produced, cancelled=generation_cancelled),
         )
         chunks = await asyncio.wait_for(_collect(iorails_spec_stream.stream_async(MESSAGES)), timeout=3.0)
 
         assert _content_of(chunks) == ""  # nothing leaked before the input verdict
         errs = _error_chunks(chunks)
         assert errs and json.loads(errs[0])["error"]["param"] == "input_rails"
-        assert len(emitted) < len(many), "generation should be aborted, not run to completion"
+        assert generation_cancelled.is_set(), "generation should be aborted, not run to completion"
 
     @pytest.mark.asyncio
     async def test_streaming_output_early_reject(self, iorails_spec_stream):
         """Output rails reject during speculation: refusal before input verdict, no leak."""
-        emitted = []
-        many = [f"tok{i} " for i in range(50)]
-        _wire_stream(
-            iorails_spec_stream,
-            input_safe=True,
-            input_delay=1.0,  # input rails still running when output rejects
-            output_safe=False,
-            stream=_token_stream(delay=0.01, tokens=many, emitted=emitted),
-        )
+        _wire_stream(iorails_spec_stream, input_after=_never(), output_safe=False)
         chunks = await asyncio.wait_for(_collect(iorails_spec_stream.stream_async(MESSAGES)), timeout=3.0)
 
         assert _content_of(chunks) == ""
@@ -804,25 +812,8 @@ class TestSpeculativeStreaming:
         assert io._speculative_max_buffered_chunks == 2, "config value must reach the engine"
         generation_cancelled = asyncio.Event()
         input_cancelled = asyncio.Event()
-
-        async def _stream_then_stall(model_type, messages, **kwargs):
-            for tok in STREAM_TOKENS:
-                yield LLMResponseChunk(delta_content=tok)
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                generation_cancelled.set()
-                raise
-
-        async def _input_never_decides(messages, *, enabled=True):
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                input_cancelled.set()
-                raise
-
-        _wire_stream(io, stream=_stream_then_stall)
-        io.rails_manager.is_input_safe = _input_never_decides
+        _wire_stream(io, stream=_token_stream(cancelled=generation_cancelled))
+        io.rails_manager.is_input_safe = _undecided_input_rails(input_cancelled)
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
@@ -834,6 +825,55 @@ class TestSpeculativeStreaming:
         assert input_cancelled.is_set()
 
     @pytest.mark.asyncio
+    async def test_closing_the_stream_at_the_overflow_error_cancels_the_input_rails(
+        self, iorails_spec_stream_small_buffer
+    ):
+        """A caller that stops reading at the overflow error, leaving the gate unfinished, still has the input rails cancelled."""
+        io = iorails_spec_stream_small_buffer
+        input_cancelled = asyncio.Event()
+        _wire_stream(io, stream=_token_stream(cancelled=asyncio.Event()))
+        io.rails_manager.is_input_safe = _undecided_input_rails(input_cancelled)
+
+        stream = io.stream_async(MESSAGES)
+        error = await asyncio.wait_for(anext(stream), timeout=3.0)
+        closing = asyncio.ensure_future(stream.aclose())
+        # Wait on the cancellation itself: a timeout around aclose() would cancel the input rails on its own.
+        await asyncio.wait_for(input_cancelled.wait(), timeout=3.0)
+        await closing
+
+        assert "speculative_max_buffered_chunks" in json.loads(error)["error"]["message"]
+
+    @pytest.mark.asyncio
+    async def test_output_rail_error_after_the_input_reject_keeps_the_refusal(
+        self, iorails_spec_stream, caplog_iorails
+    ):
+        """An output-rail check that raises after the input rails rejected is logged at cleanup, and the refusal still ends the stream."""
+        io = iorails_spec_stream
+        output_started = asyncio.Event()
+        release_output = asyncio.Event()
+        output_raised = asyncio.Event()
+
+        async def _output_raises_once_released(messages, chunk, *, enabled=True):
+            output_started.set()
+            await release_output.wait()
+            output_raised.set()
+            raise ModelEngineError("output rail down", model_name="content_safety", status=503)
+
+        _wire_stream(io, input_safe=False, input_after=output_started)
+        io.rails_manager.is_output_safe = _output_raises_once_released
+
+        stream = io.stream_async(MESSAGES)
+        with caplog_iorails.at_level("WARNING", logger="nemoguardrails.guardrails.iorails"):
+            refusal = await asyncio.wait_for(anext(stream), timeout=3.0)
+            release_output.set()
+            await output_raised.wait()
+            rest = await asyncio.wait_for(_collect(stream), timeout=3.0)
+
+        assert json.loads(refusal)["error"]["param"] == "input_rails"
+        assert rest == []
+        assert any("Speculative task raised during cleanup" in rec.message for rec in caplog_iorails.records)
+
+    @pytest.mark.asyncio
     async def test_streaming_verdict_releases_held_chunks_while_generation_stalls(self, iorails_spec_stream_input_only):
         """Held chunks reach the caller as soon as the input rails pass, without waiting for another chunk."""
         first, chunks = await _first_chunk_while_generation_stalls(iorails_spec_stream_input_only, ["Hello", " there"])
@@ -842,10 +882,21 @@ class TestSpeculativeStreaming:
         assert _content_of(chunks) == "Hello there end"
 
     @pytest.mark.asyncio
+    async def test_streaming_ends_cleanly_when_generation_stops_after_the_release(self, iorails_spec_stream_input_only):
+        """Generation that ends right after the verdict released its held chunks closes the stream with every chunk delivered."""
+        first, chunks = await _first_chunk_while_generation_stalls(
+            iorails_spec_stream_input_only, ["Hello", " there"], tail=()
+        )
+
+        assert first == "Hello"
+        assert chunks == ["Hello", " there"]
+
+    @pytest.mark.asyncio
     async def test_streaming_verdict_releases_validated_chunks_while_generation_stalls(self, iorails_spec_stream):
         """Output-rail-validated chunks reach the caller as soon as the input rails pass, without waiting for another batch."""
         tokens = [f"t{i} " for i in range(6)]
-        first, chunks = await _first_chunk_while_generation_stalls(iorails_spec_stream, tokens)
+        # The rolling buffer (chunk_size 3, context_size 1) keeps the last token back for its next batch.
+        first, chunks = await _first_chunk_while_generation_stalls(iorails_spec_stream, tokens, readable=5)
 
         assert first == "t0 "
         assert _content_of(chunks) == "".join(tokens) + " end"
@@ -853,19 +904,22 @@ class TestSpeculativeStreaming:
     @pytest.mark.asyncio
     async def test_streaming_input_only_buffer_and_release(self, iorails_spec_stream_input_only):
         """No output rails: raw tokens are held until input passes, then released."""
-        _wire_stream(iorails_spec_stream_input_only, input_delay=0.1, stream=_token_stream(delay=0.0))
+        generation_done = asyncio.Event()
+        _wire_stream(
+            iorails_spec_stream_input_only, input_after=generation_done, stream=_token_stream(produced=generation_done)
+        )
         chunks = await _collect(iorails_spec_stream_input_only.stream_async(MESSAGES))
         assert _content_of(chunks) == "".join(STREAM_TOKENS)
 
     @pytest.mark.asyncio
     async def test_streaming_input_only_reject_no_leak(self, iorails_spec_stream_input_only):
         """No output rails + input reject: no raw tokens leak, refusal emitted."""
-        many = [f"t{i} " for i in range(30)]
+        generation_done = asyncio.Event()
         _wire_stream(
             iorails_spec_stream_input_only,
             input_safe=False,
-            input_delay=0.02,
-            stream=_token_stream(delay=0.01, tokens=many),
+            input_after=generation_done,
+            stream=_token_stream(produced=generation_done),
         )
         chunks = await asyncio.wait_for(_collect(iorails_spec_stream_input_only.stream_async(MESSAGES)), timeout=3.0)
         assert _content_of(chunks) == ""
@@ -878,7 +932,7 @@ class TestSpeculativeStreaming:
         io.rails_manager.are_tool_results_safe = AsyncMock(return_value=RailResult.block(reason="unlinked tool result"))
         io.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
         io.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
-        io.engine_registry.stream_model_call = _token_stream(delay=0.01)
+        io.engine_registry.stream_model_call = _token_stream()
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
@@ -1000,7 +1054,7 @@ class TestSpeculativeStreaming:
         io.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
         io.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
         setattr(io.rails_manager, failing_rail, AsyncMock(side_effect=exc))
-        io.engine_registry.stream_model_call = _token_stream(delay=0.01)
+        io.engine_registry.stream_model_call = _token_stream()
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
@@ -1048,15 +1102,16 @@ class TestSpeculativeStreaming:
         dropped rather than flushed.
         """
         io = iorails_spec_stream_input_only
+        stream_read = _event_when_gate_reads_stream_end(io)
 
-        async def _slow_verdict(messages, *, enabled=True):
-            await asyncio.sleep(0.15)
+        async def _verdict_after_stream_end(messages, *, enabled=True):
+            await stream_read.wait()
             if exc:
                 raise exc
             return RailResult.block(reason="unsafe")
 
-        _wire_stream(io, stream=_token_stream(delay=0.0))
-        io.rails_manager.is_input_safe = _slow_verdict
+        _wire_stream(io)
+        io.rails_manager.is_input_safe = _verdict_after_stream_end
         io._metrics_enabled = True
 
         with patch("nemoguardrails.guardrails.iorails.record_request_blocked") as blocked:
@@ -1080,7 +1135,7 @@ class TestSpeculativeStreaming:
             yield LLMResponseChunk(delta_content="partial")
             raise RuntimeError("LLM died")
 
-        _wire_stream(io, input_delay=1.0, stream=_failing_stream)
+        _wire_stream(io, input_after=_never(), stream=_failing_stream)
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
@@ -1110,14 +1165,14 @@ class TestSpeculativeStreaming:
         pending, so output rejects first and short-circuits before the input
         verdict — one error chunk, no leak, no second refusal appended.
         """
-        many = [f"tok{i} " for i in range(50)]
-        _wire_stream(
-            iorails_spec_stream,
-            input_safe=False,
-            input_delay=1.0,
-            output_safe=False,
-            stream=_token_stream(delay=0.01, tokens=many),
-        )
+        output_rejected = asyncio.Event()
+
+        async def _output_rejects(messages, chunk, *, enabled=True):
+            output_rejected.set()
+            return RailResult.block(reason="blocked")
+
+        _wire_stream(iorails_spec_stream, input_safe=False, input_after=output_rejected)
+        iorails_spec_stream.rails_manager.is_output_safe = _output_rejects
         chunks = await asyncio.wait_for(_collect(iorails_spec_stream.stream_async(MESSAGES)), timeout=3.0)
 
         assert _content_of(chunks) == ""
@@ -1126,33 +1181,30 @@ class TestSpeculativeStreaming:
         assert json.loads(errs[0])["error"]["param"] == "output_rails"
 
     @pytest.mark.asyncio
-    async def test_output_rails_run_at_generation_rate_not_in_a_burst(self, iorails_spec_stream):
-        """Output-rail calls are spread across generation, not clustered at release.
+    async def test_output_rails_check_every_batch_before_the_input_verdict(self, iorails_spec_stream):
+        """Output rails sit upstream of the hold buffer, so they check batches while the input verdict is pending rather than in a burst at release."""
+        trace = []
+        stream_read = _event_when_gate_reads_stream_end(iorails_spec_stream)
 
-        This is the property that motivated Option C over buffer-then-release
-        (design doc S4): output rails sit *upstream* of the hold buffer, so they
-        process at the LLM's natural rate and the release flushes already-validated
-        chunks without firing a burst of safety-model calls. Guards against a
-        refactor that reorders the gate and the output rails.
-        """
-        call_times = []
-
-        async def _timed_output(messages, chunk, *, enabled=True):
-            call_times.append(asyncio.get_running_loop().time())
+        async def _output(messages, chunk, *, enabled=True):
+            trace.append("output_rails")
             return RailResult.allow()
 
-        many = [f"tok{i} " for i in range(30)]
-        _wire_stream(iorails_spec_stream, input_delay=0.25, stream=_token_stream(delay=0.01, tokens=many))
-        iorails_spec_stream.rails_manager.is_output_safe = _timed_output
+        async def _input_after_stream_end(messages, *, enabled=True):
+            await stream_read.wait()
+            trace.append("input_rails")
+            return RailResult.allow()
 
-        await asyncio.wait_for(_collect(iorails_spec_stream.stream_async(MESSAGES)), timeout=5.0)
+        tokens = [f"tok{i} " for i in range(30)]
+        _wire_stream(iorails_spec_stream, stream=_token_stream(tokens=tokens))
+        iorails_spec_stream.rails_manager.is_output_safe = _output
+        iorails_spec_stream.rails_manager.is_input_safe = _input_after_stream_end
 
-        assert len(call_times) >= 3, "need several batches to judge the spread"
-        span = call_times[-1] - call_times[0]
-        # 30 tokens at 10ms is ~300ms of generation. A burst would collapse every
-        # call into one tick; spread across even a fraction of that window proves
-        # the rails ran during generation rather than after the release.
-        assert span > 0.05, f"output-rail calls clustered in {span:.3f}s — burst regression"
+        chunks = await asyncio.wait_for(_collect(iorails_spec_stream.stream_async(MESSAGES)), timeout=3.0)
+
+        assert _content_of(chunks) == "".join(tokens)
+        assert trace.count("output_rails") >= 3, "need several batches to show where they ran"
+        assert trace[-1] == "input_rails", f"output rails ran after the input verdict: {trace}"
 
 
 def _make_speculative_streaming_tracing_config():
@@ -1184,7 +1236,7 @@ class TestSpeculativeStreamingTelemetry:
     @pytest.mark.asyncio
     async def test_streaming_pass_span_attrs(self, iorails_spec_stream_tracing, span_exporter):
         """Passing stream: mode_active, no rejector, time_saved recorded."""
-        _wire_stream(iorails_spec_stream_tracing, stream=_token_stream(delay=0.0))
+        _wire_stream(iorails_spec_stream_tracing)
         await _collect(iorails_spec_stream_tracing.stream_async(MESSAGES))
 
         attrs = await self._request_attrs(span_exporter)
@@ -1198,12 +1250,12 @@ class TestSpeculativeStreamingTelemetry:
     @pytest.mark.asyncio
     async def test_streaming_input_reject_span_attrs(self, iorails_spec_stream_tracing, span_exporter):
         """Input reject: first_rejector=input_rails, generation cancelled."""
-        many = [f"tok{i} " for i in range(50)]
+        tokens_produced = asyncio.Event()
         _wire_stream(
             iorails_spec_stream_tracing,
             input_safe=False,
-            input_delay=0.02,
-            stream=_token_stream(delay=0.01, tokens=many),
+            input_after=tokens_produced,
+            stream=_token_stream(produced=tokens_produced, cancelled=asyncio.Event()),
         )
         await asyncio.wait_for(_collect(iorails_spec_stream_tracing.stream_async(MESSAGES)), timeout=3.0)
 
@@ -1229,14 +1281,7 @@ class TestSpeculativeStreamingTelemetry:
     @pytest.mark.asyncio
     async def test_streaming_output_early_reject_span_attrs(self, iorails_spec_stream_tracing, span_exporter):
         """Output early reject: first_rejector=output_rails, output_rails_early_reject=True."""
-        many = [f"tok{i} " for i in range(50)]
-        _wire_stream(
-            iorails_spec_stream_tracing,
-            input_safe=True,
-            input_delay=1.0,
-            output_safe=False,
-            stream=_token_stream(delay=0.01, tokens=many),
-        )
+        _wire_stream(iorails_spec_stream_tracing, input_after=_never(), output_safe=False)
         await asyncio.wait_for(_collect(iorails_spec_stream_tracing.stream_async(MESSAGES)), timeout=3.0)
 
         attrs = await self._request_attrs(span_exporter)
@@ -1251,12 +1296,14 @@ class TestSpeculativeStreamingTelemetry:
         and nothing was cancelled, so neither may be reported as if the verdict
         had landed mid-stream."""
 
-        async def _slow_raise(messages, *, enabled=True):
-            await asyncio.sleep(0.15)
+        stream_read = _event_when_gate_reads_stream_end(iorails_spec_stream_tracing)
+
+        async def _raise_after_stream_end(messages, *, enabled=True):
+            await stream_read.wait()
             raise RuntimeError("boom")
 
-        _wire_stream(iorails_spec_stream_tracing, stream=_token_stream(delay=0.0))
-        iorails_spec_stream_tracing.rails_manager.is_input_safe = _slow_raise
+        _wire_stream(iorails_spec_stream_tracing)
+        iorails_spec_stream_tracing.rails_manager.is_input_safe = _raise_after_stream_end
         await asyncio.wait_for(_collect(iorails_spec_stream_tracing.stream_async(MESSAGES)), timeout=3.0)
 
         attrs = await self._request_attrs(span_exporter)

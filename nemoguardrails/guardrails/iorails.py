@@ -2223,19 +2223,12 @@ class IORails(BaseGuardrails):
                                     # Defensive: the gate cancels+drains input_task in
                                     # its own finally, but ensure it never leaks if the
                                     # gate was never fully iterated (early break/error).
+                                    # _check_speculative_input_safety returns failures, so only cancellation escapes.
                                     if input_task is not None:
                                         if not input_task.done():
                                             input_task.cancel()
-                                        try:
+                                        with suppress(asyncio.CancelledError):
                                             await input_task
-                                        except asyncio.CancelledError:
-                                            pass
-                                        except Exception:
-                                            log.warning(
-                                                "[%s] Speculative input-safety task raised during defensive cleanup",
-                                                req_id,
-                                                exc_info=True,
-                                            )
                             except Exception:
                                 elapsed_ms = (time.monotonic() - t0) * 1000
                                 log.error("[%s] stream_async failed time=%.1fms", req_id, elapsed_ms, exc_info=True)
