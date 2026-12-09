@@ -21,6 +21,7 @@ releases only the private client pool owned by this runtime.
 
 import asyncio
 import logging
+import os
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Optional
@@ -37,7 +38,6 @@ from nemoguardrails.llm.frameworks.default import DefaultFramework
 from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 from nemoguardrails.llm.models.resources import (
     build_model_resources,
-    prepare_model_kwargs,
     resolve_model_resources,
     split_decision_models,
 )
@@ -117,9 +117,17 @@ class ModelRuntime:
         framework = get_framework(get_default_framework())
 
         def normalize(model: Model) -> Model:
+            if model.api_key_env_var:
+                api_key = os.environ.get(model.api_key_env_var)
+                if not api_key:
+                    raise RuntimeError(f"Environment variable '{model.api_key_env_var}' not set")
+                # Use the same credential for validation and construction, even if the environment changes.
+                model = model.model_copy(
+                    update={"parameters": {**model.parameters, "api_key": api_key}, "api_key_env_var": None}
+                )
             if isinstance(framework, DefaultFramework) and framework.uses_builtin_provider(model.engine):
                 normalized = _canonical_model_config(model)
-                framework.prepare_builtin_parameters(model.engine, prepare_model_kwargs(normalized))
+                framework.prepare_builtin_parameters(model.engine, normalized.parameters)
                 return normalized
             return model
 

@@ -261,6 +261,58 @@ async def test_legacy_transport_parameters_stay_out_of_request_body(httpx_mock):
         await rails.shutdown()
 
 
+@pytest.mark.parametrize("key_at_startup", [None, ""])
+def test_missing_named_key_fails_before_provider_construction(monkeypatch, selected_provider, key_at_startup):
+    factory, _ = selected_provider
+    monkeypatch.setenv("SAFETY_MODEL_KEY", "configured-test-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "default-test-key")
+    config = RailsConfig.from_content(
+        config={
+            "models": [
+                {"type": "main", "engine": "custom", "model": "main"},
+                {
+                    "type": "content_safety",
+                    "engine": "openai",
+                    "model": "safety",
+                    "api_key_env_var": "SAFETY_MODEL_KEY",
+                    "parameters": {"base_url": "https://safety.test/v1"},
+                },
+            ]
+        }
+    )
+    if key_at_startup is None:
+        monkeypatch.delenv("SAFETY_MODEL_KEY")
+    else:
+        monkeypatch.setenv("SAFETY_MODEL_KEY", key_at_startup)
+
+    with pytest.raises(RuntimeError, match="Environment variable 'SAFETY_MODEL_KEY' not set"):
+        Guardrails(config, require_iorails=True)
+    factory.assert_not_called()
+
+
+def test_named_key_takes_precedence_without_mutating_config(monkeypatch, selected_provider):
+    factory, _ = selected_provider
+    monkeypatch.setenv("MAIN_MODEL_KEY", "named-test-key")
+    config = RailsConfig.from_content(
+        config={
+            "models": [
+                {
+                    "type": "main",
+                    "engine": "custom",
+                    "model": "main",
+                    "api_key_env_var": "MAIN_MODEL_KEY",
+                    "parameters": {"api_key": "inline-test-key"},
+                }
+            ]
+        }
+    )
+    Guardrails(config, require_iorails=True)
+
+    factory.assert_called_once_with(model="main", api_key="named-test-key")
+    assert config.models[0].api_key_env_var == "MAIN_MODEL_KEY"
+    assert config.models[0].parameters["api_key"] == "inline-test-key"
+
+
 @pytest.mark.parametrize("query", ["not-a-mapping", {"nested": {"key": "value"}}, {"nested": [{"key": "value"}]}])
 def test_invalid_later_query_fails_before_provider_construction(selected_provider, query):
     factory, _ = selected_provider
