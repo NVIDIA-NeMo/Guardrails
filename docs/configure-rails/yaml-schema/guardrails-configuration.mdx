@@ -387,17 +387,17 @@ They run before it, so a blocked tool result ends the request before the main LL
 ### Streaming Speculative Generation
 
 For streaming requests (`stream_async`), speculative generation runs the input rails, the main LLM, and the output rails concurrently.
-While the input-rail verdict is still pending (the *speculation window*), validated tokens are held in a bounded in-memory buffer instead of being sent to the client — no token reaches the caller before the input is confirmed safe.
+While the input-rail verdict is still pending (the *speculation window*), validated tokens are held in a bounded in-memory buffer instead of being sent to the client, so no token reaches the caller before the input is confirmed safe.
 
 1. Start the input rails and the main LLM stream in parallel. Output rails process tokens as they stream (check-first), at the LLM's natural generation rate.
 2. Hold output-rail-validated tokens in the awaiting-release buffer.
 3. Resolve the race:
     - **Input rails pass:** flush the held buffer to the client and continue streaming normally.
     - **Input rails reject:** discard the held buffer, abort the generation, and return the refusal message. No tokens are leaked.
-    - **Output rails reject during the speculation window:** return the refusal early and cancel the still-running input rails — the request is refused before the input verdict is known.
+    - **Output rails reject during the speculation window:** return the refusal early and cancel the still-running input rails. The request is refused before the input verdict is known.
     - **The buffer fills before the input verdict:** cancel the generation and the input rails, and end the stream with an error. See [Tuning the Release Buffer](#tuning-the-release-buffer).
 
-Streaming speculation only supports check-first behavior. If `rails.output.streaming.stream_first` is `True`, it is overridden to check-first for speculative requests, and a warning is logged at engine startup.
+Streaming speculation only supports check-first behavior. If `rails.output.streaming.stream_first` is `True`, it is overridden to check-first for speculative requests, and the engine issues a `UserWarning` and logs a warning at startup.
 For how the override affects latency, see [Streaming Latency by Output-Rail Mode](#streaming-latency-by-output-rail-mode).
 
 If the main LLM fails during the speculation window, any chunks already held in the buffer are discarded along with the request. Without speculation those chunks would have reached the client before the failure.
@@ -407,7 +407,7 @@ A rail that fails closed, for example because its safety model is unreachable, b
 A rail model that answers with an HTTP error status ends the request with a `downstream_error` payload carrying that status, increments the errors counter, and marks the request span status `ERROR`.
 
 <Warning title="Speculation without output rails">
-    Streaming speculation also runs when no output rails are configured. In that case there is nothing to validate tokens during the speculation window, so raw model tokens are held in the buffer and released once the input rails pass. The client receives no tokens at all until the input verdict, then receives the held tokens at once — expect a pause followed by a burst rather than a smooth stream. Responses on this path are **not** output-rail validated.
+    Streaming speculation also runs when no output rails are configured. In that case there is nothing to validate tokens during the speculation window, so raw model tokens are held in the buffer and released once the input rails pass. The client receives no tokens at all until the input verdict, then receives the held tokens at once. Expect a pause followed by a burst rather than a smooth stream. Responses on this path are **not** output-rail validated.
 </Warning>
 
 #### Streaming Latency by Output-Rail Mode
@@ -431,7 +431,7 @@ When the output rails are slower than the input rails, speculation delays the fi
 
 The awaiting-release buffer is bounded by `rails.input.speculative_max_buffered_chunks` (default `4096`).
 
-The buffer only grows while the input rails are still pending — that is the speculation window. Once the verdict arrives, the buffer is flushed (on pass) or discarded (on reject) and the stream becomes a pass-through. So its size is simply how much the model produced while the input rails were still working:
+The buffer only grows while the input rails are still pending, which is the speculation window. Once the verdict arrives, the buffer is flushed (on pass) or discarded (on reject) and the stream becomes a pass-through. So its size is simply how much the model produced while the input rails were still working:
 
 | Input-rail latency | Held at ~50 tokens/sec |
 | --- | --- |

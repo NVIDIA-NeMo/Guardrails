@@ -241,14 +241,8 @@ class TestStreamAsyncValidation:
         assert "".join(c for c in chunks if isinstance(c, str)) == "Hello from the streaming LLM! Have a nice day"
         assert iorails._speculative_forces_check_first is False
 
-    def test_speculative_stream_first_logs_at_startup_and_forces_check_first(self, caplog):
-        """speculative_generation + stream_first=True logs once at construction.
-
-        Emitted via ``log.warning`` rather than ``warnings.warn``: the latter never
-        reaches the logger, so an operator tailing logs would never see it. Logging
-        at construction also surfaces the misconfiguration at startup instead of
-        only once traffic arrives.
-        """
+    def test_speculative_stream_first_warns_and_logs_at_startup_and_forces_check_first(self, caplog):
+        """speculative_generation + stream_first=True issues one UserWarning and one log line at construction, and forces check-first."""
         iorails_logger = logging.getLogger("nemoguardrails.guardrails.iorails")
         original_propagate = iorails_logger.propagate
         iorails_logger.addHandler(caplog.handler)
@@ -256,15 +250,19 @@ class TestStreamAsyncValidation:
         try:
             with caplog.at_level(logging.WARNING):
                 with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
-                    iorails = IORails(
-                        RailsConfig.from_content(config=_make_speculative_streaming_config(stream_first=True))
-                    )
+                    with pytest.warns(UserWarning, match=_SPECULATIVE_STREAM_FIRST_LOG) as warned:
+                        iorails = IORails(
+                            RailsConfig.from_content(config=_make_speculative_streaming_config(stream_first=True))
+                        )
         finally:
             iorails_logger.removeHandler(caplog.handler)
             iorails_logger.propagate = original_propagate
 
         matching = [r for r in caplog.records if _SPECULATIVE_STREAM_FIRST_LOG in r.message]
         assert len(matching) == 1
+        assert [str(w.message) for w in warned if _SPECULATIVE_STREAM_FIRST_LOG in str(w.message)] == [
+            matching[0].message
+        ]
         assert iorails._speculative_forces_check_first is True
 
     @pytest.mark.asyncio
