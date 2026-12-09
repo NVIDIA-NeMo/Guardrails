@@ -2255,15 +2255,6 @@ class IORails(BaseGuardrails):
                                             task.cancel()
                                         with suppress(asyncio.CancelledError):
                                             await task
-                                    # Defensive: the gate cancels+drains input_task in
-                                    # its own finally, but ensure it never leaks if the
-                                    # gate was never fully iterated (early break/error).
-                                    # _check_speculative_input_safety returns failures, so only cancellation escapes.
-                                    if input_task is not None:
-                                        if not input_task.done():
-                                            input_task.cancel()
-                                        with suppress(asyncio.CancelledError):
-                                            await input_task
                             except Exception:
                                 elapsed_ms = (time.monotonic() - t0) * 1000
                                 log.error("[%s] stream_async failed time=%.1fms", req_id, elapsed_ms, exc_info=True)
