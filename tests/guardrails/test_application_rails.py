@@ -26,7 +26,10 @@ from nemoguardrails.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.guardrails.compiled_rail import RailCompilationError
 from nemoguardrails.guardrails.iorails import IORails
+from nemoguardrails.rails.llm.options import RailStatus, RailType, ToolViolationType
 from nemoguardrails.testing.fake_model import FakeLLMModel
+from nemoguardrails.types import LLMResponse, ToolCall, ToolCallFunction
+from tests.guardrails.tool_helpers import make_tool_conversation, tool_call_turn, wire_tool_call
 
 
 def manifest(
@@ -36,11 +39,13 @@ def manifest(
     direction="input",
     *,
     target=None,
+    bindings=None,
     import_target=None,
 ):
     folder = root / "rails" / surface.replace(" ", "_")
     folder.mkdir(parents=True)
-    key = "user_message" if direction == "input" else "bot_message"
+    if bindings is None:
+        bindings = {"text": "user_message" if direction == "input" else "bot_message"}
     (folder / "rail.py").write_text(
         dedent(f"""
         from nemoguardrails.manifests import Binding, RailActions, RailManifest, RailSpec, RailSurface, ActionRef
@@ -48,7 +53,7 @@ def manifest(
         RAIL = RailManifest(name={folder.name!r}, spec=RailSpec(
             actions=RailActions(refs=(ref,)),
             surfaces=(RailSurface(name={surface!r}, direction={direction!r}, action=ref, transform_target={target!r},
-                                  bindings=(Binding.context("text", {key!r}),)),),
+                                  bindings=tuple(Binding.context(param, key) for param, key in {bindings!r}.items())),),
         ))
     """)
     )
@@ -163,6 +168,176 @@ async def test_inflight_override_and_multiple_rails(tmp_path):
             resume.set()
         assert (await pending).status.value == "passed"
         assert (await app.check_async(message("A"))).status.value == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_per_tool_hook_checks_calls_and_linked_results(tmp_path):
+    manifest(
+        tmp_path, "allowed city", "check_city", "tool_call", bindings={"call": "tool_call", "tool": "tool_definition"}
+    )
+    manifest(
+        tmp_path,
+        "public forecast",
+        "check_forecast",
+        "tool_result",
+        bindings={"call": "tool_call", "result": "tool_result"},
+    )
+    write_config(
+        tmp_path,
+        extra={
+            "rails": {
+                "tool_call": {"per_tool": {"get_weather": ["allowed city"]}},
+                "tool_result": {"per_tool": {"get_weather": ["public forecast"]}},
+            }
+        },
+    )
+    (tmp_path / "config.py").write_text(
+        dedent("""
+        from nemoguardrails.actions.rail_outcome import RailOutcome
+
+        def check_city(call, tool, city):
+            if tool and tool.key == call.function.name and call.function.arguments.get("city") == city:
+                return RailOutcome.allow()
+            return RailOutcome.block()
+
+        async def check_forecast(call, result):
+            if result.call_id == call.id and result.content == "18C":
+                return RailOutcome.allow()
+            return RailOutcome.block()
+
+        def init(app):
+            app.register_action(check_city)
+            app.register_action(check_forecast)
+            app.register_action_param("city", "Paris")
+    """)
+    )
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    history = make_tool_conversation(result_name=None)
+    denied_result = [*history[:-1], {**history[-1], "content": "private"}]
+    model = FakeLLMModel(responses=[])
+    async with Guardrails(RailsConfig.from_path(str(tmp_path)), llm=model, require_iorails=True) as app:
+
+        async def check_call(messages):
+            return await app.check_async(messages, rail_types=[RailType.TOOL_CALL], tools=tools)
+
+        assert (await check_call(history[:-1])).status == RailStatus.PASSED
+        assert (await check_call(tool_call_turn(wire_tool_call("other_tool")))).status == RailStatus.PASSED
+        assert (await app.check_async(history, rail_types=[RailType.TOOL_RESULT])).status == RailStatus.PASSED
+        app.register_action_param("city", "London")
+        call = await check_call(history[:-1])
+        result = await app.check_async(denied_result, rail_types=[RailType.TOOL_RESULT])
+        for checked, direction, rail, index in (
+            (call, "tool_call", "allowed city", 0),
+            (result, "tool_result", "public forecast", 2),
+        ):
+            assert (checked.status, checked.rail) == (RailStatus.BLOCKED, rail)
+            (violation,) = checked.tool_violations
+            assert (
+                violation.kind,
+                violation.violation_type,
+                violation.tool_name,
+                violation.tool_call_id,
+                violation.index,
+            ) == (
+                direction,
+                ToolViolationType.PER_TOOL_RAIL,
+                "get_weather",
+                "call_1",
+                index,
+            )
+        response = await app.generate_async(messages=denied_result, options={"log": {"activated_rails": True}})
+        (activated,) = response.log.activated_rails
+        assert (activated.name, activated.type, activated.executed_actions[0].action_name) == (
+            "public forecast",
+            "tool_result",
+            "check_forecast",
+        )
+        assert model.inference_count == 0
+
+
+@pytest.mark.asyncio
+async def test_inflight_generation_preserves_tool_call_and_registered_action(tmp_path):
+    manifest(tmp_path, "wait", "pause")
+    manifest(tmp_path, "city policy", "check_city", "tool_call", bindings={"call": "tool_call"})
+    write_config(
+        tmp_path,
+        extra={"rails": {"input": {"flows": ["wait"]}, "tool_call": {"per_tool": {"get_weather": ["city policy"]}}}},
+    )
+    call = ToolCall(id="call_1", function=ToolCallFunction(name="get_weather", arguments={"city": "Paris"}))
+    answer = LLMResponse(content="", tool_calls=[call], finish_reason="tool_calls")
+    model = FakeLLMModel(llm_responses=[answer, answer])
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), llm=model, require_iorails=True)
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause(text):
+        entered.set()
+        await resume.wait()
+        return RailOutcome.allow()
+
+    def check_city(call):
+        call.function.arguments["city"] = "London"
+        return RailOutcome.allow()
+
+    app.register_action(pause).register_action(check_city)
+    async with app:
+        pending = asyncio.create_task(
+            app.generate_async(messages=message("Weather?"), options={"log": {"activated_rails": True}})
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            app.register_action(lambda call: RailOutcome.block(), "check_city")
+        finally:
+            resume.set()
+        first = await pending
+        assert first.tool_calls[0]["function"]["arguments"] == {"city": "Paris"}
+        rail = first.log.activated_rails[-1]
+        assert (rail.type, rail.name, rail.executed_actions[0].action_name) == (
+            "tool_call",
+            "city policy",
+            "check_city",
+        )
+        streamed = [chunk async for chunk in app.stream_async(messages=message("Weather?"))]
+        assert any(isinstance(chunk, str) and "tool_call_rails" in chunk for chunk in streamed)
+        assert all(isinstance(chunk, str) for chunk in streamed)
+
+
+def test_per_tool_registration_binding_and_placement_errors(tmp_path):
+    manifest(tmp_path, "city policy", "check_city", "tool_call", bindings={"result": "tool_result"})
+
+    def configure(section, routes):
+        write_config(tmp_path, extra={"rails": {section: routes}})
+        return Guardrails(RailsConfig.from_path(str(tmp_path)))
+
+    with pytest.raises(ValueError, match="city policy"):
+        configure("tool_call", {"flows": ["city policy"]})
+    with pytest.raises(ValueError, match="city policy.*direction TOOL_RESULT.*TOOL_CALL"):
+        configure("tool_result", {"per_tool": {"get_weather": ["city policy"]}})
+    app = configure("tool_call", {"per_tool": {"get_weather": ["city policy"]}})
+    with pytest.raises(RailCompilationError, match="city policy.*check_city"):
+        app.check(tool_call_turn(wire_tool_call()), rail_types=[RailType.TOOL_CALL])
+    app.register_action(lambda result: RailOutcome.allow(), "check_city")
+    with pytest.raises(RailCompilationError, match="city policy.*tool_result.*tool_call"):
+        app.check(tool_call_turn(wire_tool_call()), rail_types=[RailType.TOOL_CALL])
+
+
+def test_global_validator_does_not_select_local_surface_of_the_same_name(tmp_path):
+    manifest(tmp_path, "tool call validation", "check_city", "tool_call", bindings={"call": "tool_call"})
+    write_config(tmp_path, extra={"rails": {"tool_call": {"flows": ["tool call validation"]}}})
+    (tmp_path / "config.py").write_text("raise AssertionError('unselected application hook')")
+    with pytest.warns(UserWarning, match="config.py"):
+        Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+
+
+@pytest.mark.parametrize("direction", [RailType.TOOL_CALL, RailType.TOOL_RESULT])
+def test_per_tool_actions_cannot_rewrite(tmp_path, direction):
+    manifest(tmp_path, "custom policy", "check_policy", direction.value, bindings={"value": direction.value})
+    write_config(tmp_path, extra={"rails": {direction.value: {"per_tool": {"get_weather": ["custom policy"]}}}})
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    app.register_action(lambda value: RailOutcome.transform([("bot_message", "replacement")]), "check_policy")
+    history = make_tool_conversation()
+    checked = app.check(history[:-1] if direction == RailType.TOOL_CALL else history, rail_types=[direction])
+    assert checked.status == RailStatus.BLOCKED
+    assert checked.tool_violations[0].violation_type == ToolViolationType.RAIL_FAILED
 
 
 def test_wrong_direction_without_fallback(tmp_path):

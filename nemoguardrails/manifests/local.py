@@ -58,10 +58,14 @@ class LocalManifestLoader:
                 raise ValueError(f"Failed to load rail manifest {path}") from exc
             if not isinstance(manifest, RailManifest):
                 raise ValueError(f"{path} must define RAIL as a RailManifest")
-            if any(
-                surface.direction not in (RailDirection.INPUT, RailDirection.OUTPUT) for surface in manifest.surfaces
-            ):
-                raise ValueError(f"{path}: local manifests support input and output surfaces")
+            for surface in manifest.surfaces:
+                if surface.direction not in (
+                    RailDirection.INPUT,
+                    RailDirection.OUTPUT,
+                    RailDirection.TOOL_CALL,
+                    RailDirection.TOOL_RESULT,
+                ):
+                    raise ValueError(f"{path}: unsupported local rail direction {surface.direction.value!r}")
             records.append(RailManifestRecord(manifest.model_copy(update={"origin": str(path)}), str(path)))
         return tuple(records)
 
