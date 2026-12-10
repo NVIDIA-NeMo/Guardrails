@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from nemoguardrails.decisions.request import DecisionModelError, post_decision
-from nemoguardrails.decisions.types import NoulAnswer, NoulQuestion
+from nemoguardrails.decisions.types import Answer, ChoiceAnswer, ChoiceQuestion, NoulAnswer, Question
 from nemoguardrails.exceptions import InvalidModelConfigurationError
 from nemoguardrails.http import HTTPClient
 
@@ -116,14 +116,14 @@ class DecisionModel(ABC):
             log.warning("Decision model: TLS verification is disabled (verify_ssl is false).")
 
     async def decide(
-        self, name: str, question: NoulQuestion, state: dict[str, str], *, http_client: HTTPClient | None = None
-    ) -> NoulAnswer:
+        self, name: str, question: Question, state: dict[str, str], *, http_client: HTTPClient | None = None
+    ) -> Answer:
         """Evaluate one named question against the supplied state.
 
         The rail passes its rule name as ``name`` and the text to assess in
         ``state`` under ``user_message`` for input or ``bot_message`` for output.
-
-        The caller applies its probability threshold to the returned answer.
+        A yes/no question returns a NoulAnswer. A choice question returns a
+        ChoiceAnswer. The caller applies its blocking policy to that answer.
 
         A missing configured credential raises DecisionModelConfigurationError.
         Provider failures and invalid answers raise DecisionModelError.
@@ -146,10 +146,10 @@ class DecisionModel(ABC):
     def _endpoint(base_url: str) -> str: ...
 
     @abstractmethod
-    def _payload(self, name: str, question: NoulQuestion, state: dict[str, str]) -> dict[str, Any]: ...
+    def _payload(self, name: str, question: Question, state: dict[str, str]) -> dict[str, Any]: ...
 
     @abstractmethod
-    def _answer(self, body: dict, name: str, question: NoulQuestion) -> NoulAnswer: ...
+    def _answer(self, body: dict, name: str, question: Question) -> Answer: ...
 
 
 def resolved_model(body: dict) -> str | None:
@@ -163,6 +163,17 @@ def probability(value: Any) -> float:
     return float(value)
 
 
+def _choice_answer(question: ChoiceQuestion, answer: dict, distribution: Any, model: str | None) -> ChoiceAnswer:
+    label = answer.get("choice")
+    if not isinstance(label, str) or label not in question.choices:
+        raise DecisionModelError("Decision model returned an undeclared choice.")
+    if distribution is None:
+        return ChoiceAnswer(label, model=model)
+    if not isinstance(distribution, dict) or distribution.keys() != question.choices.keys():
+        raise DecisionModelError("Decision probabilities must match the declared choices.")
+    return ChoiceAnswer(label, {label: probability(score) for label, score in distribution.items()}, model)
+
+
 def _v1_base_url(base_url: str) -> str:
     return base_url if urlsplit(base_url).path.endswith("/v1") else f"{base_url}/v1"
 
@@ -174,24 +185,30 @@ class SystemOneModel(DecisionModel):
     def _endpoint(base_url: str) -> str:
         return f"{_v1_base_url(base_url)}/systemone"
 
-    def _payload(self, name: str, question: NoulQuestion, state: dict[str, str]) -> dict[str, Any]:
+    def _payload(self, name: str, question: Question, state: dict[str, str]) -> dict[str, Any]:
         wire_question: dict[str, Any] = {"type": question.type, "instructions": question.instructions}
+        if question.type == "choice":
+            wire_question["criteria"] = question.choices
         return {"state": state, "questions": {name: wire_question}}
 
-    def _answer(self, body: dict, name: str, question: NoulQuestion) -> NoulAnswer:
+    def _answer(self, body: dict, name: str, question: Question) -> Answer:
         answers = body.get("answers")
         if not isinstance(answers, dict):
             raise DecisionModelError("Invalid decision model response: missing answers object.")
         answer = answers.get(name)
         if not isinstance(answer, dict):
             raise DecisionModelError(f"Missing decision answer for question '{name}'.")
-        if answer.get("type", "noul") != "noul":
-            raise DecisionModelError("Unexpected decision answer type.")
-        try:
-            score = probability(answer.get("noul"))
-        except DecisionModelError as err:
-            raise DecisionModelError(f"Invalid noul answer for question '{name}'.") from err
-        return NoulAnswer(score, resolved_model(body))
+        if question.type == "noul":
+            if answer.get("type", "noul") != "noul":
+                raise DecisionModelError("Unexpected decision answer type.")
+            try:
+                score = probability(answer.get("noul"))
+            except DecisionModelError as err:
+                raise DecisionModelError(f"Invalid noul answer for question '{name}'.") from err
+            return NoulAnswer(score, resolved_model(body))
+        if answer.get("type") != "choice":
+            raise DecisionModelError("Expected a choice answer.")
+        return _choice_answer(question, answer, answer.get("probabilities"), resolved_model(body))
 
 
 class OpenAIDecisionsModel(DecisionModel):
@@ -202,23 +219,48 @@ class OpenAIDecisionsModel(DecisionModel):
     def _endpoint(base_url: str) -> str:
         return f"{_v1_base_url(base_url)}/decisions"
 
-    def _payload(self, name: str, question: NoulQuestion, state: dict[str, str]) -> dict[str, Any]:
+    def _payload(self, name: str, question: Question, state: dict[str, str]) -> dict[str, Any]:
         evidence = (
             json.dumps(state, ensure_ascii=False)
             if isinstance(self.parameters, OpenAIDecisionParameters) and self.parameters.input_format == "text"
             else [{"role": "user", "content": [{"type": "input_json", "data": state}]}]
         )
         wire_question: dict[str, Any] = {"type": "predicate", "name": name, "instructions": question.instructions}
+        if question.type == "choice":
+            wire_question.update(
+                type="choice",
+                choices=[
+                    {"value": label, "description": description} for label, description in question.choices.items()
+                ],
+            )
         return {"input": evidence, "questions": [wire_question]}
 
-    def _answer(self, body: dict, name: str, question: NoulQuestion) -> NoulAnswer:
+    def _answer(self, body: dict, name: str, question: Question) -> Answer:
         answers = body.get("answers")
         if body.get("status") not in (None, "completed") or not isinstance(answers, list) or len(answers) != 1:
             raise DecisionModelError("Expected a completed decision with one answer.")
         answer = answers[0]
-        if not isinstance(answer, dict) or answer.get("name") != name or answer.get("type") != "predicate":
+        if not isinstance(answer, dict) or answer.get("name") != name:
             raise DecisionModelError("Unexpected decision answer name or type.")
-        return NoulAnswer(probability(answer.get("probability")), resolved_model(body))
+        if question.type == "noul" and answer.get("type") == "predicate":
+            return NoulAnswer(probability(answer.get("probability")), resolved_model(body))
+        if question.type != "choice" or answer.get("type") != "choice":
+            raise DecisionModelError("Unexpected decision answer type.")
+        items = answer.get("probabilities")
+        distribution = None
+        if items is not None:
+            if not isinstance(items, list):
+                raise DecisionModelError("Expected a list of choice probabilities.")
+            distribution = {}
+            for item in items:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(label := item.get("value"), str)
+                    or label in distribution
+                ):
+                    raise DecisionModelError("Invalid or duplicate choice probability.")
+                distribution[label] = item.get("probability")
+        return _choice_answer(question, answer, distribution, resolved_model(body))
 
 
 DECISION_ADAPTERS: dict[str, type[DecisionModel]] = {

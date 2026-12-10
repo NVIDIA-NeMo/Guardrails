@@ -28,8 +28,32 @@ class NoulQuestion:
 
 
 @dataclass(frozen=True)
+class ChoiceQuestion:
+    """A single-choice question mapping each label to the description the model sees."""
+
+    instructions: str
+    choices: dict[str, str]
+    type: ClassVar[Literal["choice"]] = "choice"
+
+
+Question = NoulQuestion | ChoiceQuestion
+
+
+@dataclass(frozen=True)
 class NoulAnswer:
     """The model's probability that the answer is yes, from 0 to 1 inclusive."""
 
     probability: float
     model: str | None = None
+
+
+@dataclass(frozen=True)
+class ChoiceAnswer:
+    """One selected label, with probabilities for all declared labels if the provider supplies them."""
+
+    choice: str
+    probabilities: dict[str, float] | None = None
+    model: str | None = None
+
+
+Answer = NoulAnswer | ChoiceAnswer

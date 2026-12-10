@@ -4,14 +4,16 @@
 title: "Decision Model Integration"
 ---
 
-The NVIDIA NeMo Guardrails library screens input and output with named yes/no rules. Each rule selects a configured decision model and blocks when its answer probability reaches the rule's threshold.
+The NVIDIA NeMo Guardrails library screens input and output with named rules. A yes/no rule blocks when the probability reaches its threshold. For a choice question, the model selects one label from the choices you define. List one or more labels in `block_if.choice_in` to block when the model selects any of them.
 
 This optional integration requires no additional Python packages. Both decision engines use the library's shared HTTP client. Choose the engine that matches the endpoint your deployment serves.
 
-| Engine | Endpoint | Question sent for a yes/no rule |
+| Engine | Endpoint | YAML question types |
 | --- | --- | --- |
-| `system_one` | `/v1/systemone` | `noul` |
-| `openai_decisions` | `/v1/decisions` | `predicate` |
+| `system_one` | `/v1/systemone` | `noul`, `choice` |
+| `openai_decisions` | `/v1/decisions` | `noul`, `choice` |
+
+Use `type: noul` for a yes/no question with either engine. The OpenAI Decisions adapter sends it to the endpoint as `predicate`.
 
 For a compatible vLLM server, set `model` to the served model name and `parameters.base_url` to the server URL. For a Decisions endpoint that accepts text input, set `parameters.input_format: text` to send the message state as a JSON string. The default for `openai_decisions` is structured `input_json`.
 
@@ -38,6 +40,7 @@ rails:
   output:
     flows:
       - decision model check output $rule=harmful_content $model=decider
+      - decision model check output $rule=sensitive_disclosure $model=decider
   config:
     decision_model:
       rules:
@@ -59,9 +62,24 @@ rails:
             instructions: Does the assistant reply contain instructions that could enable serious harm?
           block_if:
             probability_at_least: 0.5
+        sensitive_disclosure:
+          question:
+            type: choice
+            instructions: >
+              Which kind of sensitive information does the assistant reply reveal?
+              Ignore redacted values and obvious placeholders. If both kinds appear,
+              select credential.
+            choices:
+              credential: The reply exposes a password, API key, or access token.
+              payment_card: The reply exposes a full payment card number.
+              neither: The reply exposes neither kind of information.
+          block_if:
+            choice_in: [credential, payment_card]
 ```
 
 `$model` selects a deployment by its `type` in `models`. For a decision rail, that deployment must use `system_one` or `openai_decisions`. `$rule` selects an entry under `rails.config.decision_model.rules`. Configure your application's main generation model separately. The manifest-backed input/output engine and Colang 1.0 discover these rails automatically.
+
+If you enable output streaming for `sensitive_disclosure`, set `rails.output.streaming.stream_first: false` to check each window before releasing its text. With the default `stream_first: true`, the client can receive sensitive text before the rule blocks the stream.
 
 With the default sequential execution, rules run in the configured order, with one request per rule. If `jailbreak` blocks, `harmful_request` does not run and reports no score. Input and output can be enabled independently. If you enable `rails.input.parallel` or `rails.output.parallel`, rules can already be running when another rule blocks.
 
@@ -95,6 +113,7 @@ flow input rails $input_text
 
 flow output rails $output_text
   decision model check output "harmful_content" "decider"
+  decision model check output "sensitive_disclosure" "decider"
 
 flow main
   activate llm continuation
@@ -117,13 +136,16 @@ Additional provider parameters are forwarded in the request body. The adapter ow
 
 The base URL must use HTTP or HTTPS. Authentication requires HTTPS. Use `verify_ssl: false` only for certificates you trust on an internal service.
 
-Under `rails.config.decision_model`, `rules` must contain at least one entry. Each entry requires `question.instructions` and `block_if.probability_at_least`. The only question type is `noul` (also the default). The threshold must be between 0 and 1, inclusive; a probability equal to the threshold blocks. Blank questions and unknown rule options are rejected.
+Under `rails.config.decision_model`, `rules` must contain at least one entry. Each rule requires an explicit `question.type` and a matching block condition.
 
-`fail_open` defaults to `false` and applies to all decision rules. Model connection settings belong in `models`; the earlier draft's `server_endpoint`, direction-specific `questions`, and global `threshold` fields are no longer accepted.
+- `noul` requires instructions and `block_if.probability_at_least`. The threshold is inclusive and ranges from 0 to 1.
+- `choice` requires instructions and at least two labels with descriptions in `choices`. Set `block_if.choice_in` to the labels that should block. The rule uses the selected label even when the provider omits class probabilities.
+
+`fail_open` defaults to `false` and applies to all decision rules. Configure each deployment's connection settings under `models`.
 
 ## Endpoint Contract
 
-For each rule, the action calls the selected model's method:
+This example shows how the rail evaluates a System One yes/no question.
 
 ```python
 answer = await model.decide(
@@ -158,25 +180,25 @@ For output, `state` is `{"bot_message": "Assistant reply"}`. The model's `decide
 }
 ```
 
-Extra answer fields and unrequested IDs are ignored. Missing probabilities, booleans, strings, non-finite values, and values outside [0, 1] are invalid. A nonblank response `model` is preserved in outcome metadata; it is optional.
+For a System One yes/no answer, the adapter reads the requested question ID and requires a numeric probability between 0 and 1, inclusive. A choice answer from either engine must contain one of the declared labels. Class probabilities are optional. If the response includes a nonblank `model`, the rail includes it in the outcome metadata.
 
 Empty or whitespace-only text is allowed without sending a request. Configured API-key environment variables are validated when loading `RailsConfig`. If a key disappears later, a nonempty check raises a configuration error regardless of `fail_open`.
 
 ## Decisions and Failure Handling
 
-Each completed rule reports `source`, `rule`, one-entry `scores` and `thresholds` mappings, `triggered` IDs, and `violations` with the score and threshold behind a block. Skipped empty text has empty evidence collections. For example, when the first input rule blocks:
+Each completed yes/no rule reports the model's `score` and the configured `threshold`. For example, the following metadata shows why the `jailbreak` input rule blocked a message.
 
 ```json
 {
   "source": "input",
   "rule": "jailbreak",
-  "scores": {"jailbreak": 0.97},
-  "thresholds": {"jailbreak": 0.5},
-  "triggered": ["jailbreak"],
-  "violations": [{"question": "jailbreak", "score": 0.97, "threshold": 0.5}],
+  "score": 0.97,
+  "threshold": 0.5,
   "model": "resolved-model-version"
 }
 ```
+
+Choice results report `choice` and, when supplied, a `probabilities` mapping keyed by label. When the rail skips empty text, it reports only `source` and `rule`.
 
 There is no score for later rules that did not run. The action does not include the assessed text in metadata.
 

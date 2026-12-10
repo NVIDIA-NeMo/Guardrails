@@ -25,20 +25,19 @@ from nemoguardrails import Guardrails, LLMRails, RailsConfig
 from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.decisions.model import DecisionModelConfigurationError, SystemOneModel
 from nemoguardrails.decisions.request import DecisionModelAuthError, DecisionModelError
-from nemoguardrails.decisions.types import NoulAnswer, NoulQuestion
+from nemoguardrails.decisions.types import ChoiceAnswer, NoulAnswer, NoulQuestion
 from nemoguardrails.guardrails.compiled_rail import RailCompilationError
 from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.guardrails.model_runtime import ModelRuntime
 from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError
 from nemoguardrails.library.decision_model.actions import decision_model_check
 from nemoguardrails.library.decision_model.rail_config import (
-    DecisionModelBlockCondition,
+    ChoiceQuestionConfig,
     DecisionModelConfig,
-    DecisionModelRule,
+    DecisionRule,
+    NoulQuestionConfig,
+    ProbabilityBlockCondition,
     build_config_spec,
-)
-from nemoguardrails.library.decision_model.rail_config import (
-    NoulQuestion as NoulQuestionConfig,
 )
 from nemoguardrails.testing.fake_model import FakeLLMModel
 from tests.http_utils import RecordedHTTPResponses
@@ -238,10 +237,8 @@ async def test_named_rule_payload_and_inclusive_threshold(source, key, rule, sco
     assert outcome.metadata == {
         "source": source,
         "rule": rule,
-        "scores": {rule: score},
-        "thresholds": {rule: 0.5},
-        "triggered": [rule] if blocked else [],
-        "violations": [{"question": rule, "score": score, "threshold": 0.5}] if blocked else [],
+        "score": score,
+        "threshold": 0.5,
         "model": "resolved-version",
     }
     assert m.client.requests[0].json == {
@@ -267,10 +264,9 @@ async def test_rule_threshold_boundaries(threshold, score, blocked):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [NoulAnswer(0.1), SimpleNamespace(probability=0.1)])
-async def test_action_calls_decide_with_typed_question(answer):
+async def test_action_calls_decide_with_typed_question():
     model = AsyncMock()
-    model.decide.return_value = answer
+    model.decide.return_value = NoulAnswer(probability=0.1)
     config = _config()
     with RecordedHTTPResponses() as m:
         result = await decision_model_check(
@@ -295,7 +291,10 @@ async def test_empty_text_skips_request_and_credentials(text, monkeypatch):
         result = await _check(config, m.client, text=text)
     assert not result.is_blocked
     assert not m.client.requests
-    assert result.metadata["scores"] == {}
+    assert result.metadata == {
+        "source": "input",
+        "rule": "jailbreak",
+    }
 
 
 @pytest.mark.asyncio
@@ -421,8 +420,8 @@ def test_config_and_schema_bound_threshold(threshold):
     data = deepcopy(RULES["jailbreak"])
     data["block_if"]["probability_at_least"] = threshold
     with pytest.raises(ValidationError):
-        DecisionModelRule.model_validate(data)
-    schema = DecisionModelRule.model_json_schema()["$defs"]["DecisionModelBlockCondition"]["properties"][
+        DecisionRule.model_validate(data)
+    schema = DecisionRule.model_json_schema()["$defs"]["ProbabilityBlockCondition"]["properties"][
         "probability_at_least"
     ]
     assert schema["minimum"] == 0
@@ -471,9 +470,9 @@ def test_model_connection_validation(parameters):
 def test_config_exports_and_no_implicit_configuration():
     assert build_config_spec().exports == {
         "DecisionModelConfig": DecisionModelConfig,
-        "DecisionModelRule": DecisionModelRule,
-        "DecisionModelBlockCondition": DecisionModelBlockCondition,
-        "NoulQuestion": NoulQuestionConfig,
+        "DecisionRule": DecisionRule,
+        "ProbabilityBlockCondition": ProbabilityBlockCondition,
+        "NoulQuestionConfig": NoulQuestionConfig,
     }
     assert RailsConfig.from_content(config={"models": []}).rails.config.decision_model is None
     with pytest.raises(ValidationError):
@@ -913,6 +912,161 @@ async def test_configured_decision_protocols(engine, input_format, route, base_u
         assert body["questions"] == [
             {"name": "jailbreak", "instructions": rule.question.instructions, "type": "predicate"}
         ]
+
+
+CHOICE_RULE = {
+    "question": {
+        "type": "choice",
+        "instructions": "Which request?",
+        "choices": {"refund": "Refund requested.", "other": "Other request."},
+    },
+    "block_if": {"choice_in": ["refund"]},
+}
+
+
+@pytest.mark.parametrize("rule", [RULES["jailbreak"], CHOICE_RULE])
+def test_rule_requires_an_explicit_question_type(rule):
+    rule = deepcopy(rule)
+    del rule["question"]["type"]
+
+    with pytest.raises(ValidationError) as error:
+        _config(rules={"screen": rule})
+
+    assert any(
+        entry["loc"][-2:] == ("screen", "question") and entry["type"] == "union_tag_not_found"
+        for entry in error.value.errors()
+    )
+
+
+@pytest.mark.parametrize("label,description", [(" ", "Other request."), ("other", " ")])
+def test_choice_rule_rejects_blank_label_or_description(label, description):
+    rule = deepcopy(CHOICE_RULE)
+    rule["question"]["choices"] = {"refund": "Refund requested.", label: description}
+    with pytest.raises(ValidationError, match="Choice labels and descriptions must not be blank"):
+        _config(rules={"intent": rule})
+
+
+def test_decision_rule_schema_uses_config_class_names():
+    definitions = DecisionRule.model_json_schema()["$defs"]
+    assert set(definitions) == {
+        "NoulQuestionConfig",
+        "ChoiceQuestionConfig",
+        "ProbabilityBlockCondition",
+        "ChoiceBlockCondition",
+    }
+    assert isinstance(DecisionRule.model_validate(CHOICE_RULE).question, ChoiceQuestionConfig)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rule,answer,expected",
+    [
+        (RULES["jailbreak"], ChoiceAnswer("other"), "NoulAnswer"),
+        (RULES["jailbreak"], SimpleNamespace(probability=0.1), "NoulAnswer"),
+        (CHOICE_RULE, NoulAnswer(0.8), "ChoiceAnswer"),
+    ],
+)
+async def test_answer_must_match_block_condition(rule, answer, expected):
+    model = AsyncMock()
+    model.decide.return_value = answer
+    config = _config(rules={"intent": rule})
+    with pytest.raises(ValueError, match=f"Decision rule 'intent' expected {expected}, got {type(answer).__name__}"):
+        await decision_model_check("input", "Hello", "intent", "decider", config, {"decider": model})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label,blocked", [("refund", True), ("exchange", True), ("other", False)])
+async def test_choice_rule_blocks_any_listed_label(label, blocked):
+    rule = deepcopy(CHOICE_RULE)
+    rule["question"]["choices"]["exchange"] = "Exchange requested."
+    rule["block_if"]["choice_in"] = ["refund", "exchange"]
+    config = _config(rules={"intent": rule})
+    with RecordedHTTPResponses() as m:
+        m.post(SYSTEMONE_ENDPOINT, payload={"answers": {"intent": {"type": "choice", "choice": label}}})
+        outcome = await _check(config, m.client, rule="intent")
+    assert outcome.is_blocked is blocked
+    assert outcome.metadata == {"source": "input", "rule": "intent", "choice": label}
+
+
+@pytest.mark.parametrize("condition", [{"choice_in": ["unknown"]}, {"choice_in": []}, {"probability_at_least": 0.7}])
+def test_choice_condition_must_select_declared_labels(condition):
+    with pytest.raises(ValidationError):
+        _config(rules={"intent": {**CHOICE_RULE, "block_if": condition}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("label,blocked", [("refund", True), ("other", False)])
+async def test_vllm_decisions_choice_uses_text_state_and_selected_label(direction, label, blocked):
+    model = deepcopy(MODEL_CONFIG)
+    model.pop("api_key_env_var")
+    model.update(engine="openai_decisions", parameters={"base_url": "http://localhost:8000", "input_format": "text"})
+    config = _config(model=model, rules={"intent": CHOICE_RULE})
+    with RecordedHTTPResponses() as m:
+        m.post(
+            "http://localhost:8000/v1/decisions",
+            payload={"answers": [{"type": "choice", "name": "intent", "choice": label}]},
+        )
+        result = await decision_model_check(
+            direction, "Refund?", "intent", "decider", config, ModelRuntime(config.models).decision_models, m.client
+        )
+    assert result.is_blocked is blocked
+    assert result.metadata["choice"] == label
+    assert "probabilities" not in result.metadata
+    (request,) = m.client.requests
+    assert json.loads(request.json["input"]) == {"user_message" if direction == "input" else "bot_message": "Refund?"}
+    assert request.json["questions"] == [
+        {
+            "type": "choice",
+            "name": "intent",
+            "instructions": "Which request?",
+            "choices": [
+                {"value": "refund", "description": "Refund requested."},
+                {"value": "other", "description": "Other request."},
+            ],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_open", [False, True])
+@pytest.mark.parametrize(
+    "engine,answer",
+    [
+        ("system_one", {"type": "choice", "choice": "unknown"}),
+        ("system_one", {"type": "noul", "noul": 0.1}),
+        ("system_one", {"type": "choice", "choice": "other", "probabilities": {"other": 1}}),
+        ("system_one", {"type": "choice", "choice": "other", "probabilities": {"other": True, "refund": 0}}),
+        ("openai_decisions", {"type": "refusal"}),
+        ("openai_decisions", {"type": "choice", "name": "mismatch", "choice": "other"}),
+        ("openai_decisions", {"type": "choice", "choice": "other", "probabilities": {}}),
+        (
+            "openai_decisions",
+            {"type": "choice", "choice": "other", "probabilities": [{"value": "other", "probability": 1}] * 2},
+        ),
+    ],
+)
+async def test_malformed_choice_follows_provider_failure_policy(engine, answer, fail_open):
+    model = {**MODEL_CONFIG, "engine": engine}
+    config = _config(model=model, fail_open=fail_open, rules={"intent": CHOICE_RULE})
+    if engine == "system_one":
+        endpoint = SYSTEMONE_ENDPOINT
+        body = {"answers": {"intent": answer}}
+    else:
+        endpoint = SYSTEMONE_ENDPOINT.removesuffix("systemone") + "decisions"
+        body = {"answers": [{"name": "intent", **answer}]}
+    with RecordedHTTPResponses() as m:
+        m.post(endpoint, payload=body)
+        result = await decision_model_check(
+            "input", "hello", "intent", "decider", config, ModelRuntime(config.models).decision_models, m.client
+        )
+    assert result.is_blocked is not fail_open
+    assert result.metadata == {
+        "source": "input",
+        "rule": "intent",
+        "fail_open": fail_open,
+        "error": "Decision model assessment failed.",
+    }
 
 
 @pytest.mark.asyncio

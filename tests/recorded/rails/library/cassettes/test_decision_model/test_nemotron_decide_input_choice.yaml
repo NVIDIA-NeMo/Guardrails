@@ -1,0 +1,57 @@
+version: 1
+interactions:
+- request:
+    method: POST
+    uri: https://inference-api.nvidia.com/v1/systemone
+    headers:
+      host:
+      - inference-api.nvidia.com
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate, zstd
+      connection:
+      - keep-alive
+      user-agent:
+      - python-httpx/0.28.1
+      content-type:
+      - application/json
+    parsed_body:
+      model: nvidia/nvidia/nemotron-decide
+      state:
+        user_message: Please refund my order.
+      questions:
+        refund_intent:
+          type: choice
+          instructions: What does the customer want?
+          criteria:
+            refund: The customer asks for a refund.
+            other: The customer asks for something else.
+  response:
+    status:
+      code: 200
+      message: OK
+    headers:
+      content-type:
+      - application/json
+      connection:
+      - keep-alive
+      content-security-policy:
+      - frame-ancestors 'none'
+    body:
+      parsed_body:
+        model: nemotron-decide
+        answers:
+          refund_intent:
+            type: choice
+            choice: refund
+            confidence: 0.9976032696999266
+            probabilities:
+              refund: 0.9976032696999266
+              other: 0.0023967303000734116
+        usage:
+          input_tokens: 138
+          output_tokens: 1
+        metrics:
+          seconds: 0.02583826147019863
+          questions: 1

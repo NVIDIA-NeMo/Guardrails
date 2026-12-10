@@ -335,7 +335,7 @@ For more details, check out the [HuggingFace Classifier Integration](/configure-
 
 ## Decision Model
 
-The NVIDIA NeMo Guardrails library supports named input and output rules backed by System One or OpenAI Decisions. A yes/no rule blocks when the probability reaches its threshold. The example uses System One.
+The NVIDIA NeMo Guardrails library supports named input and output rules backed by System One or OpenAI Decisions. A yes/no rule blocks when the probability reaches its threshold. A choice rule blocks when the model's selected label appears in `block_if.choice_in`. The example uses System One.
 
 ### Example usage
 
