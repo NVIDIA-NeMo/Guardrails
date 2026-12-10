@@ -28,7 +28,7 @@ import warnings
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 from nemoguardrails.actions.rail_outcome import TransformTarget
 from nemoguardrails.base_guardrails import BaseGuardrails
@@ -722,8 +722,10 @@ def _compile_only_deps(config: RailsConfig, llm: Optional[LLMModel] = None) -> R
     model_keys = {model.type for model in plan.specialized_configs}
     if plan.main_model is not None or plan.main_config is not None:
         model_keys.add("main")
+    decision_bindings: dict[str, Any] = dict.fromkeys(model.type for model in plan.decision_configs)
     return RailDependencies(
         llms={key: None for key in model_keys},
+        decision_models=decision_bindings,
         llm_task_manager=LLMTaskManager(config),
         config=config,
     )

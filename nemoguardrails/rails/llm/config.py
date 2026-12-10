@@ -1806,7 +1806,7 @@ def _tool_rail_flows(rails: Rails) -> Iterator[_ToolRailFlow]:
 def _bound_model_types(surface: "RailSurface", params: Dict[str, str]) -> Iterator[str]:
     """Yield the model types *surface* binds for a flow's *params*: baked-in literals and model `$params` it sets."""
     for binding in surface.bindings:
-        if binding.resource != "model":
+        if binding.resource is None:
             continue
         if binding.kind == "literal":
             yield str(binding.value)

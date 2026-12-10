@@ -2721,9 +2721,19 @@ FIXTURES = [
 ]
 
 
+_DECIDER_MODEL = {
+    "type": "decider",
+    "engine": "system_one",
+    "model": "placeholder",
+    "parameters": {"base_url": "https://decision-model.example"},
+}
+
+
 def _build_config(spec: RailSpec, *, enable_rails_exceptions: bool) -> dict[str, Any]:
     models = []
-    if spec.model_type:
+    if spec.model_type == "decider":
+        models.append(_DECIDER_MODEL)
+    elif spec.model_type:
         models.append({"type": spec.model_type, "engine": "openai", "model": "placeholder"})
 
     if spec.direction == "tool_call":
@@ -3027,12 +3037,12 @@ _SURFACE_DIRECTIONS = {
 }
 
 # IORails always has a main model, and compiles a rail whose manifest names a model type only
-# when the config declares it. Supplying the four types the enabled tier binds keeps this table
+# when the config declares it. Supplying the types the enabled tier binds keeps this table
 # about the flow gate; _reject_unconfigured_models is covered in test_compiled_rail.py.
 _IORAILS_MODELS = [
     {"type": model_type, "engine": "openai", "model": "placeholder"}
-    for model_type in ("main", "content_safety", "topic_control", "llama_guard", "decider")
-]
+    for model_type in ("main", "content_safety", "topic_control", "llama_guard")
+] + [_DECIDER_MODEL]
 
 
 def _iorails_config(spec: RailSpec, *, enable_rails_exceptions: bool) -> dict[str, Any]:

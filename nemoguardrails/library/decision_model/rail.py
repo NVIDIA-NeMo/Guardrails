@@ -40,7 +40,7 @@ RAIL = RailManifest(
     name="decision_model",
     metadata=RailMetadata(
         display_name="Decision Model",
-        description="Screens input and output text with user-defined yes/no questions answered by a configured decision model.",
+        description="Screens input and output text with user-defined yes/no rules evaluated by a configured decision model.",
         categories=("input", "output"),
         capabilities=("allow", "block", "classify", "content_safety", "detect_jailbreak"),
         tags=("third-party", "api", "decision_model"),
@@ -62,7 +62,7 @@ RAIL = RailManifest(
                     Binding.literal("source", "input"),
                     Binding.context("text", "user_message"),
                     Binding.surface_param("rule", "rule"),
-                    Binding.model_param("model_name", "model"),
+                    Binding.model_param("model_name", "model", resource="decision_model"),
                 ),
             ),
             RailSurface(
@@ -73,7 +73,7 @@ RAIL = RailManifest(
                     Binding.literal("source", "output"),
                     Binding.context("text", "bot_message"),
                     Binding.surface_param("rule", "rule"),
-                    Binding.model_param("model_name", "model"),
+                    Binding.model_param("model_name", "model", resource="decision_model"),
                 ),
             ),
         ),

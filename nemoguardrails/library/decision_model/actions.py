@@ -22,10 +22,10 @@ from typing import Any
 from nemoguardrails import RailsConfig
 from nemoguardrails.actions.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
-from nemoguardrails.decisions.model import DecisionModelConfigurationError
+from nemoguardrails.decisions.model import DecisionModel, DecisionModelConfigurationError
 from nemoguardrails.decisions.request import DecisionModelAuthError, DecisionModelError
+from nemoguardrails.decisions.types import NoulQuestion
 from nemoguardrails.http import HTTPClient
-from nemoguardrails.library.decision_model.rail_config import NoulQuestion
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +44,7 @@ async def decision_model_check(
     rule: str,
     model_name: str,
     config: RailsConfig,
-    llms: Mapping[str, Any],
+    decision_models: Mapping[str, DecisionModel],
     http_client: HTTPClient | None = None,
     **kwargs,
 ) -> RailOutcome:
@@ -58,9 +58,9 @@ async def decision_model_check(
     settings = config.rails.config.decision_model
     if settings is None or rule not in settings.rules:
         raise DecisionModelConfigurationError("The selected decision model rule is not configured.")
-    model = llms.get(model_name)
-    if not callable(getattr(model, "decide", None)):
-        raise DecisionModelConfigurationError("The selected model must implement decide().")
+    model = decision_models.get(model_name)
+    if model is None:
+        raise DecisionModelConfigurationError(f"No decision model is configured with the name {model_name!r}.")
     selected_rule = settings.rules[rule]
     metadata: dict[str, Any] = {
         "source": source,
@@ -76,12 +76,10 @@ async def decision_model_check(
     try:
         answer = await model.decide(
             name=rule,
-            question=NoulQuestion(instructions=selected_rule.question.instructions),
+            question=NoulQuestion(selected_rule.question.instructions),
             state={"user_message" if source == "input" else "bot_message": text},
             http_client=http_client,
         )
-    except DecisionModelConfigurationError:
-        raise
     except DecisionModelAuthError:
         log.error("Decision model authentication failed.")
         if not settings.fail_open:

@@ -17,6 +17,7 @@
 
 import asyncio
 import importlib.util
+import inspect
 import json
 import logging
 import os
@@ -80,7 +81,6 @@ from nemoguardrails.llm.clients._errors import build_streaming_error_payload
 from nemoguardrails.llm.models.resources import (
     build_model_resources,
     resolve_model_resources,
-    split_decision_models,
 )
 from nemoguardrails.logging.explain import ExplainInfo
 from nemoguardrails.logging.processing_log import compute_generation_log
@@ -585,11 +585,11 @@ class LLMRails(BaseGuardrails):
         from nemoguardrails._compat.langchain_kwargs import check_langchain_kwargs
         from nemoguardrails.llm.frameworks import get_default_framework
 
-        models_to_check = (
-            [model for model in self.config.models if model.type != "main"]
-            if self.llm is not None
-            else self.config.models
-        )
+        plan = resolve_model_resources(self.config.models, main_model=self.llm)
+        ignored_types = {model.type for model in plan.decision_configs}
+        if self.llm is not None:
+            ignored_types.add("main")
+        models_to_check = (model for model in self.config.models if model.type not in ignored_types)
         check_langchain_kwargs(models_to_check, get_default_framework())
 
         if self.llm is not None and any(model.type == "main" for model in self.config.models):
@@ -598,8 +598,6 @@ class LLMRails(BaseGuardrails):
                 "The LLM provided via constructor will be used and the main LLM from config will be ignored."
             )
 
-        chat_configs, decision_models = split_decision_models(self.config.models)
-        plan = resolve_model_resources(chat_configs, main_model=self.llm)
         resources = build_model_resources(plan, main_mode="chat")
         self.llm = resources.main_model
         if self.llm is not None:
@@ -616,7 +614,8 @@ class LLMRails(BaseGuardrails):
             bound_model = getattr(self, model_name)
             self.runtime.register_action_param(model_name, bound_model)
             llms[model_type] = bound_model
-        self.runtime.register_action_param("llms", {**llms, **decision_models})
+        self.runtime.register_action_param("llms", llms)
+        self.runtime.register_action_param("decision_models", resources.decision_models)
         if resources.caches:
             self.runtime.register_action_param("model_caches", resources.caches)
 
@@ -1893,6 +1892,13 @@ class LLMRails(BaseGuardrails):
                 if isinstance(value, str) and value.startswith("$"):
                     value = context_params.get(value[1:], value)
                 resolved_action_params[key] = value
+
+            if decision_models := self.runtime.registered_action_params.get("decision_models"):
+                fn = self.runtime.action_dispatcher.get_action(action_name)
+                if (inspect.isfunction(fn) or inspect.ismethod(fn)) and "decision_models" in inspect.signature(
+                    fn
+                ).parameters:
+                    resolved_action_params["decision_models"] = decision_models
 
             return {
                 # TODO:: are there other context variables that need to be passed?

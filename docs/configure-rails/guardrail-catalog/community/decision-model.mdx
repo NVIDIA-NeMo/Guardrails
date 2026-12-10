@@ -6,7 +6,14 @@ title: "Decision Model Integration"
 
 The NVIDIA NeMo Guardrails library screens input and output with named yes/no rules. Each rule selects a configured decision model and blocks when its answer probability reaches the rule's threshold.
 
-This optional integration requires no additional Python packages. The `system_one` engine uses the library's shared HTTP client to call `/v1/systemone`, independently of the OpenAI-compatible and LangChain chat frameworks. It supports `noul` questions; choice and score questions are not supported.
+This optional integration requires no additional Python packages. Both decision engines use the library's shared HTTP client. Choose the engine that matches the endpoint your deployment serves.
+
+| Engine | Endpoint | Question sent for a yes/no rule |
+| --- | --- | --- |
+| `system_one` | `/v1/systemone` | `noul` |
+| `openai_decisions` | `/v1/decisions` | `predicate` |
+
+For a compatible vLLM server, set `model` to the served model name and `parameters.base_url` to the server URL. For a Decisions endpoint that accepts text input, set `parameters.input_format: text` to send the message state as a JSON string. The default for `openai_decisions` is structured `input_json`.
 
 ## Setup
 
@@ -54,7 +61,7 @@ rails:
             probability_at_least: 0.5
 ```
 
-`$model` matches a `type` in `models`. `$rule` selects an entry under `rails.config.decision_model.rules`. Configure your application's main generation model separately. The manifest-backed input/output engine and Colang 1.0 discover these rails automatically.
+`$model` selects a deployment by its `type` in `models`. For a decision rail, that deployment must use `system_one` or `openai_decisions`. `$rule` selects an entry under `rails.config.decision_model.rules`. Configure your application's main generation model separately. The manifest-backed input/output engine and Colang 1.0 discover these rails automatically.
 
 With the default sequential execution, rules run in the configured order, with one request per rule. If `jailbreak` blocks, `harmful_request` does not run and reports no score. Input and output can be enabled independently. If you enable `rails.input.parallel` or `rails.output.parallel`, rules can already be running when another rule blocks.
 
@@ -97,14 +104,16 @@ Define only the directions you want to screen. With both flows defined, Colang 2
 
 ## Model and Rule Options
 
-The selected `models` entry requires `engine: system_one`, a dedicated `type`, a `model` identifier, and `parameters.base_url`. It is a decision model, not a main generation or embedding model. Model caching and text-completion mode are unsupported.
+The selected `models` entry requires a supported `engine`, a `type` distinct from every chat deployment name, a `model` identifier, and `parameters.base_url`. It is a decision model, not a main generation or embedding model. Model caching and text-completion mode are unsupported.
 
 | Model option | Default | Description |
 | --- | --- | --- |
 | `api_key_env_var` | None | Environment variable containing the bearer token. When omitted, no `Authorization` header is sent. |
-| `parameters.base_url` | Required | Service base URL. The adapter appends `/v1/systemone`; do not include that suffix. Credentials, query strings, and fragments are rejected. |
+| `parameters.base_url` | Required | Service base URL. The adapter appends its endpoint path. A base URL ending in `/v1` is also supported. Credentials, query strings, and fragments are rejected. |
 | `parameters.timeout` | `10.0` | Positive, finite per-request timeout in seconds. |
 | `parameters.verify_ssl` | `true` | Verify the TLS certificate. Disabling it logs a warning and uses a call-scoped client instead of the shared verifying client. |
+
+Additional provider parameters are forwarded in the request body. The adapter owns `model`, `questions`, and the message state. Set credentials with `api_key_env_var`.
 
 The base URL must use HTTP or HTTPS. Authentication requires HTTPS. Use `verify_ssl: false` only for certificates you trust on an internal service.
 
@@ -126,9 +135,9 @@ answer = await model.decide(
 blocked = answer.probability >= rule.block_if.probability_at_least
 ```
 
-`NoulQuestion` is defined in `nemoguardrails.library.decision_model.rail_config`; `NoulAnswer` and the System One adapter are in `nemoguardrails.decisions.model`.
+`nemoguardrails.decisions` contains the question and answer types and the provider adapters. The rail selects the rule and applies its block condition.
 
-The adapter sends one HTTP POST with the rule key as the question ID:
+The System One adapter sends one HTTP POST with the rule key as the question ID:
 
 ```json
 {
@@ -173,12 +182,12 @@ There is no score for later rules that did not run. The action does not include 
 
 Timeouts, connection errors, non-200 responses, malformed JSON, and invalid probabilities block by default. With `fail_open: true`, these failures allow text and carry `error` and `fail_open: true` in metadata. The rail logs sanitized failure messages, without request text, response bodies, or credentials.
 
-HTTP 401/403 raises an authentication error by default. Colang reports a system error instead of a content refusal. With `fail_open: true`, authentication failures also allow text, with a warning and failure metadata. Missing rules, models without `decide`, and missing credentials remain configuration errors regardless of `fail_open`.
+HTTP 401/403 raises an authentication error by default. Colang reports a system error instead of a content refusal. With `fail_open: true`, authentication failures also allow text, with a warning and failure metadata. Missing rules, unknown decision deployments, and missing credentials remain configuration errors regardless of `fail_open`.
 
 Colang flows render the standard refusal on a block. With `enable_rails_exceptions: true`, they emit `DecisionModelCheckRailException` instead. Refer to [Exceptions](/configure-guardrails/exceptions).
 
 ## Limitations and Privacy
 
-The rail screens text on input and output. It does not screen retrieval chunks or tool calls, or redact content. Every reached rule adds one HTTP request for nonempty text. The adapter does not add retries.
+The rail screens text on input and output. It does not screen retrieval chunks or tool calls, or redact content. Every reached rule adds one HTTP request for nonempty text. By default the adapter sends each POST once. It preserves an explicitly configured retry policy on the injected HTTP client.
 
 The configured endpoint receives the user message or assistant response together with question instructions. Review your service's retention policy. Place a PII masking rail before this rail if you need to remove sensitive data before transmission. Pin an evaluated model version for reproducibility; aliases can change.

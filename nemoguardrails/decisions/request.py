@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2023-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -13,10 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Client for decision model endpoints using the state/questions/answers protocol."""
+"""HTTP transport and response validation for native decision APIs."""
 
-from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Any
 
 from nemoguardrails.http import (
     HTTPClient,
@@ -24,10 +23,14 @@ from nemoguardrails.http import (
     HTTPResponseDecodeError,
     HTTPTimeoutError,
     HTTPTLSConfig,
+    RetryPolicy,
     create_http_client,
     http_call,
 )
+from nemoguardrails.http.composition import ensure_retrying_http_client
 
+# The default policy excludes POST. Respect an injected client's explicit retry policy.
+_RETRY_POLICY = RetryPolicy()
 AUTH_FAILURE_STATUS_CODES = frozenset({401, 403})
 
 
@@ -39,65 +42,30 @@ class DecisionModelAuthError(DecisionModelError):
     """The decision model rejected the credentials (HTTP 401 or 403)."""
 
 
-@dataclass(frozen=True)
-class DecisionModelAssessment:
-    scores: Dict[str, float]
-    model: Optional[str] = None
-
-
-async def decision_model_request(
-    state: dict[str, str],
-    questions: Dict[str, str],
+async def post_decision(
     server_endpoint: str,
-    model: str,
-    api_key: Optional[str],
-    http_client: Optional[HTTPClient] = None,
-    timeout: float = 10.0,
-    verify_ssl: bool = True,
-) -> DecisionModelAssessment:
-    """Ask the decision model yes/no (Noul) questions about structured state.
-
-    All questions go in a single request to the configured endpoint.
-
-    Args:
-        state: Named text fields to assess, sent in the "state" field.
-        questions: Mapping of question id to the yes/no question instructions.
-        server_endpoint: The assessment endpoint URL.
-        model: The decision model identifier.
-        api_key: The API key, sent as a bearer token. When ``None``, no Authorization header is sent.
-        http_client: Optional shared HTTP client. Ignored when ``verify_ssl`` is false, because the
-            shared client verifies certificates.
-        timeout: Per-request timeout in seconds.
-        verify_ssl: Verify the endpoint's TLS certificate. When false, the request uses its own
-            client with verification disabled.
-
-    Returns:
-        Per-question probabilities (0-1) and the resolved model identifier, when supplied.
-
-    Raises:
-        DecisionModelAuthError: If the service answers 401 or 403.
-        DecisionModelError: If the call fails, times out, or the response is malformed.
-            Messages never include the request text.
-    """
-    payload = {
-        "state": state,
-        "model": model,
-        "questions": {qid: {"type": "noul", "instructions": instructions} for qid, instructions in questions.items()},
-    }
+    payload: dict[str, Any],
+    api_key: str | None,
+    http_client: HTTPClient | None,
+    timeout: float,
+    verify_ssl: bool,
+) -> dict[str, Any]:
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
     try:
         response = await http_call(
-            http_client if verify_ssl else None,
+            ensure_retrying_http_client(http_client, _RETRY_POLICY) if http_client is not None and verify_ssl else None,
             "POST",
             server_endpoint,
             json=payload,
             headers=headers,
             timeout=timeout,
             raise_for_status=False,
-            factory=lambda: create_http_client(timeout=timeout, tls=HTTPTLSConfig(verify=verify_ssl)),
+            factory=lambda: ensure_retrying_http_client(
+                create_http_client(timeout=timeout, tls=HTTPTLSConfig(verify=verify_ssl)), _RETRY_POLICY
+            ),
         )
     except HTTPTimeoutError as err:
         raise DecisionModelError(f"Decision model call timed out after {timeout} seconds.") from err
@@ -118,20 +86,6 @@ async def decision_model_request(
     except HTTPResponseDecodeError as err:
         raise DecisionModelError("Failed to parse Decision model response as JSON.") from err
 
-    answers = data.get("answers") if isinstance(data, dict) else None
-    if not isinstance(answers, dict):
-        raise DecisionModelError("Invalid response from the decision model: missing 'answers' object.")
-
-    scores: Dict[str, float] = {}
-    for qid in questions:
-        answer = answers.get(qid)
-        value = answer.get("noul") if isinstance(answer, dict) else None
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value <= 1.0:
-            raise DecisionModelError(
-                f"Invalid response from the decision model: bad or missing noul answer for question '{qid}'."
-            )
-        scores[qid] = float(value)
-    resolved_model = data.get("model")
-    if not isinstance(resolved_model, str) or not resolved_model.strip():
-        resolved_model = None
-    return DecisionModelAssessment(scores=scores, model=resolved_model)
+    if not isinstance(data, dict):
+        raise DecisionModelError("Invalid decision model response: missing answers.")
+    return data

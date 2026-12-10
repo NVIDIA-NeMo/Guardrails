@@ -13,19 +13,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""System One adapter kept local until the shared decisions package is introduced."""
+"""Configured adapters for System One and OpenAI Decisions endpoints."""
 
+import json
 import logging
 import os
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from nemoguardrails.decisions.request import decision_model_request
+from nemoguardrails.decisions.request import DecisionModelError, post_decision
+from nemoguardrails.decisions.types import NoulAnswer, NoulQuestion
+from nemoguardrails.exceptions import InvalidModelConfigurationError
 from nemoguardrails.http import HTTPClient
-from nemoguardrails.library.decision_model.rail_config import NoulQuestion
 
 if TYPE_CHECKING:
     from nemoguardrails.rails.llm.config import Model
@@ -33,18 +35,14 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class NoulAnswer:
-    probability: float
-    model: str | None = None
-
-
-class DecisionModelConfigurationError(ValueError):
+class DecisionModelConfigurationError(InvalidModelConfigurationError):
     """Invalid model selection or missing credentials; never covered by fail_open."""
 
 
-class SystemOneParameters(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+class DecisionParameters(BaseModel):
+    """Connection settings for one deployment. Extra provider options go in the request body."""
+
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
     base_url: str = Field(min_length=1)
     timeout: float = Field(default=10.0, gt=0, allow_inf_nan=False)
     verify_ssl: bool = True
@@ -58,10 +56,10 @@ class SystemOneParameters(BaseModel):
             valid = (
                 parsed.scheme in {"http", "https"}
                 and parsed.hostname
-                and not parsed.username
-                and not parsed.password
-                and not parsed.query
-                and not parsed.fragment
+                and parsed.username is None
+                and parsed.password is None
+                and "?" not in value
+                and "#" not in value
                 and not any(char.isspace() for char in value)
             )
             parsed.port
@@ -71,21 +69,48 @@ class SystemOneParameters(BaseModel):
             raise ValueError("base_url must be an absolute http(s) URL without credentials, query, or fragment")
         return value
 
+    @model_validator(mode="after")
+    def validate_body_options(self):
+        reserved = {
+            "api_key",
+            "model",
+            "model_name",
+            "state",
+            "questions",
+            "input",
+            "default_headers",
+            "default_query",
+            "max_attempts",
+            "timeout_connect",
+            "input_format",
+        }
+        if reserved.intersection(self.model_extra or {}):
+            raise ValueError("Decision model parameters contain a reserved request or transport option.")
+        return self
 
-class SystemOneModel:
-    """Answer one named Noul question per request, without choosing the rail verdict."""
 
-    def __init__(self, config: "Model") -> None:
-        if config.engine != "system_one" or config.type in {"main", "embeddings", "jailbreak_detection"}:
-            raise DecisionModelConfigurationError("System One requires a dedicated decision model type.")
-        if config.mode != "chat" or (config.cache and config.cache.enabled):
-            raise DecisionModelConfigurationError("System One does not support text-completion mode or model caching.")
-        self.parameters = SystemOneParameters.model_validate(config.parameters)
-        self.model = config.model
-        self.api_key_env_var = config.api_key_env_var
+class OpenAIDecisionParameters(DecisionParameters):
+    input_format: Literal["input_json", "text"] = "input_json"
+
+
+class DecisionModel(ABC):
+    """Adapter for one configured decision model deployment.
+
+    Subclasses build the provider payload in ``_payload`` and decode its
+    response in ``_answer``. The base class handles credentials and transport.
+    """
+
+    engine: ClassVar[str]
+    parameter_type: ClassVar[type[DecisionParameters]] = DecisionParameters
+
+    def __init__(self, *, model: str, parameters: dict[str, Any], api_key_env_var: str | None = None) -> None:
+        self.parameters = self.parameter_type.model_validate(parameters)
+        self.url = self._endpoint(self.parameters.base_url)
+        self.model = model
+        self.api_key_env_var = api_key_env_var
         if self.api_key_env_var is not None and not self.api_key_env_var.strip():
             raise DecisionModelConfigurationError("api_key_env_var must not be blank.")
-        if self.api_key_env_var and urlsplit(self.parameters.base_url).scheme != "https":
+        if self.api_key_env_var and urlsplit(self.url).scheme != "https":
             raise DecisionModelConfigurationError("base_url must use HTTPS when api_key_env_var is configured.")
         if not self.parameters.verify_ssl:
             log.warning("Decision model: TLS verification is disabled (verify_ssl is false).")
@@ -93,6 +118,16 @@ class SystemOneModel:
     async def decide(
         self, name: str, question: NoulQuestion, state: dict[str, str], *, http_client: HTTPClient | None = None
     ) -> NoulAnswer:
+        """Evaluate one named question against the supplied state.
+
+        The rail passes its rule name as ``name`` and the text to assess in
+        ``state`` under ``user_message`` for input or ``bot_message`` for output.
+
+        The caller applies its probability threshold to the returned answer.
+
+        A missing configured credential raises DecisionModelConfigurationError.
+        Provider failures and invalid answers raise DecisionModelError.
+        """
         api_key = None
         if self.api_key_env_var:
             api_key = os.environ.get(self.api_key_env_var)
@@ -100,15 +135,106 @@ class SystemOneModel:
                 raise DecisionModelConfigurationError(
                     "The configured decision model API-key environment variable is unset."
                 )
-        assert self.model is not None
-        assessment = await decision_model_request(
-            state,
-            {name: question.instructions},
-            f"{self.parameters.base_url}/v1/systemone",
-            self.model,
-            api_key,
-            http_client=http_client,
-            timeout=self.parameters.timeout,
-            verify_ssl=self.parameters.verify_ssl,
+        payload = {**(self.parameters.model_extra or {}), "model": self.model, **self._payload(name, question, state)}
+        body = await post_decision(
+            self.url, payload, api_key, http_client, self.parameters.timeout, self.parameters.verify_ssl
         )
-        return NoulAnswer(probability=assessment.scores[name], model=assessment.model)
+        return self._answer(body, name, question)
+
+    @staticmethod
+    @abstractmethod
+    def _endpoint(base_url: str) -> str: ...
+
+    @abstractmethod
+    def _payload(self, name: str, question: NoulQuestion, state: dict[str, str]) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def _answer(self, body: dict, name: str, question: NoulQuestion) -> NoulAnswer: ...
+
+
+def resolved_model(body: dict) -> str | None:
+    value = body.get("model")
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def probability(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        raise DecisionModelError("Decision answer must contain a probability between zero and one.")
+    return float(value)
+
+
+def _v1_base_url(base_url: str) -> str:
+    return base_url if urlsplit(base_url).path.endswith("/v1") else f"{base_url}/v1"
+
+
+class SystemOneModel(DecisionModel):
+    engine = "system_one"
+
+    @staticmethod
+    def _endpoint(base_url: str) -> str:
+        return f"{_v1_base_url(base_url)}/systemone"
+
+    def _payload(self, name: str, question: NoulQuestion, state: dict[str, str]) -> dict[str, Any]:
+        wire_question: dict[str, Any] = {"type": question.type, "instructions": question.instructions}
+        return {"state": state, "questions": {name: wire_question}}
+
+    def _answer(self, body: dict, name: str, question: NoulQuestion) -> NoulAnswer:
+        answers = body.get("answers")
+        if not isinstance(answers, dict):
+            raise DecisionModelError("Invalid decision model response: missing answers object.")
+        answer = answers.get(name)
+        if not isinstance(answer, dict):
+            raise DecisionModelError(f"Missing decision answer for question '{name}'.")
+        if answer.get("type", "noul") != "noul":
+            raise DecisionModelError("Unexpected decision answer type.")
+        try:
+            score = probability(answer.get("noul"))
+        except DecisionModelError as err:
+            raise DecisionModelError(f"Invalid noul answer for question '{name}'.") from err
+        return NoulAnswer(score, resolved_model(body))
+
+
+class OpenAIDecisionsModel(DecisionModel):
+    engine = "openai_decisions"
+    parameter_type = OpenAIDecisionParameters
+
+    @staticmethod
+    def _endpoint(base_url: str) -> str:
+        return f"{_v1_base_url(base_url)}/decisions"
+
+    def _payload(self, name: str, question: NoulQuestion, state: dict[str, str]) -> dict[str, Any]:
+        evidence = (
+            json.dumps(state, ensure_ascii=False)
+            if isinstance(self.parameters, OpenAIDecisionParameters) and self.parameters.input_format == "text"
+            else [{"role": "user", "content": [{"type": "input_json", "data": state}]}]
+        )
+        wire_question: dict[str, Any] = {"type": "predicate", "name": name, "instructions": question.instructions}
+        return {"input": evidence, "questions": [wire_question]}
+
+    def _answer(self, body: dict, name: str, question: NoulQuestion) -> NoulAnswer:
+        answers = body.get("answers")
+        if body.get("status") not in (None, "completed") or not isinstance(answers, list) or len(answers) != 1:
+            raise DecisionModelError("Expected a completed decision with one answer.")
+        answer = answers[0]
+        if not isinstance(answer, dict) or answer.get("name") != name or answer.get("type") != "predicate":
+            raise DecisionModelError("Unexpected decision answer name or type.")
+        return NoulAnswer(probability(answer.get("probability")), resolved_model(body))
+
+
+DECISION_ADAPTERS: dict[str, type[DecisionModel]] = {
+    adapter.engine: adapter for adapter in (SystemOneModel, OpenAIDecisionsModel)
+}
+
+
+def create_decision_model(config: "Model") -> DecisionModel:
+    """Build an adapter for a configured native decision deployment."""
+    adapter = DECISION_ADAPTERS[config.engine]
+    if config.type in {"main", "embeddings", "jailbreak_detection"}:
+        raise DecisionModelConfigurationError(f"{config.engine} requires a dedicated decision model type.")
+    if config.mode != "chat" or (config.cache and config.cache.enabled):
+        raise DecisionModelConfigurationError(
+            f"{config.engine} does not support text-completion mode or model caching."
+        )
+    if not config.model or not config.model.strip():
+        raise DecisionModelConfigurationError(f"A model name is required for decision deployment {config.type!r}.")
+    return adapter(model=config.model, parameters=config.parameters, api_key_env_var=config.api_key_env_var)
