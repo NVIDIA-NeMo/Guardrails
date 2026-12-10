@@ -62,8 +62,9 @@ export HIDDENLAYER_CLIENT_SECRET=...
 ```
 
 Then add the flows to `config.yml`.
-The per-tool rails check a tool call or tool result only when the tool is declared, either on the request in `options.llm_params` or on the main model, and listed by name under `per_tool`.
-The `tool call validation` rail blocks a call to an undeclared tool, or with arguments that do not match the tool's schema, before HiddenLayer is called.
+The per-tool rails check the calls and results of the tools you list by name under `per_tool`.
+A tool call is checked when the tool is also declared, either on the request in `options.llm_params` or on the main model. A call to an undeclared tool, or one whose arguments do not match the tool's schema, is blocked before HiddenLayer is called.
+A tool result needs no declaration. It is matched to the earlier call it answers, and checked when that call's tool is listed under `per_tool`.
 
 ```yaml
 models:
@@ -106,7 +107,8 @@ rails:
       run_sql: [hiddenlayer check tool result]
 ```
 
-Per-request `tools` reach the server only for non-streaming requests on a `passthrough: true` configuration.
+The server accepts per-request `tools` on Colang 1.0 configurations that define no dialog flows (`user_messages`), for streaming and non-streaming requests.
+A streaming request with tools runs the rails first and returns the result as buffered SSE.
 For tool calling on IORails, refer to [Tool Calling](/configure-guardrails/guardrail-catalog/tool-calling).
 See `examples/configs/hiddenlayer/` for a complete configuration.
 
