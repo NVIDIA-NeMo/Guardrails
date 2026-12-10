@@ -36,7 +36,7 @@ def _load_from_path(colang_content, yaml_content):
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
         (temp_path / "config.yml").write_text(yaml_content or "models: []\n")
-        (temp_path / "rails.co").write_text(colang_content)
+        (temp_path / "main.co").write_text(colang_content)
         return RailsConfig.from_path(str(temp_path))
 
 
@@ -101,6 +101,24 @@ def test_v1_parse_error_carries_location(content, line):
     """A Colang 1.0 parse failure raises ColangParsingError with the failing line, the filename and the cause."""
     with pytest.raises(ColangParsingError, match=f"Error parsing line {line} in main.co") as exc_info:
         parse_colang_file("main.co", content=content)
+
+    assert exc_info.value.line == line
+    assert exc_info.value.filename == "main.co"
+    assert exc_info.value.__cause__ is not None
+
+
+@pytest.mark.parametrize(
+    ("content", "version", "line"),
+    [
+        ("flow main\n  $x = = 1\n", "2.x", 2),
+        ("define flow f\n  goto missing\n", "1.0", None),
+    ],
+    ids=["v2-syntax", "v1-undefined-checkpoint"],
+)
+def test_parse_colang_file_raises_parsing_error(content, version, line):
+    """`parse_colang_file` raises ColangParsingError for any parser failure, keeping the location and the cause."""
+    with pytest.raises(ColangParsingError) as exc_info:
+        parse_colang_file("main.co", content=content, version=version)
 
     assert exc_info.value.line == line
     assert exc_info.value.filename == "main.co"
@@ -227,9 +245,11 @@ def test_malformed_colang_raises_parsing_error_quoting_the_line(load, colang_con
 
 @entry_points
 def test_unsupported_colang_version_raises_parsing_error(load):
-    """Both config entry points report an unsupported Colang version as a ColangParsingError."""
-    with pytest.raises(ColangParsingError, match="Unsupported colang version 3.0"):
+    """Both config entry points report an unsupported Colang version as a ColangParsingError naming the file."""
+    with pytest.raises(ColangParsingError, match="Unsupported colang version 3.0") as exc_info:
         load("define flow f\n  bot say hi\n", 'colang_version: "3.0"\n')
+
+    assert Path(exc_info.value.filename).name == "main.co"
 
 
 def test_yaml_flow_with_malformed_element_raises_parsing_error():

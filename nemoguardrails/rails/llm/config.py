@@ -1000,7 +1000,7 @@ def _parse_colang_content(filename: str, content: str, colang_version: str, sour
     from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 
     if colang_version not in ("1.0", "2.x"):
-        raise ColangParsingError(f"Unsupported colang version {colang_version} for file: {source}")
+        raise ColangParsingError(f"Unsupported colang version {colang_version} for file: {source}", filename=source)
 
     try:
         return parse_colang_file(filename, content=content, version=colang_version)
