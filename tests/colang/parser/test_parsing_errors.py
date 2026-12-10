@@ -202,8 +202,15 @@ def test_v1_parser_stops_when_the_input_keeps_growing():
 
 @pytest.mark.parametrize(
     "content",
-    ['send StartUtteranceBotAction(script="hi")\n', "match UtteranceUserAction.Finished()\n", "$x = 1\n"],
-    ids=["send", "match", "assignment"],
+    [
+        'send StartUtteranceBotAction(script="hi")\n',
+        "match UtteranceUserAction.Finished()\n",
+        "$x = 1\n",
+        "pass\n",
+        "while True\n  pass\n",
+        "if True\n  pass\n",
+    ],
+    ids=["send", "match", "assignment", "pass", "while", "if"],
 )
 def test_v2_single_statement_outside_flow_raises_parsing_error(content):
     """A Colang 2.x file whose only statement sits outside a flow raises ColangParsingError at that line."""
@@ -211,6 +218,35 @@ def test_v2_single_statement_outside_flow_raises_parsing_error(content):
         parse_colang_file("main.co", content=content, version="2.x")
 
     assert exc_info.value.line == 1
+
+
+@pytest.mark.parametrize(
+    ("content", "line"),
+    [
+        ("flow a\n  pass\n$x = 1\n", 3),
+        ("$x = 1\nflow a\n  pass\n", 1),
+        ("$x = 1\n$x = 2\n", 1),
+        ('flow a\n  bot say "hi"\nbot say "bye"\n', 3),
+        ("flow a\n  ...\n\nflow b\n  ...\n$x = 1\n", 6),
+    ],
+    ids=["after-flow", "before-flow", "without-flow", "dedented-flow-line", "after-ellipsis"],
+)
+def test_v2_statement_next_to_other_statements_raises_parsing_error(content, line):
+    """A Colang 2.x statement outside a flow raises ColangParsingError at its line when the file holds more statements."""
+    with pytest.raises(ColangParsingError, match="inside a flow") as exc_info:
+        parse_colang_file("main.co", content=content, version="2.x")
+
+    assert exc_info.value.line == line
+
+
+def test_v2_docstring_comments_and_imports_load_next_to_flows():
+    """A Colang 2.x docstring, comments, blank lines and imports load next to a flow."""
+    content = '"""Rails for a test."""\n\nimport core\n\n# A comment.\nflow a\n  pass\n'
+
+    result = parse_colang_file("main.co", content=content, version="2.x")
+
+    assert [flow.name for flow in result["flows"]] == ["a"]
+    assert result["import_paths"] == ["core"]
 
 
 def test_v2_single_import_is_recorded():

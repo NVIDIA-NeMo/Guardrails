@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import textwrap
+from typing import Any, List, Tuple
 
 import yaml
 
@@ -58,6 +59,11 @@ class ColangParser:
 
         Currently, only the "..." is expanded.
         """
+        return "\n".join(ColangParser._expand_lines(content))
+
+    @staticmethod
+    def _expand_lines(content: str) -> List[str]:
+        """Expands each line of the content; an expanded line can span several lines."""
         lines = content.split("\n")
 
         in_docstring = False
@@ -93,7 +99,17 @@ class ColangParser:
                     line,
                 )
 
-        return "\n".join(lines)
+        return lines
+
+    @staticmethod
+    def _original_line_number(content: str, expanded_line_number: int) -> int:
+        """Maps a line number in the expanded content back to the line of the content it came from."""
+        last_line_number = 0
+        for line_number, expanded_line in enumerate(ColangParser._expand_lines(content), start=1):
+            last_line_number += expanded_line.count("\n") + 1
+            if expanded_line_number <= last_line_number:
+                return line_number
+        return expanded_line_number
 
     def parse_content(self, content: str, print_tokens: bool = False, print_parsing_tree: bool = False) -> dict:
         """Parse the provided content and create element structure."""
@@ -117,32 +133,29 @@ class ColangParser:
 
         result: dict = {"flows": []}
 
-        # For the special case when we only have one flow in the colang file
-        if isinstance(data, Flow):
-            data.file_info["exclude_from_llm"] = exclude_flows_from_llm
-            result["flows"].append(data)
-        elif isinstance(data, Import):
-            result["import_paths"] = [self._get_import_path(data)]
-        elif not isinstance(data["elements"], list):
-            source = getattr(data, "_source", None)
-            raise ColangParsingError(
-                "Colang 2.x statements must be placed inside a flow.",
-                line=source.line if source else None,
-                column=source.column if source else None,
-            )
-        else:
-            # Otherwise, it's a sequence and we take all the flow elements and return them
-            for element in data["elements"]:
-                if element["_type"] == "flow":
-                    element.file_info["exclude_from_llm"] = exclude_flows_from_llm
-                    result["flows"].append(element)
-                elif element["_type"] == "import":
-                    if "import_paths" not in result:
-                        result["import_paths"] = []
-
-                    result["import_paths"].append(self._get_import_path(element))
+        for statement, node in self._top_level_statements(data, tree):
+            if isinstance(statement, Flow):
+                statement.file_info["exclude_from_llm"] = exclude_flows_from_llm
+                result["flows"].append(statement)
+            elif isinstance(statement, Import):
+                result.setdefault("import_paths", []).append(self._get_import_path(statement))
+            elif statement["_type"] not in ("stmt", "doc_string_stmt"):
+                line = getattr(node.meta, "line", None)
+                raise ColangParsingError(
+                    "Colang 2.x statements must be placed inside a flow.",
+                    line=self._original_line_number(content, line) if line else None,
+                    column=getattr(node.meta, "column", None),
+                )
 
         return result
+
+    @staticmethod
+    def _top_level_statements(data: Any, tree: Any) -> List[Tuple[Any, Any]]:
+        """Pairs each top-level statement with its parse tree node, which holds its location."""
+        # A file with a single statement parses to that statement, not to a sequence.
+        if isinstance(data, dict) and data["_type"] in ("start", "suite"):
+            return list(zip(data["elements"], tree.children))
+        return [(data, tree)]
 
     @staticmethod
     def _get_import_path(import_el: Import) -> str:
