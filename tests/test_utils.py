@@ -264,6 +264,7 @@ def test_script_updated_event_requires_interim_script():
         ('check $model="decision model" $rule=harm', {"model": "decision model", "rule": "harm"}),
         ("check(rule='harm',model=decider)", {"rule": "harm", "model": "decider"}),
         ("check $rule=harm,model=decider", {"rule": "harm", "model": "decider"}),
+        ('check $rule="refund policy",model=decider', {"rule": "refund policy", "model": "decider"}),
         ("check $model=decider", {"model": "decider"}),
         ("check", {}),
     ],
@@ -272,3 +273,19 @@ def test_flow_parameters_preserve_legacy_syntax_and_all_named_rail_arguments(ref
     from nemoguardrails.utils import _get_flow_params
 
     assert _get_flow_params(reference) == expected
+
+
+@pytest.mark.parametrize("assignments", ['$rule="Safety (internal)" $model=decider', '$variant="Safety (internal)"'])
+def test_parentheses_in_quoted_flow_arguments(assignments):
+    from nemoguardrails.utils import _get_flow_params, _normalize_flow_id
+
+    reference = f"check {assignments}"
+    assert _normalize_flow_id(reference) == "check"
+    assert "Safety (internal)" in _get_flow_params(reference).values()
+
+
+def test_duplicate_named_flow_parameter_is_rejected():
+    from nemoguardrails.utils import _get_flow_params
+
+    with pytest.raises(ValueError, match="Duplicate surface parameter 'rule'"):
+        _get_flow_params("check $rule=refund $rule=disclosure")
