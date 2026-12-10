@@ -88,3 +88,136 @@ async def test_stream_disconnect_after_first_event_is_never_retried():
         with pytest.raises(LLMConnectionError):
             await anext(stream)
     assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelling_stream_releases_only_pool_slot(monkeypatch):
+    from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
+
+    monkeypatch.setattr(DEFAULT_CONNECTION_LIMITS, "max_connections", 1)
+    release = asyncio.Event()
+
+    async def reply(request):
+        if (await request.json()).get("stream"):
+            response = web.StreamResponse()
+            await response.prepare(request)
+            await response.write(b'data: {"token":1}\n\n')
+            await release.wait()
+            return response
+        return web.json_response({"ok": True})
+
+    async with model_server(reply, max_retries=0) as client:
+        try:
+            stream = client.stream_chat_completion("test", [])
+            assert (await anext(stream)).body == {"token": 1}
+            pending = asyncio.create_task(anext(stream))
+            await asyncio.sleep(0)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            async with asyncio.timeout(2):
+                assert (await client.chat_completion("test", [])).body == {"ok": True}
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
+async def test_owned_client_can_be_used_on_two_event_loops():
+    peers = []
+
+    async def reply(request):
+        peers.append(request.transport.get_extra_info("peername"))
+        return web.json_response({})
+
+    async with model_server(reply) as client:
+        await client.chat_completion("test", [])
+
+        async def other_loop():
+            await client.chat_completion("test", [])
+            await client.chat_completion("test", [])
+
+        await asyncio.to_thread(asyncio.run, other_loop())
+        await client.chat_completion("test", [])
+    assert peers[0] == peers[3]
+    assert peers[1] == peers[2]
+    assert peers[0] != peers[1]
+
+
+@pytest.mark.asyncio
+async def test_pool_wait_has_separate_deadline(monkeypatch):
+    from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
+
+    monkeypatch.setattr(DEFAULT_CONNECTION_LIMITS, "max_connections", 1)
+    release = asyncio.Event()
+    calls = 0
+
+    async def hold(request):
+        nonlocal calls
+        calls += 1
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b'data: {"token":1}\n\n')
+        await release.wait()
+        return response
+
+    async with model_server(hold, timeout=0.1, connect_timeout=5, max_retries=0) as client:
+        stream = client.stream_chat_completion("test", [])
+        try:
+            assert (await anext(stream)).body == {"token": 1}
+            with pytest.raises(LLMTimeoutError):
+                async with asyncio.timeout(2):
+                    await client.chat_completion("test", [])
+            assert calls == 1
+        finally:
+            release.set()
+            await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stalled_upload_raises_timeout(monkeypatch):
+    from aiohttp.http_writer import StreamWriter
+
+    async def stalled_write(self, chunk, **kwargs):
+        await asyncio.Event().wait()
+
+    async def reply(request):
+        await request.read()
+        return web.json_response({})
+
+    async with model_server(reply, timeout=0.05, max_retries=0) as client:
+        monkeypatch.setattr(StreamWriter, "write", stalled_write)
+        async with asyncio.timeout(2):
+            with pytest.raises(LLMTimeoutError):
+                await client.chat_completion("test", [])
+
+
+@pytest.mark.asyncio
+async def test_owned_client_retries_disconnect_before_response(monkeypatch):
+    calls = 0
+
+    async def reply(request):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            request.transport.close()
+        return web.json_response({"ok": True})
+
+    async with model_server(reply, max_retries=1) as client:
+        monkeypatch.setattr(client, "_calculate_retry_delay", lambda *_: 0)
+        assert (await client.chat_completion("test", [])).body == {"ok": True}
+    assert calls == 2
+
+
+def test_model_proxy_preserves_httpx_routing(monkeypatch):
+    from nemoguardrails.llm.clients._aiohttp import model_proxy
+
+    monkeypatch.setenv("https_proxy", "http://proxy.test:8080")
+    monkeypatch.setenv("all_proxy", "socks5://proxy.test:1080")
+    monkeypatch.delenv("http_proxy", raising=False)
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.setenv("no_proxy", ".internal.test,model.test:8443")
+    assert model_proxy("https://provider.test") == "http://proxy.test:8080"
+    assert model_proxy("http://provider.test") == "socks5://proxy.test:1080"
+    assert model_proxy("https://model.internal.test") is None
+    assert model_proxy("https://model.test:8443") is None
+    assert model_proxy("https://model.test:443") == "http://proxy.test:8080"

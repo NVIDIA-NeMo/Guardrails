@@ -13,7 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import httpx
 import pytest
 
 from nemoguardrails.llm.clients.openai_compatible import OpenAICompatibleClient
@@ -24,13 +23,9 @@ pytestmark = [pytest.mark.recorded, pytest.mark.vcr, pytest.mark.asyncio]
 
 
 async def test_openai_chat_generate_text(openai_api_key):
-    async with httpx.AsyncClient() as http_client:
-        client = OpenAICompatibleClient(
-            base_url="https://api.openai.com/v1",
-            api_key=openai_api_key,
-            http_client=http_client,
-            max_retries=0,
-        )
+    async with OpenAICompatibleClient(
+        base_url="https://api.openai.com/v1", api_key=openai_api_key, max_retries=0
+    ) as client:
         model = OpenAIChatModel(client=client, model="gpt-4o-mini")
 
         result = await model.generate_async("Say hello in one word")
