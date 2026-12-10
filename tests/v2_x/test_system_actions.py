@@ -71,9 +71,9 @@ def test_add_new_flow_action():
     chat << "message a!\nmessage b!"  # "message a!\nmessage b!\nmessage a!\nmessage b!"
 
 
-@pytest.mark.parametrize("flow_content", ["flow", "flow ", "@"], ids=["keyword-only", "empty-name", "no-keyword"])
-def test_add_flows_action_rejects_unparsable_content_without_flow_name(flow_content):
-    """AddFlowsAction raises ColangRuntimeError for content that neither parses nor names a flow."""
+@pytest.fixture
+def idle_chat():
+    """A Colang 2.x chat whose main flow waits for user input."""
     config = RailsConfig.from_content(
         colang_content="""
         flow main
@@ -83,10 +83,39 @@ def test_add_flows_action_rejects_unparsable_content_without_flow_name(flow_cont
         colang_version: "2.x"
         """,
     )
-    chat = TestChat(config, llm_completions=[])
+    return TestChat(config, llm_completions=[])
 
-    with pytest.raises(ColangRuntimeError, match="flow name"):
-        asyncio.run(chat.app.runtime._add_flows_action(chat.state, config=flow_content))
+
+@pytest.mark.parametrize(
+    "flow_content",
+    ["flow", "flow ", "@", "await foo", "@meta(x=1)", "flow foo(\n  $x = = 1"],
+    ids=["keyword-only", "empty-name", "no-keyword", "statement", "decorator-only", "invalid-flow-name"],
+)
+def test_add_flows_action_rejects_unparsable_content_without_valid_flow_declaration(idle_chat, flow_content):
+    """AddFlowsAction raises ColangRuntimeError and adds no flow for content that neither parses nor declares a valid flow."""
+    flow_ids = set(idle_chat.state.flow_configs)
+
+    with pytest.raises(ColangRuntimeError, match="could not parse the flow content"):
+        asyncio.run(idle_chat.app.runtime._add_flows_action(idle_chat.state, config=flow_content))
+
+    assert set(idle_chat.state.flow_configs) == flow_ids
+
+
+@pytest.mark.parametrize(
+    "flow_content",
+    [
+        "flow foo\n  $x = = 1",
+        '@meta(bot_intent="bot greet user")\nflow foo\n  $x = = 1',
+        '# Generated flow.\n"""A docstring."""\n@meta(\n  bot_intent="greet")\nflow foo\n  $x = = 1',
+    ],
+    ids=["declaration", "declaration-after-decorator", "declaration-after-comment-docstring-and-decorator"],
+)
+def test_add_flows_action_registers_placeholder_for_malformed_flow_body(idle_chat, flow_content):
+    """AddFlowsAction registers a placeholder under the declared name when the flow body does not parse."""
+    added_flows = asyncio.run(idle_chat.app.runtime._add_flows_action(idle_chat.state, config=flow_content))
+
+    assert added_flows == ["foo"]
+    assert "foo" in idle_chat.state.flow_configs
 
 
 def test_check_for_active_flow_finished_match_action():
