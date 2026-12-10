@@ -31,6 +31,7 @@ from nemoguardrails.llm.clients._aiohttp import AiohttpModelClient, model_proxy
 from nemoguardrails.llm.clients._errors import (
     ErrorContext,
     _parse_retry_after_value,
+    _sanitize,
     raise_for_sse_error,
     raise_for_status,
 )
@@ -51,6 +52,7 @@ log = logging.getLogger(__name__)
 _CONNECTION_ERRORS = (
     aiohttp.ClientConnectionError,
     aiohttp.ClientPayloadError,
+    aiohttp.ClientResponseError,
     httpx.NetworkError,
     httpx.RemoteProtocolError,
 )
@@ -238,14 +240,14 @@ class BaseClient:
                     retries_remaining -= 1
                     retries_attempted += 1
                     continue
-                raise LLMTimeoutError(0, f"Request timed out: {err}", **ctx.as_kwargs()) from err
+                raise LLMTimeoutError(0, f"Request timed out: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
             except _CONNECTION_ERRORS as err:
                 if retries_remaining > 0:
                     await self._sleep_for_retry(retries_attempted)
                     retries_remaining -= 1
                     retries_attempted += 1
                     continue
-                raise LLMConnectionError(0, f"Connection error: {err}", **ctx.as_kwargs()) from err
+                raise LLMConnectionError(0, f"Connection error: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
             except RuntimeError as err:
                 if not _is_stale_loop_error(err):
                     raise
@@ -339,14 +341,14 @@ class BaseClient:
                     return
             except (TimeoutError, httpx.TimeoutException) as err:
                 if first_yielded or retries_remaining <= 0:
-                    raise LLMTimeoutError(0, f"Request timed out: {err}", **ctx.as_kwargs()) from err
+                    raise LLMTimeoutError(0, f"Request timed out: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
                 await self._sleep_for_retry(retries_attempted)
                 retries_remaining -= 1
                 retries_attempted += 1
                 continue
             except _CONNECTION_ERRORS as err:
                 if first_yielded or retries_remaining <= 0:
-                    raise LLMConnectionError(0, f"Connection error: {err}", **ctx.as_kwargs()) from err
+                    raise LLMConnectionError(0, f"Connection error: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
                 await self._sleep_for_retry(retries_attempted)
                 retries_remaining -= 1
                 retries_attempted += 1

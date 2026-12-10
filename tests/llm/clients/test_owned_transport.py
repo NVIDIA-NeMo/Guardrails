@@ -221,3 +221,44 @@ def test_model_proxy_preserves_httpx_routing(monkeypatch):
     assert model_proxy("https://model.internal.test") is None
     assert model_proxy("https://model.test:8443") is None
     assert model_proxy("https://model.test:443") == "http://proxy.test:8080"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_connect_timeout_omits_query_credentials(monkeypatch, stream):
+    import aiohttp
+
+    async def timeout(self, request, **kwargs):
+        raise aiohttp.ConnectionTimeoutError(f"Connection timeout to host {request.url}")
+
+    monkeypatch.setattr(aiohttp.TCPConnector, "connect", timeout)
+    async with OpenAICompatibleClient(
+        base_url="https://model.invalid", custom_query={"key": "private-value"}, max_retries=0
+    ) as client:
+        with pytest.raises(LLMTimeoutError) as caught:
+            if stream:
+                await anext(client.stream_chat_completion("test", []))
+            else:
+                await client.chat_completion("test", [])
+    assert "private-value" not in str(caught.value)
+    assert isinstance(caught.value.__cause__, aiohttp.ConnectionTimeoutError)
+
+
+@pytest.mark.asyncio
+async def test_repeated_bursts_reuse_connections_above_httpx_keepalive_limit(monkeypatch):
+    from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
+
+    monkeypatch.setattr(DEFAULT_CONNECTION_LIMITS, "max_keepalive_connections", 2)
+    peers = set()
+    barrier = asyncio.Barrier(6)
+
+    async def reply(request):
+        peers.add(request.transport.get_extra_info("peername"))
+        await barrier.wait()
+        return web.json_response({})
+
+    async with model_server(reply) as client:
+        async with asyncio.timeout(5):
+            for _ in range(3):
+                await asyncio.gather(*(client.chat_completion("test", []) for _ in range(6)))
+    assert len(peers) == 6
