@@ -21,7 +21,7 @@ You use the NeMo Guardrails library to declare what each agent may do in a polic
 pip install nemoguardrails
 ```
 
-Requires Python 3.11–3.13. Refer to the [installation guide](https://docs.nvidia.com/nemo/guardrails/latest/get-started/installation-guide) for optional packages and setup.
+Requires Python 3.11–3.14. Refer to the [installation guide](https://docs.nvidia.com/nemo/guardrails/latest/get-started/installation-guide) for optional packages and setup.
 
 > [!NOTE]
 > Version 0.25.0 deprecates `LLMRails`, with removal planned no earlier than 0.27.0. Use `Guardrails` for new integrations and follow the [migration guide](./docs/migration/0.25.mdx).

@@ -5,7 +5,7 @@ description = "NeMo Guardrails is an open-source library for applying programmab
 license = "Apache-2.0"
 license-files = ["LICENSE*", "LICENCES*"]
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11,<3.15"
 authors = [{ name = "NVIDIA", email = "nemoguardrails@nvidia.com" }]
 
 
@@ -16,6 +16,7 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
 ]
 
 dependencies = [
@@ -29,7 +30,8 @@ dependencies = [
   "lark (>=1.1.7)",
   "numpy (>=1.21) ; python_version<'3.12'",
   "numpy (>=1.26) ; python_version>='3.12' and python_version<'3.13'",
-  "numpy (>=2.1.0) ; python_version>='3.13'",
+  "numpy (>=2.1.0) ; python_version>='3.13' and python_version<'3.14'",
+  "numpy (>=2.1.0) ; python_version>='3.14'",
   "prompt-toolkit (>=3.0)",
   "protobuf (>=5.29.5)",
   "pydantic (>=2.5,<3.0)",
@@ -82,7 +84,8 @@ eval = [
   "pandas (>=1.4.0,<3.0.0)",
   "numpy (>=1.21) ; python_version<'3.12'",
   "numpy (>=1.26) ; python_version>='3.12' and python_version<'3.13'",
-  "numpy (>=2.1.0) ; python_version>='3.13'",
+  "numpy (>=2.1.0) ; python_version>='3.13' and python_version<'3.14'",
+  "numpy (>=2.1.0) ; python_version>='3.14'",
 ]
 
 all = [
@@ -94,7 +97,8 @@ all = [
   "pandas (>=1.4.0,<3.0.0)",
   "numpy (>=1.21) ; python_version<'3.12'",
   "numpy (>=1.26) ; python_version>='3.12' and python_version<'3.13'",
-  "numpy (>=2.1.0) ; python_version>='3.13'",
+  "numpy (>=2.1.0) ; python_version>='3.13' and python_version<'3.14'",
+  "numpy (>=2.1.0) ; python_version>='3.14'",
   "openai (>=1.0.0,<3.0.0)",
   "google-cloud-language (>=2.14.0)",
   "opentelemetry-api (>=1.27.0,<2.0.0)",
