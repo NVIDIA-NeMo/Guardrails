@@ -1679,7 +1679,9 @@ class LLMRails(BaseGuardrails):
         messages = _normalize_messages_for_rails(messages, rails_to_run)
         options["log"] = {"activated_rails": True}
 
-        response = await self.generate_async(messages=messages, options=options)
+        # An empty state keeps the check stateless; with state=None, every call adds an
+        # entry to the never-evicted events_history_cache that later checks never reuse.
+        response = await self.generate_async(messages=messages, options=options, state={})
 
         if not isinstance(response, GenerationResponse):
             raise RuntimeError(f"Expected GenerationResponse, got {type(response).__name__}")
