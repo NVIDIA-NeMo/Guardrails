@@ -583,7 +583,8 @@ def test_builtin_needs_only_yaml(tmp_path, app_from_directory):
     assert app.check(message("replacement")).status == RailStatus.PASSED
 
 
-def test_builtin_override_reuses_shipped_manifest_and_yaml(tmp_path, app_from_directory, monkeypatch):
+@pytest.mark.parametrize("registration", ["embedded", "config.py"])
+def test_builtin_override_reuses_shipped_manifest_and_yaml(tmp_path, app_from_directory, registration, monkeypatch):
     write_builtin_config(tmp_path)
     (tmp_path / "replacement_policy.py").write_text(
         dedent("""
@@ -597,12 +598,29 @@ def test_builtin_override_reuses_shipped_manifest_and_yaml(tmp_path, app_from_di
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     other = app_from_directory()
-    app = app_from_directory()
-    app.register_action(import_module("replacement_policy").replacement, name="detect_regex_pattern")
-    app.register_action_param("denied", "replacement")
+    if registration == "config.py":
+        (tmp_path / "config.py").write_text(
+            dedent("""
+            from pathlib import Path
+            from replacement_policy import replacement
+
+            def init(app):
+                with Path(__file__).with_name("hook-calls").open("a") as log:
+                    log.write("x")
+                app.register_action(replacement, name="detect_regex_pattern")
+                app.register_action_param("denied", "replacement")
+        """)
+        )
+        app = app_from_directory()
+    else:
+        app = app_from_directory()
+        app.register_action(import_module("replacement_policy").replacement, name="detect_regex_pattern")
+        app.register_action_param("denied", "replacement")
     assert app.check(message("original")).status == RailStatus.PASSED
     assert app.check(message("replacement")).status == RailStatus.BLOCKED
     assert other.check(message("original")).status == RailStatus.BLOCKED
+    if registration == "config.py":
+        assert (tmp_path / "hook-calls").read_text() == "x"
 
 
 def test_imported_action_and_config_relative_to_declaring_yaml(tmp_path, monkeypatch):
