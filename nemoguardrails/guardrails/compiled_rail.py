@@ -274,7 +274,7 @@ class CompiledRail:
         sink: list[dict[str, Any]] = []
         token = processing_log_var.set(sink)
         try:
-            action_name = self.surface.action.name if self.surface.action.target is None else self.surface_name
+            action_name = self.surface.action.name if self._application_rail else self.surface_name
             with action_span(self._deps.tracer, action_name) as span:
                 try:
                     outcome = require_rail_outcome(
@@ -737,10 +737,11 @@ class RailPlan:
     ) -> CompiledRail:
         flow, surface = self.flow, self.surface
         ref = surface.action
-        if ref.target is None:
-            if actions is None or ref.name not in actions:
-                raise RailCompilationError(f"{flow!r} requires registered action {ref.name!r}")
+        if actions is not None and ref.name in actions:
             action = actions[ref.name]
+            application_rail = True
+        elif ref.target is None:
+            raise RailCompilationError(f"{flow!r} requires registered action {ref.name!r}")
         else:
             try:
                 action = resolve_import_ref(ref)

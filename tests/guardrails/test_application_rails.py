@@ -16,6 +16,7 @@
 """Exercise file-backed application rails through the public facade."""
 
 import asyncio
+from importlib import import_module
 from textwrap import dedent
 
 import pytest
@@ -545,6 +546,63 @@ def test_shared_config_and_colang_flow(tmp_path):
         app = Guardrails(config, llm=FakeLLMModel(responses=[]), use_iorails=use_iorails, require_iorails=use_iorails)
         denied = app.check(message("CASE-99"))
         assert (denied.status.value, denied.content) == ("blocked", "Unknown case.")
+
+
+@pytest.fixture(params=[True, False], ids=["IORails", "LLMRails"])
+def app_from_directory(request, tmp_path):
+    def build():
+        return Guardrails(
+            RailsConfig.from_path(str(tmp_path)),
+            llm=FakeLLMModel(responses=[]),
+            use_iorails=request.param,
+            require_iorails=request.param,
+        )
+
+    return build
+
+
+def write_builtin_config(root):
+    (root / "config.yml").write_text(
+        dedent("""
+        models: []
+        rails:
+          input:
+            flows: [regex check input]
+          config:
+            regex_detection:
+              input:
+                patterns: [original]
+    """)
+    )
+
+
+def test_builtin_needs_only_yaml(tmp_path, app_from_directory):
+    write_builtin_config(tmp_path)
+    app = app_from_directory()
+    assert app.check(message("original")).status == RailStatus.BLOCKED
+    assert app.check(message("replacement")).status == RailStatus.PASSED
+
+
+def test_builtin_override_reuses_shipped_manifest_and_yaml(tmp_path, app_from_directory, monkeypatch):
+    write_builtin_config(tmp_path)
+    (tmp_path / "replacement_policy.py").write_text(
+        dedent("""
+        from nemoguardrails.actions.rail_outcome import RailOutcome
+
+        def replacement(source, text, denied):
+            if source == "input" and text == denied:
+                return RailOutcome.block()
+            return RailOutcome.allow()
+    """)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    other = app_from_directory()
+    app = app_from_directory()
+    app.register_action(import_module("replacement_policy").replacement, name="detect_regex_pattern")
+    app.register_action_param("denied", "replacement")
+    assert app.check(message("original")).status == RailStatus.PASSED
+    assert app.check(message("replacement")).status == RailStatus.BLOCKED
+    assert other.check(message("original")).status == RailStatus.BLOCKED
 
 
 def test_imported_action_and_config_relative_to_declaring_yaml(tmp_path, monkeypatch):

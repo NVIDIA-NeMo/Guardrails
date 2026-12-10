@@ -46,8 +46,7 @@ from nemoguardrails.guardrails.async_work_queue import AsyncWorkQueue
 from nemoguardrails.guardrails.compiled_rail import (
     RailCompilationError,
     RailDependencies,
-    compile_rail,
-    unservable_reason,
+    prepare_rail,
 )
 from nemoguardrails.guardrails.guardrails_types import (
     LLMMessage,
@@ -93,7 +92,6 @@ from nemoguardrails.llm.models.resources import resolve_model_resources
 from nemoguardrails.llm.taskmanager import LLMTaskManager
 from nemoguardrails.logging.explain import LLMCallInfo
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
-from nemoguardrails.manifests import normalize_configured_surface_name
 from nemoguardrails.patch_asyncio import check_sync_call_from_async_loop
 from nemoguardrails.rails.llm.buffer import get_buffer_strategy
 from nemoguardrails.rails.llm.config import IORAILS_GLOBAL_TOOL_FLOWS, RailsConfig, _get_flow_name
@@ -813,28 +811,11 @@ class IORails(BaseGuardrails):
     def _unservable_rails_reason(
         cls, flows: list[str], direction: SurfaceDirection, deps: RailDependencies
     ) -> Optional[str]:
-        """Return why a configured input/output flow cannot run here, or None when all can.
-
-        Scope is decided by the manifest rather than by a list held here: a surface this engine
-        cannot run is one whose declared contract it cannot satisfy, which is what
-        ``unservable_reason`` reports. Nothing enumerates the runnable rails, so adding one to
-        the catalog needs no change in this engine.
-        """
-        # Surface-level refusals come first because they need no action import, so a config
-        # naming an optional integration is not made to pay for one just to be refused.
+        """Validate selected manifest contracts before instance actions become available."""
         application = deps.config.application_rails
-        catalog = application.catalog if application else None
-        for flow in flows:
-            reason = unservable_reason(flow, direction, catalog)
-            if reason is not None:
-                return reason
-
-        # Only now, for a flow this engine will actually run, is the action worth importing.
         for flow in flows:
             try:
-                if application and (direction, normalize_configured_surface_name(flow)) in application.surfaces:
-                    continue
-                compile_rail(flow, direction, deps)
+                prepare_rail(flow, direction, deps, application.catalog if application else None)
             except RailCompilationError as exc:
                 return str(exc)
         return None
@@ -902,6 +883,7 @@ class IORails(BaseGuardrails):
             tool_result_parallel=config.rails.tool_result.parallel or False,
             tool_call_flows=config.rails.tool_call.flows,
             tool_result_flows=config.rails.tool_result.flows,
+            defer_action_binding=True,
             per_tool_call_flows=config.rails.tool_call.per_tool,
             per_tool_result_flows=config.rails.tool_result.per_tool,
             tracer=self._tracer,
@@ -1107,10 +1089,8 @@ class IORails(BaseGuardrails):
             if settings is not None
         }
         config = self.config.model_copy(update=updates)
-        if config.selects_application_rail():
-            registrations = self._bind_registered_actions()
-            return IORails(config, llm=self._injected_main, _report_usage=False, _registrations=registrations)
-        return IORails(config, llm=self._injected_main, _report_usage=False)
+        registrations = self._bind_registered_actions()
+        return IORails(config, llm=self._injected_main, _report_usage=False, _registrations=registrations)
 
     def generate(
         self,
