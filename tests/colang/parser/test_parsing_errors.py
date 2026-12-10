@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -75,6 +76,41 @@ def test_v1_parse_error_carries_location(content, line):
     assert exc_info.value.line == line
     assert exc_info.value.filename == "main.co"
     assert exc_info.value.__cause__ is not None
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("define flow f\n  go\n", "Unknown main token 'go'"),
+        ("define go\n  x\n", 'Unknown token: "go"'),
+        ("define flow f\n  bot say(a=1\n", "Missing closing parenthesis"),
+        ("define flow f\n  user hi(\n", "Missing closing parenthesis"),
+        ("define flow f\n  bot say(a=b=c)\n", "Invalid parameter: 'a=b=c'"),
+        ("define flow f\n  set $x\n", "Invalid set statement"),
+        ("define flow f\n  set = 1\n", "Invalid set statement"),
+        ("define flow f\n  run = foo\n", "Missing result variable"),
+        ("define flow f\n  bot say(a=b)\n", "Invalid value: 'b'"),
+        ("define flow f\n  bot say(a=1 2)\n", "Invalid value: '1 2'"),
+        ("define flow f\n  bot say(b)\n", "Invalid value: 'b'"),
+    ],
+    ids=[
+        "go",
+        "define-go",
+        "unclosed-params",
+        "empty-params",
+        "double-equals-param",
+        "set-without-equals",
+        "set-without-name",
+        "run-without-result-name",
+        "identifier-value",
+        "invalid-literal-value",
+        "identifier-flag-param",
+    ],
+)
+def test_malformed_v1_construct_raises_parsing_error_naming_it(content, message):
+    """A malformed Colang 1.0 construct raises ColangParsingError whose message names the construct."""
+    with pytest.raises(ColangParsingError, match=re.escape(message)):
+        parse_colang_file("main.co", content=content)
 
 
 @entry_points
