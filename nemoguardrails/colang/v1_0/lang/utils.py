@@ -432,7 +432,7 @@ def string_hash(s):
     """
     _hash = 0
     if len(s) == 0:
-        return 0
+        return "0"
     for i in range(len(s)):
         _char = ord(s[i])
         _hash = ((_hash << 5) - _hash) + _char

@@ -21,6 +21,7 @@ import pytest
 
 from nemoguardrails import RailsConfig
 from nemoguardrails.colang import parse_colang_file
+from nemoguardrails.colang.v1_0.lang.colang_parser import ColangParser
 from nemoguardrails.colang.v2_x.lang.utils import format_colang_parsing_error_message
 from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 
@@ -40,6 +41,34 @@ def _load_from_path(colang_content, yaml_content):
 
 
 entry_points = pytest.mark.parametrize("load", [_load_from_content, _load_from_path], ids=["from_content", "from_path"])
+
+
+class _ParserStepBudgetExceeded(BaseException):
+    """Raised past the step budget; a BaseException so that the parser's `except Exception` cannot wrap it."""
+
+
+@pytest.fixture
+def parser_step_budget(monkeypatch):
+    """Fails the test when the Colang 1.0 parser fetches more than 1000 lines."""
+    fetch_current_line = ColangParser._fetch_current_line
+    steps = 0
+
+    def bounded_fetch_current_line(self):
+        nonlocal steps
+        steps += 1
+        if steps > 1000:
+            raise _ParserStepBudgetExceeded(f"the parser fetched {steps} lines")
+        fetch_current_line(self)
+
+    monkeypatch.setattr(ColangParser, "_fetch_current_line", bounded_fetch_current_line)
+
+
+class _SelfFeedingParser(ColangParser):
+    """Copies each import line forward, so the input left to parse never shrinks."""
+
+    def _record_import(self):
+        self.lines.insert(self.current_line_idx + 1, dict(self.current_line))
+        self.current_line_idx += 1
 
 
 @pytest.mark.parametrize(
@@ -115,6 +144,46 @@ def test_malformed_v1_construct_raises_parsing_error_naming_it(content, message)
 
 @pytest.mark.parametrize(
     "content",
+    [
+        "define flow f\n",
+        "define subflow f\n",
+        "define flow\n",
+        "define test flow f\n",
+        "define bot greet\n",
+        'define user hi\n  "hi"\ndefine flow f\n',
+    ],
+    ids=["flow", "subflow", "anonymous-flow", "flow-with-modifier", "bot", "flow-after-other-definitions"],
+)
+@pytest.mark.usefixtures("parser_step_budget")
+def test_v1_define_without_body_at_end_raises_parsing_error(content):
+    """A Colang 1.0 define statement with no indented body at the end of the input raises ColangParsingError."""
+    with pytest.raises(ColangParsingError, match="Expected indented block after define statement"):
+        parse_colang_file("main.co", content=content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["define user express greeting\n", "define user express greeting\ndefine flow f\n  user express greeting\n"],
+    ids=["at-end", "before-unindented-line"],
+)
+def test_v1_define_user_without_body_uses_its_name_as_the_example(content):
+    """A Colang 1.0 `define user` with no body takes its own intent name as the example."""
+    result = parse_colang_file("main.co", content=content)
+
+    assert result["user_messages"] == {"express greeting": ["{intent:express|greeting}"]}
+
+
+@pytest.mark.usefixtures("parser_step_budget")
+def test_v1_parser_stops_when_the_input_keeps_growing():
+    """The Colang 1.0 parser raises ColangParsingError when it keeps adding lines without reaching the end."""
+    parser = _SelfFeedingParser("main.co", "import core\n")
+
+    with pytest.raises(ColangParsingError, match="kept adding lines"):
+        parser.parse()
+
+
+@pytest.mark.parametrize(
+    "content",
     ['send StartUtteranceBotAction(script="hi")\n', "match UtteranceUserAction.Finished()\n", "$x = 1\n"],
     ids=["send", "match", "assignment"],
 )
@@ -139,10 +208,12 @@ def test_v2_single_import_is_recorded():
     [
         ("define flow f\n  set $x\n", None, 2, "  set $x"),
         ('define user hi\n  "hi"\nimport\n', None, 3, "import"),
+        ("define flow f\n", None, 1, "define flow f"),
         ("flow main\n  $x = = 1\n", V2_YAML, 2, "  $x = = 1"),
     ],
-    ids=["v1-flow-element", "v1-import", "v2-syntax"],
+    ids=["v1-flow-element", "v1-import", "v1-define-without-body", "v2-syntax"],
 )
+@pytest.mark.usefixtures("parser_step_budget")
 def test_malformed_colang_raises_parsing_error_quoting_the_line(load, colang_content, yaml_content, line, line_text):
     """Both config entry points raise ColangParsingError that carries and quotes the offending line."""
     with pytest.raises(ColangParsingError) as exc_info:

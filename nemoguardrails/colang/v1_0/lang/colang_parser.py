@@ -619,10 +619,8 @@ class ColangParser:
         # If there is no next line, or it is not indented, and we have a multi-intent
         # definition, then we add a default line.
         # i.e. if we have "define user X and Y" we add a line with "X and Y"
-        if (
-            self.next_line is None
-            or self.next_line["indentation"] <= self.current_line["indentation"]
-            and self.text.startswith("define user")
+        if self.text.startswith("define user") and (
+            self.next_line is None or self.next_line["indentation"] <= self.current_line["indentation"]
         ):
             self.next_line = {
                 "text": self.text.replace("define user", ""),
@@ -633,9 +631,8 @@ class ColangParser:
             }
             self.lines.insert(self.current_line_idx + 1, self.next_line)
 
-        assert self.next_line["indentation"] > self.current_line["indentation"], (
-            "Expected indented block after define statement."
-        )
+        if self.next_line is None or self.next_line["indentation"] <= self.current_line["indentation"]:
+            raise ColangParsingError("Expected indented block after define statement.")
 
         self.text = remove_token("define", self.text)
 
@@ -1618,8 +1615,14 @@ class ColangParser:
         return error
 
     def parse(self):
+        # Parsing inserts lines, but never more than the content has characters.
+        max_line_count = len(self.lines) + len(self.content)
+
         while self.current_line_idx < len(self.lines):
             try:
+                if len(self.lines) > max_line_count:
+                    raise ColangParsingError("The parser kept adding lines without reaching the end of the content.")
+
                 self._fetch_current_line()
 
                 # If we're importing another model, we just record the import
