@@ -132,9 +132,12 @@ required streaming behavior. Refer to [constraints and ownership](#constraints-a
 ## Connection-Pool Capacity
 
 The default pool is shared across provider instances within one application
-lifespan. Each server worker has its own runtime and pool. Without an explicit
-override, HTTPX's defaults apply: 100 total connections, 20 idle keep-alive
-connections, and a five-second keep-alive expiry.
+lifespan. Each worker allows up to 100 connections across all providers, keeps
+at most 20 idle, and expires idle connections after five seconds. The default
+uses aiohttp for buffered requests, including requests for streaming responses.
+Streaming uploads, requests with opaque header bytes or explicit transfer
+framing, and requests that require HTTPX to preserve bodyless framing use HTTPX
+under the same limit. These HTTPX connections close after the response.
 
 The default outbound transport uses HTTP/1.1. An active streaming response holds
 a connection until its body is consumed or closed. A busy provider can therefore

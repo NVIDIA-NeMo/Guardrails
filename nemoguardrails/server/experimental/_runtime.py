@@ -27,6 +27,7 @@ import anyio
 import httpx
 from fastapi import FastAPI, Request
 
+from nemoguardrails.server.experimental._aiohttp_transport import GatewayHTTPTransport
 from nemoguardrails.server.experimental._content_checker import ContentChecker
 from nemoguardrails.server.experimental.rails import ConfigContext, ConfigEntry, ConfigResolver
 from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
@@ -84,7 +85,7 @@ class ServerRuntime:
             http_client=httpx.AsyncClient(
                 follow_redirects=False,
                 trust_env=False,
-                transport=http_transport,
+                transport=http_transport if http_transport is not None else GatewayHTTPTransport(),
                 cookies=CookieJar(policy=_NoCookiePersistence()),
             ),
             content_checkers=GuardrailsRepository(entries),

@@ -31,17 +31,23 @@ class BoundedTCPConnector(aiohttp.TCPConnector):
     def _idle_count(self) -> int:
         return sum(map(len, self._conns.values()))
 
-    async def _create_connection(
-        self, req: aiohttp.ClientRequest, traces: list[Trace], timeout: aiohttp.ClientTimeout
-    ) -> ResponseHandler:
+    def _connection_count(self) -> int:
+        return len(self._acquired) + self._idle_count()
+
+    def _make_room(self) -> None:
         # aiohttp reserves an acquired slot before this hook but counts only
         # acquired sockets. Make room for that reservation before opening a TCP
         # connection. Reuse within an origin never reaches this hook.
-        if self._conns and len(self._acquired) + self._idle_count() > self.limit:
+        if self._conns and self._connection_count() > self.limit:
             key = min(self._conns, key=lambda origin: self._conns[origin][0][1])
             idle = self._conns[key]
             protocol, _ = idle.popleft()
             protocol.close()
             if not idle:
                 del self._conns[key]
+
+    async def _create_connection(
+        self, req: aiohttp.ClientRequest, traces: list[Trace], timeout: aiohttp.ClientTimeout
+    ) -> ResponseHandler:
+        self._make_room()
         return await super()._create_connection(req, traces, timeout)
