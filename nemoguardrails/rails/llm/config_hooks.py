@@ -27,6 +27,7 @@ from nemoguardrails.utils import load_config_module
 def config_py_files(config: RailsConfig) -> List[str]:
     """Return the config.py of each directory the config was loaded from or imports, each directory once."""
     config_paths = list(config.imported_paths.values() if config.imported_paths else [])
+    config_paths.extend(str(root) for root in config._config_roots)
     if config.config_path:
         config_paths.extend(path.strip() for path in config.config_path.split(",") if path.strip())
 

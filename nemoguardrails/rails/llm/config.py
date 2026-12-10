@@ -1252,6 +1252,17 @@ class RailsConfig(BaseModel):
         """Use only directories actually read by the trusted config loader."""
         return [str(root / "config.py") for root in self._config_roots if (root / "config.py").is_file()]
 
+    def iorails_hook_files(self) -> list[str]:
+        """Run trusted init hooks when an input, output or per-tool surface can consume registrations."""
+        if (
+            self.rails.input.flows
+            or self.rails.output.flows
+            or any(self.rails.tool_call.per_tool.values())
+            or any(self.rails.tool_result.per_tool.values())
+        ):
+            return self.application_hook_files()
+        return []
+
     def selects_application_rail(self) -> bool:
         """Identify a selected local surface, including a local name misplaced in YAML."""
         app = self.application_rails
