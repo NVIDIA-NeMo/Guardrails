@@ -64,6 +64,12 @@ def patch_aioresponses_client_response():
 
 
 @pytest.fixture(autouse=True)
+def clear_thread_scope_header(monkeypatch):
+    """Clear the server's thread scope setting so thread tests use unscoped keys unless they set it."""
+    monkeypatch.delenv("NEMO_GUARDRAILS_THREAD_SCOPE_HEADER", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def reset_reasoning_trace_var():
     """Reset reasoning_trace_var before each test to prevent state leakage."""
     from nemoguardrails.context import reasoning_trace_var
