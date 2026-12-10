@@ -16,6 +16,7 @@
 """Native aiohttp connections for the built-in model client."""
 
 import asyncio
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from json import dumps
@@ -29,6 +30,11 @@ from httpx._utils import URLPattern, get_environment_proxies
 from yarl import URL
 
 from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
+
+
+def _phase_timeout(seconds: float | None) -> float | None:
+    # aiohttp treats zero as unlimited. HTTPX treats it as an elapsed deadline.
+    return None if seconds is None else max(seconds, sys.float_info.min)
 
 
 class _TimedBody(aiohttp.BytesPayload):
@@ -79,7 +85,11 @@ class AiohttpModelClient:
         self._proxy = proxy
         phases = timeout.as_dict()
         self._pool_timeout = phases["pool"]
-        self._session_timeout = aiohttp.ClientTimeout(connect=phases["connect"], sock_read=phases["read"])
+        self._session_timeout = aiohttp.ClientTimeout(
+            connect=_phase_timeout(phases["connect"]),
+            sock_read=_phase_timeout(phases["read"]),
+            ceil_threshold=float("inf"),
+        )
         self._pools: dict[asyncio.AbstractEventLoop, tuple[aiohttp.ClientSession, asyncio.Semaphore]] = {}
         self._lock = Lock()
         self.is_closed = False

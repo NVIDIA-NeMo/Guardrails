@@ -54,17 +54,19 @@ async def test_owned_client_reuses_connection_and_preserves_request():
 
 
 @pytest.mark.asyncio
-async def test_owned_client_read_timeout():
+@pytest.mark.parametrize("timeout", [0, 0.05])
+async def test_owned_client_read_timeout(timeout):
     release = asyncio.Event()
 
     async def stall(request):
         await release.wait()
         return web.json_response({})
 
-    async with model_server(stall, timeout=0.05, max_retries=0) as client:
+    async with model_server(stall, timeout=timeout, max_retries=0) as client:
         try:
-            with pytest.raises(LLMTimeoutError):
-                await client.chat_completion("test", [])
+            async with asyncio.timeout(2):
+                with pytest.raises(LLMTimeoutError):
+                    await client.chat_completion("test", [])
         finally:
             release.set()
 
