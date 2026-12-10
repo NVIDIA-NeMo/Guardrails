@@ -177,18 +177,15 @@ class SpeculationBufferOverflowError(Exception):
 
 
 async def _cancel_and_drain(tasks: Iterable[Optional[asyncio.Future]], req_id: str) -> None:
-    """Cancel the tasks still running, then wait for each, logging any exception other than the cancellation."""
+    """Cancel the tasks still running, then wait for all of them, logging any exception other than the cancellation."""
     running = [task for task in tasks if task is not None]
     for task in running:
-        if not task.done():
-            task.cancel()
+        task.cancel()
+    # asyncio.wait, unlike awaiting each task, lets a cancellation of the caller propagate.
+    await asyncio.wait(running)
     for task in running:
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            log.warning("[%s] Speculative task raised during cleanup", req_id, exc_info=True)
+        if not task.cancelled() and task.exception() is not None:
+            log.warning("[%s] Speculative task raised during cleanup", req_id, exc_info=task.exception())
 
 
 def _stream_error_field(chunk: Union[str, dict], field: str) -> Optional[str]:

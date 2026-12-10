@@ -872,6 +872,34 @@ class TestSpeculativeStreaming:
         assert cancelled_before_close == (True, True)
 
     @pytest.mark.asyncio
+    async def test_a_caller_cancelled_while_generation_stops_stays_cancelled(self, iorails_spec_stream_small_buffer):
+        """A caller cancelled while the overflow waits for generation to stop gets the cancellation, not the overflow error."""
+        io = iorails_spec_stream_small_buffer
+        produced = asyncio.Event()
+        stopping = asyncio.Event()
+
+        async def _stream_slow_to_stop(model_type, messages, **kwargs):
+            for tok in STREAM_TOKENS:
+                yield LLMResponseChunk(delta_content=tok)
+            produced.set()
+            try:
+                await _never().wait()
+            except asyncio.CancelledError:
+                stopping.set()
+                await _never().wait()
+
+        _wire_stream(io, stream=_stream_slow_to_stop)
+        io.rails_manager.is_input_safe = _undecided_input_rails(asyncio.Event())
+        _gate_reads_after(io, produced)
+        reader = asyncio.create_task(_collect(io.stream_async(MESSAGES)))
+        await asyncio.wait_for(stopping.wait(), timeout=3.0)
+
+        reader.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(reader, timeout=3.0)
+
+    @pytest.mark.asyncio
     async def test_the_input_refusal_reaches_the_caller_after_the_output_check_is_cancelled(self, iorails_spec_stream):
         """An output-rail check still running when the input rails reject is cancelled, with generation, before the refusal reaches the caller, so the request counts one block."""
         io = iorails_spec_stream
