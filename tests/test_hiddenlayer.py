@@ -26,6 +26,7 @@ from nemoguardrails import Guardrails, RailsConfig
 from nemoguardrails.actions.rail_outcome import RailDecision
 from nemoguardrails.guardrails.tool_schema import Tool, ToolResult
 from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError
+from nemoguardrails.http.retry import RetryingHTTPClient
 from nemoguardrails.library.hiddenlayer import actions
 from nemoguardrails.library.hiddenlayer._token import _reset_token_cache
 from nemoguardrails.library.hiddenlayer._verdict import BLOCK_REASON, FAIL_OPEN_REASON
@@ -836,6 +837,65 @@ class TestColang2:
             chat.app.register_action_param("http_client", responses.client)
             chat >> OUTPUT_TEXT
             chat << OUTPUT_REDACTED
+
+
+class TestRetryDelay:
+    """The delays the action asks for, captured instead of slept."""
+
+    @staticmethod
+    def _config(max_retry_after_seconds: float, retry_backoff_seconds: float) -> RailsConfig:
+        return RailsConfig.from_content(
+            yaml_content=f"""
+            models: []
+            rails:
+              config:
+                hiddenlayer:
+                  max_retry_after_seconds: {max_retry_after_seconds}
+                  retry_backoff_seconds: {retry_backoff_seconds}
+            """
+        )
+
+    @staticmethod
+    def _capture_delays(monkeypatch) -> list:
+        delays = []
+
+        async def sleep(delay: float) -> None:
+            delays.append(delay)
+
+        monkeypatch.setattr(
+            actions,
+            "ensure_retrying_http_client",
+            lambda client, policy: RetryingHTTPClient(client, policy, sleep=sleep),
+        )
+        return delays
+
+    @pytest.mark.asyncio
+    async def test_a_retry_after_over_the_cap_is_clamped_to_it(self, monkeypatch):
+        delays = self._capture_delays(monkeypatch)
+        config = self._config(max_retry_after_seconds=5, retry_backoff_seconds=0)
+        with RecordedHTTPResponses() as responses:
+            _token(responses)
+            responses.post(REQUEST_URL, status=503, body="", headers={"Retry-After": "120"})
+            _verdict(responses, INPUT_NONE)
+            outcome = await hiddenlayer_evaluate(
+                surface="input", text=INPUT_TEXT, config=config, http_client=responses.client
+            )
+
+        assert outcome.decision == RailDecision.ALLOW
+        assert delays == [5.0]
+
+    @pytest.mark.asyncio
+    async def test_backoff_stays_within_the_cap(self, monkeypatch):
+        delays = self._capture_delays(monkeypatch)
+        config = self._config(max_retry_after_seconds=5, retry_backoff_seconds=60)
+        with RecordedHTTPResponses() as responses:
+            _token(responses)
+            responses.post(REQUEST_URL, status=503, body="", times=2)
+            _verdict(responses, INPUT_NONE)
+            await hiddenlayer_evaluate(surface="input", text=INPUT_TEXT, config=config, http_client=responses.client)
+
+        assert len(delays) == 2
+        assert all(0 <= delay <= 5.0 for delay in delays)
 
 
 class TestRailsConfigPrecedence:

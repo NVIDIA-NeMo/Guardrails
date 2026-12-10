@@ -163,7 +163,9 @@ def _credentials() -> Tuple[str, str]:
 def _retry_policy(settings: _Settings) -> RetryPolicy:
     # POST is resent because an evaluation is a stateless scan: HiddenLayer records the
     # interaction but a repeat of the same body changes nothing server-side, and the evaluation
-    # ID is generated once per check so a resend reports as the same evaluation.
+    # ID is generated once per check so a resend reports as the same evaluation. The token
+    # request goes through the same client: it is a client-credentials exchange, so a resend
+    # only issues another short-lived token.
     #
     # Transport errors are not retried. The setting covers timeouts and connection errors
     # together, and a rail runs inline, so retrying a timeout would cost another full
