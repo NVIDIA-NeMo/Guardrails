@@ -1719,8 +1719,6 @@ class TestLLMRailsOnlyMethods:
             ("generate_events_async", ([],), True),
             ("process_events", ([],), False),
             ("process_events_async", ([],), True),
-            ("register_action", (lambda: None,), False),
-            ("register_action_param", ("p", 1), False),
             ("register_filter", (lambda x: x,), False),
             ("register_output_parser", (lambda x: x, "p"), False),
             ("register_prompt_context", ("n", "v"), False),
