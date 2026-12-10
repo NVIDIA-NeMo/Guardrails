@@ -217,6 +217,28 @@ class CompiledRail:
             accepted=self._accepted,
         )
 
+    def _bind_application_params(self, params: Mapping[str, Any]) -> None:
+        """Freeze application dependencies and validate the complete keyword call before serving."""
+        unavailable = {"tool_call", "tool_result", "tool_definition"}
+        if self.surface.direction == RailDirection.INPUT:
+            unavailable.add("bot_message")
+        for binding in self.surface.bindings:
+            if binding.kind == "context" and binding.required and binding.key in unavailable:
+                raise RailCompilationError(
+                    f"{self.flow!r} cannot bind {binding.key!r} on an {self.surface.direction.value} rail"
+                )
+        scoped_model = f"{self.surface.action.name}_llm"
+        if scoped_model in params:
+            params = {**params, "llm": params[scoped_model]}
+        explicit = {p.action_param for p in (*self._bound, *self._context_bound)}
+        self._bound += tuple(
+            _BoundParameter(k, v) for k, v in params.items() if k in self._accepted and k not in explicit
+        )
+        try:
+            inspect.signature(self._action).bind(**self._call_kwargs([], None))
+        except TypeError as exc:
+            raise RailCompilationError(f"{self.flow!r} cannot bind action {self.surface.action.name!r}: {exc}") from exc
+
     @property
     def surface_name(self) -> str:
         """The manifest surface name, without any ``$param=`` suffix."""
@@ -251,11 +273,14 @@ class CompiledRail:
         sink: list[dict[str, Any]] = []
         token = processing_log_var.set(sink)
         try:
-            with action_span(self._deps.tracer, self.surface_name) as span:
+            action_name = self.surface.action.name if self.surface.action.target is None else self.surface_name
+            with action_span(self._deps.tracer, action_name) as span:
                 try:
                     outcome = require_rail_outcome(
                         await self._invoke(messages, bot_response, tool_call, tool_result, tool_definition)
                     )
+                    if any(spec.target != self.transform_target for spec in outcome.transforms):
+                        raise ValueError(f"Action {self.surface.action.name!r} returned an undeclared transform target")
                 except Exception as exc:
                     outcome = rail_error_outcome(span, self.surface_name, exc)
         finally:
@@ -687,6 +712,8 @@ def compile_rail(
     deps: RailDependencies,
     *,
     catalog: Optional["RailCatalog"] = None,
+    actions: Optional[Mapping[str, Callable[..., Any]]] = None,
+    action_params: Optional[Mapping[str, Any]] = None,
 ) -> CompiledRail:
     """Compile one configured flow string into an executable rail.
 
@@ -701,7 +728,12 @@ def compile_rail(
         raise RailCompilationError(f"{flow!r} {unsupported}")
 
     try:
-        action = resolve_import_ref(surface.action)
+        if surface.action.target is None:
+            if actions is None or surface.action.name not in actions:
+                raise RailCompilationError(f"{flow!r} requires registered action {surface.action.name!r}")
+            action = actions[surface.action.name]
+        else:
+            action = resolve_import_ref(surface.action)
     except (ImportError, AttributeError) as exc:
         raise RailCompilationError(
             f"{flow!r} declares action {surface.action.name!r}, which cannot be imported: {exc}"
@@ -710,7 +742,10 @@ def compile_rail(
     if not callable(action):
         raise RailCompilationError(f"{flow!r} resolved action {surface.action.name!r} to a non-callable")
 
-    accepted = _accepted_parameters(action)
+    try:
+        accepted = _accepted_parameters(action)
+    except (TypeError, ValueError) as exc:
+        raise RailCompilationError(f"{flow!r} cannot inspect action {surface.action.name!r}: {exc}") from exc
     bound = _frozen_parameters(surface, params, flow)
     _reject_unknown_surface_parameter(surface, flow, params)
     context_bound = _context_parameters(surface, flow)
@@ -725,7 +760,7 @@ def compile_rail(
     _reject_missing_dependencies(surface, catalog, flow, deps.config, params)
     _reject_invalid_tool_safety_check_prompt(surface, catalog, flow, deps, params)
 
-    return CompiledRail(
+    compiled = CompiledRail(
         flow=flow,
         surface=surface,
         action=action,
@@ -734,3 +769,6 @@ def compile_rail(
         deps=deps,
         accepted=accepted,
     )
+    if action_params is not None:
+        compiled._bind_application_params(action_params)
+    return compiled

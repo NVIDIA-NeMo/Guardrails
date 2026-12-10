@@ -37,13 +37,9 @@ from nemoguardrails.guardrails import configure_logging
 from nemoguardrails.guardrails.guardrails_types import LLMMessages
 from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
 from nemoguardrails.logging.explain import ExplainInfo
-from nemoguardrails.rails.llm.config import RailsConfig
-from nemoguardrails.rails.llm.llmrails import (
-    ADDED_BY_LLMRAILS,
-    LLMRails,
-    _iorails_only_tool_settings,
-    config_py_files,
-)
+from nemoguardrails.rails.llm.config import ADDED_BY_LLMRAILS, RailsConfig, _iorails_only_tool_settings
+from nemoguardrails.rails.llm.config_hooks import config_py_files
+from nemoguardrails.rails.llm.llmrails import LLMRails
 from nemoguardrails.rails.llm.options import GenerationOptions, GenerationResponse, RailsResult, RailType
 from nemoguardrails.types import LLMModel, ToolCallChunk, ToolCallDeltaChunk
 
@@ -69,6 +65,8 @@ def _warn_about_what_iorails_ignores(config: RailsConfig) -> None:
 
 def _how_to_keep_ignored_parts(config: RailsConfig) -> str:
     # Pointing a config with per-tool rails at LLMRails would trade one silent loss for another.
+    if config.selects_application_rail():
+        return "LLMRails requires a Colang flow for each application rail."
     if _iorails_only_tool_settings(config):
         return (
             "LLMRails uses all of it but does not run this config's per-tool rails, so no engine runs the whole config."
@@ -82,7 +80,7 @@ def _parts_iorails_ignores(config: RailsConfig) -> List[str]:
         ignored_parts.append(_IGNORED_DIALOG_FLOWS)
     if _has_custom_refusal_message(config):
         ignored_parts.append(_IGNORED_REFUSAL_MESSAGE)
-    if config_py_files(config):
+    if not config.selects_application_rail() and config_py_files(config):
         ignored_parts.append(_IGNORED_CONFIG_PY)
     return ignored_parts
 
@@ -127,7 +125,7 @@ class Guardrails(BaseGuardrails):
         (``rails.tool_call.per_tool`` / ``rails.tool_result.per_tool``) always raises
         instead of falling back, since LLMRails does not run them at all.
         When IORails runs the config, a ``UserWarning`` names the parts of it that IORails ignores:
-        Colang flows, a custom refusal message, and ``config.py``.
+        Colang flows, a custom refusal message, and unused ``config.py`` hooks.
 
         ``verbose=True`` also routes this package's logs to stderr through ``configure_logging``;
         without it, handlers, levels and formatting are left to the calling application.
@@ -148,6 +146,8 @@ class Guardrails(BaseGuardrails):
                 self._rails_engine = IORails(config, llm=llm)
                 self.use_iorails_engine = True
             else:
+                if config.selects_application_rail():
+                    raise ValueError(f"IORails cannot run the configured application rail: {fallback_reason}")
                 if config.rails.tool_call.per_tool or config.rails.tool_result.per_tool:
                     raise ValueError(
                         f"IORails cannot be used: {fallback_reason}. Configured per-tool rails "
@@ -455,25 +455,13 @@ class Guardrails(BaseGuardrails):
         return self.rails_engine.check(messages, rail_types=rail_types, tools=tools)
 
     def register_action(self, action: Callable, name: Optional[str] = None) -> Self:
-        """Register a custom action for the rails configuration.
-        Only supported for LLMRails. Returns self so calls can be chained.
-        """
-        if isinstance(self.rails_engine, IORails):
-            raise NotImplementedError("IORails doesn't support register_action()")
-
-        llmrails = cast(LLMRails, self.rails_engine)
-        llmrails.register_action(action, name)
+        """Register a Python action and return the facade for chaining."""
+        self.rails_engine.register_action(action, name)
         return self
 
     def register_action_param(self, name: str, value: Any) -> Self:
-        """Register a custom action parameter.
-        Only supported for LLMRails. Returns self so calls can be chained.
-        """
-        if isinstance(self.rails_engine, IORails):
-            raise NotImplementedError("IORails doesn't support register_action_param()")
-
-        llmrails = cast(LLMRails, self.rails_engine)
-        llmrails.register_action_param(name, value)
+        """Register a named action argument and return the facade for chaining."""
+        self.rails_engine.register_action_param(name, value)
         return self
 
     def register_filter(self, filter_fn: Callable, name: Optional[str] = None) -> Self:
@@ -533,16 +521,25 @@ class Guardrails(BaseGuardrails):
 
     def __getstate__(self):
         """Pickle support: preserve config, verbose, and use_iorails so the rebuilt
-        instance lands on the same engine. The llm is dropped (matches LLMRails).
+        instance lands on the same engine. File-backed application manifests and their
+        config hooks are reloaded. Embedded registrations and the injected llm are instance-local.
         """
-        return {"config": self.config, "verbose": self.verbose, "use_iorails": self.use_iorails_engine}
+        state = {"verbose": self.verbose, "use_iorails": self.use_iorails_engine}
+        if self.config.application_rails and self.config.config_path:
+            return {**state, "config_paths": self.config.config_path.split(",")}
+        return {**state, "config": self.config}
 
     def __setstate__(self, state):
         """Pickle support: rebuild from config + verbose + use_iorails. Older
         pickles missing these keys default to False/True respectively for
         backwards compatibility.
         """
-        if state["config"].config_path:
+        if "config_paths" in state:
+            first, *others = state["config_paths"]
+            config = RailsConfig.from_path(first)
+            for path in others:
+                config += RailsConfig.from_path(path)
+        elif state["config"].config_path:
             config = RailsConfig.from_path(state["config"].config_path)
         else:
             config = state["config"]

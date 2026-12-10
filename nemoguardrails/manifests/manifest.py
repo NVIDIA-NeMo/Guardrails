@@ -24,9 +24,9 @@ executable spec is strict so misconfiguration fails loudly at load time.
 
 import importlib
 from enum import Enum
-from typing import Any, Literal, Optional, Tuple, Union
+from typing import Annotated, Any, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from nemoguardrails.actions.rail_outcome import TransformTarget
 
@@ -102,32 +102,22 @@ def _validate_import_target(target: str) -> str:
     return target
 
 
-class ImportTargetRef(BaseModel):
-    target: str
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    @field_validator("target")
-    @classmethod
-    def _target_must_be_import_ref(cls, value: str) -> str:
-        return _validate_import_target(value)
+ImportTarget = Annotated[str, AfterValidator(_validate_import_target)]
 
 
-class ConfigSpecRef(ImportTargetRef):
+class ConfigSpecRef(BaseModel):
     """Import reference to a rail configuration specification."""
 
+    target: ImportTarget
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-class ActionRef(ImportTargetRef):
-    """Named import reference to a rail action."""
 
-    name: str
+class ActionRef(BaseModel):
+    """An instance-local action name and its optional importable default."""
 
-    @field_validator("name")
-    @classmethod
-    def _name_must_not_be_empty(cls, value: str) -> str:
-        if not value:
-            raise ValueError("ActionRef name must not be empty.")
-        return value
+    name: str = Field(min_length=1)
+    target: Optional[ImportTarget] = None
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 ImportRef = Union[ConfigSpecRef, ActionRef]
@@ -154,7 +144,7 @@ class RailFlows(BaseModel):
 
 
 class RailActions(BaseModel):
-    """Import references for the actions declared by a rail."""
+    """Actions declared by a rail."""
 
     refs: Tuple[ActionRef, ...] = ()
 
@@ -411,7 +401,11 @@ class RailManifest(BaseModel):
 
 def import_ref_target(ref: ImportRef) -> str:
     """Return the import target encoded by a supported manifest reference."""
-    if isinstance(ref, (ActionRef, ConfigSpecRef)):
+    if isinstance(ref, ConfigSpecRef):
+        return ref.target
+    if isinstance(ref, ActionRef):
+        if ref.target is None:
+            raise ValueError(f"Action {ref.name!r} requires a registered implementation.")
         return ref.target
     raise TypeError("Import reference must be an ActionRef or ConfigSpecRef.")
 
@@ -432,6 +426,6 @@ def iter_manifest_import_refs(manifest: RailManifest) -> Tuple[ImportRef, ...]:
     if manifest.config_schema is not None:
         refs.append(manifest.config_schema.spec)
     if manifest.actions is not None:
-        refs.extend(manifest.actions.refs)
-    refs.extend(surface.action for surface in manifest.surfaces)
+        refs.extend(ref for ref in manifest.actions.refs if ref.target is not None)
+    refs.extend(surface.action for surface in manifest.surfaces if surface.action.target is not None)
     return tuple(refs)
