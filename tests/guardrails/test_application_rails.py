@@ -25,6 +25,7 @@ import yaml
 from nemoguardrails import Guardrails, RailsConfig
 from nemoguardrails.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
+from nemoguardrails.exceptions import InvalidRailsConfigurationError
 from nemoguardrails.guardrails.compiled_rail import RailCompilationError
 from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.rails.llm.options import RailStatus, RailType, ToolViolationType
@@ -527,11 +528,8 @@ def test_local_settings_and_composed_configs(tmp_path, monkeypatch):
         RailsConfig.from_path(str(folder))
 
 
-def test_shared_config_and_colang_flow(tmp_path):
-    manifest(tmp_path)
-    write_config(tmp_path)
-    (tmp_path / "config.py").write_text(HOOK)
-    (tmp_path / "rails" / "flows.co").write_text(
+def write_case_flow(root):
+    (root / "rails" / "flows.co").write_text(
         dedent("""
         define subflow case lookup
           $outcome = execute check_case_reference(text=$user_message)
@@ -541,11 +539,75 @@ def test_shared_config_and_colang_flow(tmp_path):
             stop
     """)
     )
-    for use_iorails in (True, False):
-        config = RailsConfig.from_path(str(tmp_path))
-        app = Guardrails(config, llm=FakeLLMModel(responses=[]), use_iorails=use_iorails, require_iorails=use_iorails)
-        denied = app.check(message("CASE-99"))
-        assert (denied.status.value, denied.content) == ("blocked", "Unknown case.")
+
+
+@pytest.mark.parametrize("use_iorails", [True, False], ids=["IORails", "LLMRails"])
+def test_shared_hook_registers_action_and_parameter_for_both_engines(tmp_path, use_iorails):
+    manifest(tmp_path)
+    write_config(tmp_path)
+    write_case_flow(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+    app = Guardrails(
+        RailsConfig.from_path(str(tmp_path)),
+        llm=FakeLLMModel(responses=[]),
+        use_iorails=use_iorails,
+        require_iorails=use_iorails,
+    )
+    assert app.check(message("CASE-17")).status == RailStatus.PASSED
+    denied = app.check(message("CASE-99"))
+    assert (denied.status, denied.content) == (RailStatus.BLOCKED, "Unknown case.")
+
+
+def test_local_manifest_target_supplies_the_action_only_on_iorails(tmp_path, monkeypatch):
+    manifest(tmp_path, import_target="case_manifest_policy:check")
+    write_config(tmp_path)
+    (tmp_path / "case_manifest_policy.py").write_text(
+        dedent("""
+        from nemoguardrails.actions.rail_outcome import RailOutcome
+
+        def check(text):
+            return RailOutcome.block(metadata={"refusal_message": "From the manifest."})
+    """)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    io = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert io.check(message("CASE-99")).content == "From the manifest."
+
+    def llmrails():
+        return Guardrails(RailsConfig.from_path(str(tmp_path)), llm=FakeLLMModel(responses=[]), use_iorails=False)
+
+    with pytest.raises(InvalidRailsConfigurationError, match="input rail flow `case lookup` does not exist"):
+        llmrails()
+    write_case_flow(tmp_path)
+    legacy = llmrails()
+    assert "check_case_reference" not in legacy.runtime.registered_actions
+    legacy.register_action(lambda text: RailOutcome.allow(), name="check_case_reference")
+    assert legacy.check(message("CASE-99")).status == RailStatus.PASSED
+
+
+def test_llmrails_flow_can_interpret_a_discovered_boolean_action_without_a_manifest(tmp_path):
+    (tmp_path / "config.yml").write_text("models: []\nrails:\n  input:\n    flows: [case lookup]\n")
+    (tmp_path / "actions.py").write_text(
+        dedent("""
+        from nemoguardrails.actions import action
+
+        @action()
+        def case_exists(text):
+            return text == "CASE-17"
+    """)
+    )
+    (tmp_path / "flows.co").write_text(
+        dedent("""
+        define subflow case lookup
+          $known = execute case_exists(text=$user_message)
+          if not $known
+            bot refuse to respond
+            stop
+    """)
+    )
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), llm=FakeLLMModel(responses=[]), use_iorails=False)
+    assert app.check(message("CASE-17")).status == RailStatus.PASSED
+    assert app.check(message("CASE-99")).status == RailStatus.BLOCKED
 
 
 @pytest.fixture(params=[True, False], ids=["IORails", "LLMRails"])
