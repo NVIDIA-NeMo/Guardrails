@@ -326,6 +326,15 @@ behavior. For rail configuration and engine differences, see
 Use `thread_id` inside the `guardrails` object to maintain conversation history on the server.
 This is useful when you can only send the latest message rather than the full history.
 
+<Warning>
+
+Treat a `thread_id` as a secret, like a password.
+Unless the server scopes threads to a caller, anyone who has a thread's `thread_id` can continue that thread, and the model sees all of its earlier messages.
+Generate each `thread_id` with a cryptographically secure random generator, such as Python's `secrets.token_urlsafe(32)`, and never derive it from user names, session counters, or other guessable values.
+To tie threads to the caller that your gateway authenticated, see [Scope Threads to a Caller](#scope-threads-to-a-caller).
+
+</Warning>
+
 <Tip>
 
 The `thread_id` must be between 16 and 255 characters long.
@@ -333,13 +342,17 @@ The `thread_id` must be between 16 and 255 characters long.
 </Tip>
 
 ```python
+import secrets
+
+thread_id = secrets.token_urlsafe(32)
+
 # First message
 response = requests.post(f"{base_url}/v1/chat/completions", json={
     "model": "meta/llama-3.1-8b-instruct",
     "messages": [{"role": "user", "content": "My name is Alice."}],
     "guardrails": {
         "config_id": "content_safety",
-        "thread_id": "user-session-12345678"
+        "thread_id": thread_id
     }
 })
 
@@ -349,7 +362,7 @@ response = requests.post(f"{base_url}/v1/chat/completions", json={
     "messages": [{"role": "user", "content": "What is my name?"}],
     "guardrails": {
         "config_id": "content_safety",
-        "thread_id": "user-session-12345678"
+        "thread_id": thread_id
     }
 })
 # The assistant remembers "Alice"
@@ -373,7 +386,7 @@ register_datastore(MemoryStore())
 
 # For production, use Redis:
 # from nemoguardrails.server.datastore.redis_store import RedisStore
-# register_datastore(RedisStore(redis_url="redis://localhost:6379"))
+# register_datastore(RedisStore(url="redis://localhost:6379"))
 ```
 
 <Warning>
@@ -382,10 +395,40 @@ To use `RedisStore`, install `aioredis >= 2.0.1`.
 
 </Warning>
 
+### Scope Threads to a Caller
+
+When the server runs behind an authenticating gateway, you can tie each thread to the caller that the gateway authenticated.
+Set `NEMO_GUARDRAILS_THREAD_SCOPE_HEADER` to the name of a header that your gateway sets to the caller's identity:
+
+```bash
+export NEMO_GUARDRAILS_THREAD_SCOPE_HEADER=X-Authenticated-User
+nemoguardrails server --config ./configs
+```
+
+When this variable is set, the server handles threads as follows:
+
+- It stores each thread under the caller's identity, the requested configuration IDs, and the `thread_id`.
+  Two callers that send the same `thread_id` get separate threads.
+- It rejects a request that has a `thread_id` with HTTP 400 when the header is missing, empty, or sent on more than one header line.
+- Requests without a `thread_id` don't need the header.
+
+The server uses the header value as it arrives.
+Configure your gateway to set the header on every request and to replace any value that the client sent.
+Set the variable on every server that shares the same datastore.
+
+<Note>
+
+Setting or unsetting the variable changes the datastore key of every thread, so the server no longer finds threads stored under the other setting.
+The key has the form `thread:<SHA-256 hex digest of the header value>:<comma-separated config IDs>:<thread_id>`.
+Without the variable, the key is `thread-<thread_id>`.
+
+</Note>
+
 ### Thread Limitations
 
 - Incremental text streams do not save the generated response to thread history. Delayed tool streams save it through the same path as non-streaming requests.
 - Threads are stored indefinitely with no automatic cleanup.
+- If a thread's stored history is not a JSON list of message objects, the server returns HTTP 500 and leaves the stored value unchanged.
 
 ## Add Context
 
