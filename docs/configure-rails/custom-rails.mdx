@@ -1,0 +1,209 @@
+---
+title: "Write a Custom Rail in Python"
+sidebar-title: "Custom Rails"
+description: "Add a Python policy to an IORails configuration and check a message or tool call locally."
+content:
+  type: "how_to"
+---
+
+A support assistant accepts messages up to 2,000 characters. Its order lookup tool can return a delivery status, but staff notes must stay out of the conversation. You can enforce both policies in Python and test them locally with `check()`. The examples require the NVIDIA NeMo Guardrails library and run without a model or API key.
+
+If you already register Python actions on LLMRails, you can keep those registration calls on IORails.
+
+## Limit the Length of a User Message
+
+In `config/config.yml`, select the input rail by name. You can list multiple rail names under `flows`.
+
+```yaml
+models: []
+rail_manifest_dirs: [rails]
+rails:
+  input:
+    flows: [limit message length]
+```
+
+In `config/config.py`, implement the policy. The application supplies the limit once through `init(app)`. A blocked message gets a reply that tells the user how to proceed.
+
+```python
+from nemoguardrails.actions.rail_outcome import RailOutcome
+
+
+async def check_message_length(text: str, max_chars: int) -> RailOutcome:
+    if len(text) > max_chars:
+        reply = f"Please shorten your message to {max_chars:,} characters or fewer."
+        return RailOutcome.block(metadata={"refusal_message": reply})
+    return RailOutcome.allow()
+
+
+def init(app):
+    app.register_action(check_message_length)
+    app.register_action_param("max_chars", 2000)
+```
+
+In `config/rails/rail.py`, set `RailSurface.name` to the name selected in YAML (`limit message length`) and `ActionRef.name` to the registered action name (`check_message_length`). `RailManifest.name` identifies the manifest. The binding passes the current user message as `text`. IORails gets `max_chars` from the registration above.
+
+```python
+from nemoguardrails.manifests import ActionRef, Binding, RailActions, RailManifest, RailSpec, RailSurface
+
+check = ActionRef(name="check_message_length")
+input_rail = RailSurface(
+    name="limit message length",
+    direction="input",
+    action=check,
+    bindings=(Binding.context("text", "user_message"),),
+)
+RAIL = RailManifest(
+    name="message_length",
+    spec=RailSpec(actions=RailActions(refs=(check,)), surfaces=(input_rail,)),
+)
+```
+
+Save the following as `check.py` next to the `config/` directory and run `python check.py`.
+
+```python
+from nemoguardrails import Guardrails, RailsConfig
+
+app = Guardrails(RailsConfig.from_path("config/config.yml"), require_iorails=True)
+for message in ["Where is my order?", "a" * 2000, "a" * 2001]:
+    result = app.check([{"role": "user", "content": message}])
+    print(f"{len(message):,} characters: {result.status.value}")
+    if result.status.value == "blocked":
+        print(result.content)
+```
+
+```text
+18 characters: passed
+2,000 characters: passed
+2,001 characters: blocked
+Please shorten your message to 2,000 characters or fewer.
+```
+
+For an output policy, select the rail under `rails.output.flows`, set its direction to `output`, and bind the candidate reply from `bot_message`. Input and output rails can also rewrite text when their manifest declares a `transform_target`. See [Rail Outcomes](/configure-guardrails/actions/rail-outcomes).
+
+## When to Register an Action
+
+YAML selects what runs. The manifest tells IORails which action to call. Each action must accept the arguments the manifest binds and return a `RailOutcome`. If your existing check returns a boolean, convert its decision to `RailOutcome.allow()` or `RailOutcome.block()`. Load manifests and `config.py` only from configurations you trust, because both execute Python.
+
+| What you want to do | Manifest | Python registration |
+| --- | --- | --- |
+| Use a built-in rail | Use the shipped manifest. | None. |
+| Replace a built-in rail's action | Use the shipped manifest. Keep the same rail name in YAML. | Register your function under the original **action name**. |
+| Add a rail whose function lives in an importable module | Set `ActionRef(name="check_message_length", target="policy:check_message_length")` if the function lives in `policy.py`. | The import supplies the function. You can still register parameters or override the function. |
+| Add a rail whose function your app supplies | Set `ActionRef(name="check_message_length")`. | Register the function in `init(app)` or on the `Guardrails` instance. |
+
+In embedded Python, call `app.register_action(...)` and `app.register_action_param(...)` after constructing the instance and before serving requests. IORails resolves the function at startup or first use. See the [Rail Manifest Reference](/reference/rail-manifests) for the manifest fields and optional typed configuration.
+
+## Use the Same Policy on LLMRails
+
+LLMRails uses the rail name in YAML to find a Colang flow. Keep the same `config.py` and add `config/flows.co`. This Colang 1.0 flow reads the Python decision, sends the refusal to the user, and stops the request when the action blocks.
+
+```colang
+define subflow limit message length
+  $outcome = execute check_message_length(text=$user_message)
+  if $outcome.is_blocked
+    $reply = $outcome.metadata["refusal_message"]
+    bot $reply
+    stop
+```
+
+To try it, replace the `app = ...` line in `check.py` with the following line and run the script again. Loading the directory includes the Colang flow. Both engines produce the same three decisions.
+
+```python
+app = Guardrails(RailsConfig.from_path("config"), use_iorails=False)
+```
+
+An LLMRails-only configuration can omit `rail_manifest_dirs` and `rail.py`. Existing Colang flows can keep using actions that return a boolean or any other value the flow interprets.
+
+## Check Tool Call Arguments and Tool Results
+
+Suppose a support assistant can look up the delivery status of the order already selected by the application. Your application checks the model’s proposed call and executes it only if the requested field is `delivery_status`. It then checks the tool result and forwards it to the model only if it matches one of the three allowed status values.
+
+Add these entries under `rails` in `config/config.yml`. Each `per_tool` list applies to the named tool and can contain multiple rails. Per-tool rails support allow and block decisions on IORails.
+
+```yaml
+  tool_call:
+    per_tool:
+      look_up_order: [delivery status only]
+  tool_result:
+    per_tool:
+      look_up_order: [known delivery status]
+```
+
+Save the two checks in `delivery_policy.py` next to `check.py`. The manifest below imports them directly, so this example needs no additional registration.
+
+```python
+from nemoguardrails.actions.rail_outcome import RailOutcome
+
+
+def check_order_field(call):
+    if call.function.arguments == {"field": "delivery_status"}:
+        return RailOutcome.allow()
+    return RailOutcome.block(reason="This tool accepts only the delivery_status field.")
+
+
+def check_delivery_status(result):
+    if result.content in ("Preparing", "Shipped", "Delivered"):
+        return RailOutcome.allow()
+    return RailOutcome.block(reason="Expected one of Preparing, Shipped, or Delivered.")
+```
+
+Add `config/rails/delivery/rail.py` to bind the proposed call and the returned result to their respective functions.
+
+```python
+from nemoguardrails.manifests import ActionRef, Binding, RailActions, RailManifest, RailSpec, RailSurface
+
+call = ActionRef(name="check_order_field", target="delivery_policy:check_order_field")
+result = ActionRef(name="check_delivery_status", target="delivery_policy:check_delivery_status")
+RAIL = RailManifest(
+    name="order_tools",
+    spec=RailSpec(
+        actions=RailActions(refs=(call, result)),
+        surfaces=(
+            RailSurface(
+                name="delivery status only",
+                direction="tool_call",
+                action=call,
+                bindings=(Binding.context("call", "tool_call"),),
+            ),
+            RailSurface(
+                name="known delivery status",
+                direction="tool_result",
+                action=result,
+                bindings=(Binding.context("result", "tool_result"),),
+            ),
+        ),
+    ),
+)
+```
+
+Append the following to the IORails version of `check.py` and run it again. Check both decisions for each policy. Both sample results belong to the permitted call.
+
+```python
+import json
+
+from nemoguardrails.rails.llm.options import RailType
+
+
+def proposed_call(field):
+    call = {
+        "id": "lookup",
+        "type": "function",
+        "function": {"name": "look_up_order", "arguments": json.dumps({"field": field})},
+    }
+    return {"role": "assistant", "content": None, "tool_calls": [call]}
+
+
+for field, expected in [("delivery_status", "passed"), ("staff_notes", "blocked")]:
+    result = app.check([proposed_call(field)], rail_types=[RailType.TOOL_CALL])
+    print(f"Request {field}: {result.status.value}")
+    assert result.status.value == expected
+
+for content, expected in [("Shipped", "passed"), ("Shipped. Extra details.", "blocked")]:
+    history = [
+        proposed_call("delivery_status"),
+        {"role": "tool", "tool_call_id": "lookup", "content": content},
+    ]
+    result = app.check(history, rail_types=[RailType.TOOL_RESULT])
+    print(f"Return {content!r}: {result.status.value}")
+    assert result.status.value == expected
+```

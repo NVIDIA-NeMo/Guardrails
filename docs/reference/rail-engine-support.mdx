@@ -216,7 +216,7 @@ The checks run in the order the table lists them and report the first reason tha
 As a result, a retrieval surface that both rewrites and reads `relevant_chunks` is reported under the rewrite reason.
 
 A third structural constraint applies to the configuration as a whole rather than to any one surface.
-`IORails` accepts only the `input`, `output`, `config`, `tool_call`, and `tool_result` rail sections, so a configuration that declares `rails.retrieval`, `rails.dialog`, or any other section routes to `LLMRails` by default, regardless of which flows it names.
+`IORails` accepts only the `input`, `output`, `config`, `tool_call`, and `tool_result` rail sections, so a configuration that declares `rails.retrieval`, `rails.dialog`, or any other section is [unsupported on IORails](#what-happens-to-an-unsupported-configuration).
 
 The engine checks that constraint first, so it does not report a per-surface reason for a retrieval flow.
 `IORails.unsupported_reason()` reports the unsupported rail section and stops, so a configuration with a `rails.retrieval` section reports `config has rails outside the IORails-supported set: ['retrieval']` rather than the rewrite or read reason its surfaces would give.
@@ -232,8 +232,8 @@ The `Guardrails` facade decides what an unsupported rail means for your applicat
 | `Guardrails(config, require_iorails=True)` | Raises `ValueError` naming the reason, instead of falling back |
 | `Guardrails(config, use_iorails=False)` | Uses `LLMRails` without consulting the rail catalog at all |
 
-A configuration that `IORails` cannot run and that also has per-tool rails (`rails.tool_call.per_tool` or `rails.tool_result.per_tool`) never falls back.
-`Guardrails(config)` raises `ValueError` naming the reason, as with `require_iorails=True`, because `LLMRails` does not run per-tool rails.
+An unsupported configuration that selects a rail declared in a local manifest or configures per-tool rails (`rails.tool_call.per_tool` or `rails.tool_result.per_tool`) never falls back.
+`Guardrails(config)` raises `ValueError` naming the reason, as with `require_iorails=True`, because LLMRails requires Colang flows for custom input and output rails and skips per-tool rails.
 
 Every "routes to `LLMRails`" statement on this page and in the guardrail catalog describes the default.
 Use `require_iorails=True` when you depend on an `IORails`-only capability such as OpenTelemetry metrics and would rather fail at startup than silently lose it.
@@ -323,7 +323,7 @@ reason = IORails.unsupported_reason(config)
 if reason is None:
     print("IORails can serve this configuration")
 else:
-    print(f"Falls back to LLMRails: {reason}")
+    print(f"Unsupported on IORails: {reason}")
 ```
 
 Enumerate the surfaces the installed version declares:

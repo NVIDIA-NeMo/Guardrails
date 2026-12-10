@@ -24,7 +24,7 @@ The `Guardrails` facade selects the optimal engine to use, based on the Guardrai
 
 `LLMRails` is the full-featured, event-driven engine.
 It runs the complete Colang 1.0 and 2.x runtime, including dialog rails, input and output rails, retrieval (RAG and knowledge base) rails, execution rails (custom Python actions), tool rails, and embeddings.
-It is optimized for flexibility and complete conversational guardrailing, and it is the engine behind every capability that depends on the Colang runtime, custom actions, or embeddings.
+It is optimized for flexibility and complete conversational guardrailing, and it is the engine behind every capability that depends on the Colang runtime or embeddings.
 
 Instantiate it directly:
 
@@ -44,7 +44,7 @@ It includes tool-calling rails.
 It runs most of the built-in guardrail catalog, including the NeMoGuard safety models and community and third-party integrations.
 For each configured flow, it compiles the [rail manifest](/reference/rail-manifests) and calls the rail action directly instead of executing a Colang flow.
 It also adds optional parallel rail execution, admission control through an `AsyncWorkQueue`, OpenTelemetry token metrics, and optional speculative generation.
-It does not run the Colang dialog runtime, retrieval, or custom actions.
+You can write custom rails in Python for messages, tool calls, and tool results. See [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
 It accepts a caller-supplied main model that implements the `LLMModel` protocol, and it constructs configured models through the selected LLM framework.
 It accepts Colang 1.0 configurations only.
 
@@ -85,12 +85,12 @@ rails = Guardrails(config, require_iorails=True)
 - Any supplied `llm` implements `LLMModel`. A raw LangChain model needs an explicit adapter for IORails.
 - The configuration is Colang 1.0.
 - The configuration uses only the `input`, `output`, `config`, `tool_call`, and `tool_result` rail sections.
-- Every configured input and output flow compiles. The rail must be servable on `IORails`, its optional dependencies must be installed, and any model type it names must be available from `models` or the injected main model.
+- Every configured input and output flow has a supported manifest contract. IORails binds its Python implementation on startup or first use. The rail must be servable on `IORails`, its optional dependencies must be installed, and any model type it names must be available from `models` or the injected main model.
 - Tool flows are in their own direction and are not duplicated. Refer to [Tool Calling](#tool-calling).
 
 Otherwise the facade falls back to `LLMRails` and logs the reason.
-If that configuration also has per-tool rails, the facade raises `ValueError` instead, because `LLMRails` does not run per-tool rails.
-When the facade runs `IORails`, it emits a `UserWarning` that names the parts of the configuration that `IORails` ignores: its own `define flow` or `define user` blocks, a custom `refuse to respond` message, and a `config.py` in the configuration's directory or a directory it imports.
+If that configuration selects a rail declared in a local manifest or configures per-tool rails, the facade raises `ValueError` instead, to preserve the configured checks.
+When the facade runs `IORails`, it emits a `UserWarning` that names the parts of the configuration that `IORails` ignores: its own `define flow` or `define user` blocks, a custom `refuse to respond` message, and unused `config.py` hooks. IORails runs hooks from trusted file configurations with input, output, or per-tool rails.
 You can inspect that decision directly with `IORails.unsupported_reason(config, llm)`, which returns the human-readable fallback reason, or `None` when `IORails` can handle the config.
 For the per-rail detail behind the third and fourth conditions, refer to [Rail Engine Support](/reference/rail-engine-support).
 
@@ -108,6 +108,8 @@ Legend: ✓ supported · ✗ not supported · ◐ partial (see notes).
 | Output rails | ✓ | ✓ | |
 | Dialog rails | ✓ | ✗ | Require the Colang runtime, which IORails does not run |
 | Retrieval (RAG and knowledge base) rails | ✓ | ✗ | LLMRails only |
+| Custom input and output rails | ✓ | ✓ | Colang selects and interprets the action on LLMRails. On IORails, a manifest binds the action and the action returns `RailOutcome`. |
+| Custom rails for a named tool | ✗ | ✓ | Select a manifest surface under `rails.tool_call.per_tool` or `rails.tool_result.per_tool` to allow or block a named tool's call or result. |
 | Execution rails (custom actions) | ✓ | ✗ | LLMRails only |
 | Tool rails | ✓ | ✓ | IORails validates tool calls and tool results. Refer to [Tool Calling](#tool-calling). |
 | Transform (mask, redact, sanitize) rails | ✓ | ✓ | IORails applies them on `user_message` and `bot_message` only |
@@ -119,7 +121,7 @@ Execution rails govern those custom actions; validating the model's own tool cal
 `IORails` runs input, output, and tool rails only, and it does so without the Colang runtime.
 Input rails run before the model call and output rails run after it.
 Instead of executing a Colang flow, `IORails` compiles each configured flow directly from its [rail manifest](/reference/rail-manifests) and calls the rail action.
-Dialog, retrieval, and execution rails are not available on `IORails`; configurations that use them fall back to `LLMRails`.
+Dialog, retrieval, and execution rails are not available on `IORails`; configurations that use them follow the [engine selection rules](#choosing-an-engine).
 
 For the per-rail breakdown of which built-in flows each engine can run, refer to [Rail Engine Support](/reference/rail-engine-support).
 
@@ -133,7 +135,7 @@ For the per-rail breakdown of which built-in flows each engine can run, refer to
 `LLMRails` runs both the Colang 1.0 and Colang 2.x runtimes, selecting the runtime from `config.colang_version`.
 
 `IORails` accepts Colang 1.0 configurations only and runs no dialog flows.
-A Colang 2.x configuration is a fallback condition: `Guardrails` routes it to `LLMRails`.
+For Colang 2.x configurations, the [engine selection rules](#choosing-an-engine) determine whether the facade falls back or raises an error.
 
 ### Built-In NeMoGuard Safety Rails
 
@@ -313,7 +315,7 @@ For more information, see the [Observability](/observability) documentation.
 | Per-model HTTP headers (`parameters.default_headers`) | ✓ | ✓ | Built-in framework. Only IORails coerces non-string values. |
 | Per-model query parameters (`parameters.default_query`) | ✓ | ✓ | Built-in framework. Only IORails rejects nested objects at construction. |
 
-Both engines construct configured main and specialized models through the selected framework. The default framework calls OpenAI-compatible endpoints. Provider factories registered with that framework are available to both engines. Register them in application startup before constructing `Guardrails`; IORails still ignores `config.py` initialization hooks.
+Both engines construct configured main and specialized models through the selected framework. The default framework calls OpenAI-compatible endpoints. Provider factories registered with that framework are available to both engines. Register provider factories in application startup before constructing `Guardrails`.
 
 To use configured LangChain models, set `NEMOGUARDRAILS_LLM_FRAMEWORK=langchain` before construction and install `langchain` plus the matching provider package, such as `langchain-openai`. Set the provider's required credentials, such as `OPENAI_API_KEY`. Model `mode` and supported streaming/tool behavior depend on the selected provider adapter.
 

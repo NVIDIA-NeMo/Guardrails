@@ -9,8 +9,7 @@ content:
   type: "how_to"
 ---
 
-This section guides you through how to create the `actions.py` file to define custom Python actions and integrate them into the NeMo Guardrails library.
-By configuring custom actions, you can execute Python code within guardrails flows, extending the library with custom logic, external API integrations, and complex validation.
+On LLMRails, a Colang flow can call a Python action to look up data or apply an application policy. This section shows how to define those actions. To apply a Python policy to messages or tools on IORails, see [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
 
 An `actions.py` file defines custom action functions using the `@action` decorator. A decorator is a callable that takes a function and returns a new function, usually adding behavior or attaching metadata.
 
