@@ -12,6 +12,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import logging
 import os
 
 import pytest
@@ -25,6 +26,8 @@ from nemoguardrails.server.datastore.memory_store import MemoryStore
 
 register_datastore(MemoryStore())
 client = TestClient(api.app)
+
+THREAD_ID = "0123456789abcdef-thread"
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -41,6 +44,25 @@ def setup_test_env():
         os.environ["MAIN_MODEL_ENGINE"] = original_engine
     else:
         os.environ.pop("MAIN_MODEL_ENGINE", None)
+
+
+@pytest.fixture
+def store(monkeypatch):
+    store = MemoryStore()
+    monkeypatch.setattr(api, "datastore", store)
+    return store
+
+
+def say_hi(thread_id=THREAD_ID, headers=None):
+    return client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "gpt-4o",
+            "messages": [{"content": "hi", "role": "user"}],
+            "guardrails": {"config_id": "config_1", "thread_id": thread_id},
+        },
+        headers=headers,
+    )
 
 
 def test_get():
@@ -118,6 +140,27 @@ def test_thread_id(thread_id, status_code):
         },
     )
     assert response.status_code == status_code
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["", "not json", "null", "5", '"hi"', '{"role": "user", "content": "hi"}', '["hi"]'],
+    ids=["empty", "not-json", "null", "number", "string", "object", "list-of-strings"],
+)
+def test_invalid_stored_history_returns_500_and_is_kept(store, caplog, stored):
+    """Stored thread history that is not a JSON list of message objects gets 500, stays stored, and is logged without the thread ID."""
+    # Building the rails lowers root handler levels to WARNING, so build them before raising the capture level.
+    say_hi(thread_id=None)
+    caplog.set_level(logging.DEBUG)
+    store.data["thread-" + THREAD_ID] = stored
+
+    response = say_hi()
+
+    assert response.status_code == 500
+    assert response.json()["error"]["message"] == "The stored conversation thread is invalid."
+    assert store.data == {"thread-" + THREAD_ID: stored}
+    assert "Stored conversation thread history is not a JSON list of message objects." in caplog.text
+    assert THREAD_ID not in caplog.text
 
 
 @pytest.mark.skip(reason="Should only be run locally when Redis is available.")

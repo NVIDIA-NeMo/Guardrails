@@ -680,6 +680,22 @@ def _inline_reasoning_as_think_tags(res: GenerationResponse) -> GenerationRespon
     return res
 
 
+async def _load_thread_messages(store: DataStore, datastore_key: str) -> List[dict]:
+    """Return a thread's stored messages, raising 500 when they are not a JSON list of message objects."""
+    stored = await store.get(datastore_key)
+    if stored is None:
+        return []
+    try:
+        messages = json.loads(stored)
+    except json.JSONDecodeError:
+        messages = None
+    if not isinstance(messages, list) or not all(isinstance(message, dict) for message in messages):
+        # The key embeds the caller's thread_id, which grants access to the thread, so it stays out of the log.
+        log.error("Stored conversation thread history is not a JSON list of message objects.")
+        raise HTTPException(status_code=500, detail="The stored conversation thread is invalid.")
+    return messages
+
+
 @app.post(
     "/v1/chat/completions",
     response_model=GuardrailsChatCompletion,
@@ -768,7 +784,7 @@ async def chat_completion(body: GuardrailsChatCompletionRequest, request: Reques
         # Fetch the existing thread messages. For easier management, we prepend
         # the string `thread-` to all thread keys.
         datastore_key = "thread-" + body.guardrails.thread_id
-        thread_messages = json.loads(await datastore.get(datastore_key) or "[]")
+        thread_messages = await _load_thread_messages(datastore, datastore_key)
         warn_if_thread_history_invalid_for_tool_use(thread_messages)
 
         # And prepend them.
