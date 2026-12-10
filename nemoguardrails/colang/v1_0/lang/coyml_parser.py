@@ -26,6 +26,8 @@ import re
 from ast import literal_eval
 from typing import List
 
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
+
 from .utils import get_stripped_tokens, split_args, split_max, word_split
 
 
@@ -401,6 +403,22 @@ def get_events(events_data: List):
     return events
 
 
+def _element_parsing_error(item: dict, ex: Exception) -> ColangParsingError:
+    """Wraps an error raised while converting a flow element, with its source line when known."""
+    source_mapping = item.get("_source_mapping") or {}
+    line_number = source_mapping.get("line_number")
+    filename = source_mapping.get("filename")
+
+    if line_number is None:
+        return ColangParsingError(f"Error parsing flow element: {ex}")
+
+    return ColangParsingError(
+        f"Error parsing line {line_number} in {filename}: {ex}",
+        line=line_number,
+        filename=filename,
+    )
+
+
 def _extract_elements(items: List) -> List[dict]:
     """Helper to convert a list of items data to flow elements"""
     elements = []
@@ -415,7 +433,10 @@ def _extract_elements(items: List) -> List[dict]:
 
             # if it's a dict, but without a "_type" that means it's a shorthand dict
             if "_type" not in element:
-                element = _dict_to_element(element)
+                try:
+                    element = _dict_to_element(element)
+                except Exception as ex:
+                    raise _element_parsing_error(item, ex) from ex
 
             # for `if` flow elements, we have to go recursively
             if element["_type"] == "if":

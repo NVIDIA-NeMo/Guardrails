@@ -1,0 +1,113 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from nemoguardrails import RailsConfig
+from nemoguardrails.colang import parse_colang_file
+from nemoguardrails.colang.v2_x.lang.utils import format_colang_parsing_error_message
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
+
+V2_YAML = 'colang_version: "2.x"\n'
+
+
+def _load_from_content(colang_content, yaml_content):
+    return RailsConfig.from_content(colang_content=colang_content, yaml_content=yaml_content)
+
+
+def _load_from_path(colang_content, yaml_content):
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        (temp_path / "config.yml").write_text(yaml_content or "models: []\n")
+        (temp_path / "rails.co").write_text(colang_content)
+        return RailsConfig.from_path(str(temp_path))
+
+
+entry_points = pytest.mark.parametrize("load", [_load_from_content, _load_from_path], ids=["from_content", "from_path"])
+
+
+@pytest.mark.parametrize(
+    ("error_type", "location", "expected"),
+    [
+        (IndexError, {}, "bad value"),
+        (ColangParsingError, {"line": 9}, "bad value"),
+        (ColangParsingError, {"line": 2}, "bad value:\n  set $x\n^"),
+        (ColangParsingError, {"line": 2, "column": 3}, "bad value:\n  set $x\n  ^"),
+    ],
+    ids=["no-line", "line-out-of-range", "line", "line-and-column"],
+)
+def test_format_colang_parsing_error_message(error_type, location, expected):
+    """The formatter quotes the offending line when the error carries a valid line, else returns the message."""
+    exception = error_type("bad value", **location)
+
+    assert format_colang_parsing_error_message(exception, "define flow f\n  set $x\n") == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "line"),
+    [
+        ("define flow f\n  launch rocket\n", 2),
+        ('define user hi\n  "hi"\nimport\n', 3),
+        ("define flow f\n  bot say(a=1\n", 2),
+    ],
+    ids=["flow-line", "import-line", "flow-element"],
+)
+def test_v1_parse_error_carries_location(content, line):
+    """A Colang 1.0 parse failure raises ColangParsingError with the failing line, the filename and the cause."""
+    with pytest.raises(ColangParsingError, match=f"Error parsing line {line} in main.co") as exc_info:
+        parse_colang_file("main.co", content=content)
+
+    assert exc_info.value.line == line
+    assert exc_info.value.filename == "main.co"
+    assert exc_info.value.__cause__ is not None
+
+
+@entry_points
+@pytest.mark.parametrize(
+    ("colang_content", "yaml_content", "line", "line_text"),
+    [
+        ("define flow f\n  set $x\n", None, 2, "  set $x"),
+        ('define user hi\n  "hi"\nimport\n', None, 3, "import"),
+        ("flow main\n  $x = = 1\n", V2_YAML, 2, "  $x = = 1"),
+    ],
+    ids=["v1-flow-element", "v1-import", "v2-syntax"],
+)
+def test_malformed_colang_raises_parsing_error_quoting_the_line(load, colang_content, yaml_content, line, line_text):
+    """Both config entry points raise ColangParsingError that carries and quotes the offending line."""
+    with pytest.raises(ColangParsingError) as exc_info:
+        load(colang_content, yaml_content)
+
+    assert exc_info.value.line == line
+    message = str(exc_info.value)
+    assert f"\n{line_text}\n" in message
+    assert "Unsupported colang version" not in message
+
+
+@entry_points
+def test_unsupported_colang_version_raises_parsing_error(load):
+    """Both config entry points report an unsupported Colang version as a ColangParsingError."""
+    with pytest.raises(ColangParsingError, match="Unsupported colang version 3.0"):
+        load("define flow f\n  bot say hi\n", 'colang_version: "3.0"\n')
+
+
+def test_yaml_flow_with_malformed_element_raises_parsing_error():
+    """A malformed element in a YAML-defined flow raises ColangParsingError naming the flow."""
+    yaml_content = "flows:\n  - id: greeting\n    elements:\n      - bot: express greeting(a=b)\n"
+
+    with pytest.raises(ColangParsingError, match="flow 'greeting'"):
+        RailsConfig.from_content(yaml_content=yaml_content)

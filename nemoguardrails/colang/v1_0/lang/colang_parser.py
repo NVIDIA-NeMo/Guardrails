@@ -20,6 +20,8 @@ from typing import List, Optional
 
 import yaml
 
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
+
 from .utils import (
     extract_main_token,
     get_first_key,
@@ -1604,11 +1606,22 @@ class ColangParser:
 
         self.branches[-1]["elements"].append(self.current_element)
 
+    def _parsing_error(self, ex: Exception) -> ColangParsingError:
+        """Wraps an error raised while parsing the current line, keeping its location."""
+        line_number = self.current_line.get("number")
+        error = ColangParsingError(
+            f"Error parsing line {line_number} in {self.filename}: {ex}",
+            line=line_number,
+            filename=self.filename,
+        )
+        error.error = str(ex)
+        return error
+
     def parse(self):
         while self.current_line_idx < len(self.lines):
-            self._fetch_current_line()
-
             try:
+                self._fetch_current_line()
+
                 # If we're importing another model, we just record the import
                 if self.main_token in ["import", "include"]:
                     self._record_import()
@@ -1693,15 +1706,7 @@ class ColangParser:
                 self._include_source_mappings()
 
             except Exception as ex:
-                error = f"Error parsing line {self.current_line['number']} in {self.filename}: {ex}"
-                exception = Exception(error)
-
-                # Decorate the exception with where the parsing failed
-                exception.filename = self.filename
-                exception.line = self.current_line["number"]
-                exception.error = str(ex)
-
-                raise exception
+                raise self._parsing_error(ex) from ex
 
             self.current_line_idx += 1
 
@@ -1848,7 +1853,10 @@ def parse_snippets_and_imports(filename: str, content: str):
     """
     parser = ColangParser(filename, content)
 
-    return parser.parse_snippets_and_imports()
+    try:
+        return parser.parse_snippets_and_imports()
+    except Exception as ex:
+        raise parser._parsing_error(ex) from ex
 
 
 __all__ = ["ColangParser", "parse_coflows_to_yml_flows", "parse_snippets_and_imports"]
