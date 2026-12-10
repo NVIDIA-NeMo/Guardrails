@@ -43,6 +43,7 @@ from nemoguardrails.library.hiddenlayer._verdict import (
     FAIL_OPEN_REASON,
     Surface,
     _Evaluation,
+    _is_restrictive,
     _outcome,
 )
 from nemoguardrails.library.hiddenlayer.errs import (
@@ -192,7 +193,10 @@ async def _request_evaluation(
     client_id: str,
     client_secret: str,
 ) -> _Evaluation:
-    """Fetch a token, post the evaluation to its route, refresh the token once on a 401, and read the 200."""
+    """Fetch a token, post the evaluation to its route, refresh the token once on a 401, and read the 200.
+
+    A 200 that names a restrictive action is returned even when its body is not valid JSON.
+    """
     url = f"{settings.api_url}{_SURFACE_PATH[surface]}"
     # Generated once: a second attempt is the same evaluation, not a new one.
     evaluation_id = _evaluation_id()
@@ -229,6 +233,10 @@ async def _request_evaluation(
     try:
         return _Evaluation(headers=response.headers, body=response.json())
     except HTTPResponseDecodeError:
+        if _is_restrictive(response.headers):
+            # The action is the verdict and the body only carries the redacted text, so an
+            # unreadable body must not turn a BLOCK or a REDACT into a failure that can allow.
+            return _Evaluation(headers=response.headers, body=None)
         raise HiddenLayerTransportError(
             f"HiddenLayer evaluation response is not valid JSON: {_describe(response)}",
             status_code=response.status_code,

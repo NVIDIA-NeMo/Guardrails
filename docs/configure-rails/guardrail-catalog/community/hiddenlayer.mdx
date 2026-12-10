@@ -165,6 +165,7 @@ When the call still does not produce a verdict, the rail allows the request, or 
 An allow under `fail_open` logs one warning and is marked `fail_open` in the rail outcome's metadata. HiddenLayer has no record that the library allowed the request.
 
 `fail_open` covers every call that ends without a verdict, whatever ended it: a timeout, a connection failure, a rejection by the server such as an HTTP 400, 413, or 422, a response that is not valid JSON, and a 200 with no `HL-Runtime-Action` header.
+A 200 whose `HL-Runtime-Action` is `BLOCK` or `REDACT` blocks even when its body is not valid JSON.
 A 200 whose `HL-Runtime-Action` is not one the rail knows blocks, whatever `fail_open` says.
 An evaluation HiddenLayer itself could not complete is none of those: it returns a 200 whose action is the one your HiddenLayer deployment's fail setting chose, `NONE` when it fails open and `BLOCK` when it fails closed.
 That is a verdict, so the rail applies it whatever `fail_open` says.

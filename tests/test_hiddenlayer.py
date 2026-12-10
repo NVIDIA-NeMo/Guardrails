@@ -303,6 +303,17 @@ class TestFailures:
             _assert_failure_policy(await _outcome_or_error(responses.client, fail_open), fail_open)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("action", ["BLOCK", "REDACT"])
+    async def test_a_restrictive_action_blocks_when_the_body_is_undecodable(self, action, fail_open):
+        with RecordedHTTPResponses() as responses:
+            _token(responses)
+            responses.post(REQUEST_URL, body="<html>bad gateway</html>", headers=headers(action))
+            outcome = await _check_input(responses.client, fail_open=fail_open)
+
+        assert outcome.is_blocked
+        assert "fail_open" not in outcome.metadata
+
+    @pytest.mark.asyncio
     async def test_a_200_without_an_action_applies_the_failure_policy(self, fail_open):
         """No action is no verdict, so it joins the transport failures rather than being applied."""
         with RecordedHTTPResponses() as responses:

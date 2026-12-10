@@ -72,6 +72,12 @@ def _action(headers: Mapping[str, str]) -> str:
     return action
 
 
+def _is_restrictive(headers: Mapping[str, str]) -> bool:
+    """Whether the response names an action other than an allow."""
+    action = _header(headers, _ACTION_HEADER)
+    return action is not None and action not in _ALLOW_ACTIONS
+
+
 def _protection_mode(headers: Mapping[str, str]) -> Optional[str]:
     """The protection mode as sent.
 
