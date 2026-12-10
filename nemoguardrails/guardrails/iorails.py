@@ -852,8 +852,8 @@ class IORails(BaseGuardrails):
         self._bindings_ready = False
         if _registrations is not None:
             self._actions, self._action_params = _registrations
-        elif config.selects_application_rail():
-            initialize_config_modules(load_config_modules(config.application_hook_files()), self)
+        else:
+            initialize_config_modules(load_config_modules(config.iorails_hook_files()), self)
 
         # Create the OTEL tracer (if enabled in config).
         # Pass to shared model instrumentation and RailsManager under the request parent

@@ -85,7 +85,7 @@ def _parts_iorails_ignores(config: RailsConfig) -> List[str]:
         ignored_parts.append(_IGNORED_DIALOG_FLOWS)
     if _has_custom_refusal_message(config):
         ignored_parts.append(_IGNORED_REFUSAL_MESSAGE)
-    if not config.selects_application_rail() and config_py_files(config):
+    if not config.iorails_hook_files() and config_py_files(config):
         ignored_parts.append(_IGNORED_CONFIG_PY)
     return ignored_parts
 
