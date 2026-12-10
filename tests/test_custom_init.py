@@ -46,6 +46,17 @@ def _write_config(config_path, config_module, config_content="models: []\n"):
     return (config_path / "config.py").write_text(config_module, encoding="utf-8")
 
 
+def test_llmrails_only_loads_adjacent_config_py_when_given_a_directory(tmp_path):
+    directory = tmp_path / "service"
+    _write_config(directory, "def init(app):\n    app.register_action_param('hook_ran', True)\n")
+
+    by_file = LLMRails(RailsConfig.from_path(str(directory / "config.yml")), llm=FakeLLMModel(responses=[]))
+    by_directory = LLMRails(RailsConfig.from_path(str(directory)), llm=FakeLLMModel(responses=[]))
+
+    assert "hook_ran" not in by_file.runtime.registered_action_params
+    assert by_directory.runtime.registered_action_params["hook_ran"] is True
+
+
 def test_custom_init_runs_for_each_combined_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     first_config_path = Path("first")
