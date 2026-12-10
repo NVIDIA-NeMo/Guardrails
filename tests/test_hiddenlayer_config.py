@@ -124,6 +124,10 @@ class TestApiUrlScheme:
             "ftp://api.us.hiddenlayer.ai",
             "api.us.hiddenlayer.ai",
             "https://",
+            "https://api.us.hiddenlayer.ai?region=us",
+            "https://api.us.hiddenlayer.ai#anchor",
+            "https://api.us.hiddenlayer.ai/prefix?region=us",
+            "http://localhost:8080/#anchor",
         ],
     )
     def test_field_rejects_non_https_at_load(self, url):
@@ -148,6 +152,16 @@ class TestApiUrlScheme:
         assert _settings(HiddenLayerRailConfig(api_url="https://api.eu.hiddenlayer.ai")).api_url == (
             "https://api.eu.hiddenlayer.ai"
         )
+
+    def test_a_path_prefix_is_accepted(self):
+        url = "https://gateway.example/hiddenlayer"
+        assert _settings(HiddenLayerRailConfig(api_url=url)).api_url == url
+
+    @pytest.mark.parametrize("url", ["https://api.us.hiddenlayer.ai?region=us", "https://api.us.hiddenlayer.ai#anchor"])
+    def test_a_query_or_fragment_from_the_environment_is_rejected(self, monkeypatch, url):
+        monkeypatch.setenv("HIDDENLAYER_BASE_URL", url)
+        with pytest.raises(ValueError, match="query string or fragment"):
+            _settings(HiddenLayerRailConfig())
 
 
 def test_config_spec_exports_the_model():

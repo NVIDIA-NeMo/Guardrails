@@ -33,23 +33,24 @@ MAX_HEADER_IDENTITY_BYTES = 256
 _UNSENDABLE_IN_HEADER = re.compile(r"[^\t\x20-\x7e]")
 
 _API_URL_PATTERN = re.compile(
-    r"(?:https://[^/?#\s]+|http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)(?:[/?#]\S*)?",
+    r"(?:https://[^/?#\s]+|http://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)(?:/[^?#\s]*)?",
     re.IGNORECASE,
 )
 
 
 def _check_api_url(api_url: str) -> str:
-    """Return *api_url* if it is https, or http on a loopback host.
+    """Return *api_url* if it is https, or http on a loopback host, with no query or fragment.
 
     The token request carries the client secret and the evaluation carries the bearer token, so
-    a mistyped ``http://`` URL must fail rather than send them in cleartext.
+    a mistyped ``http://`` URL must fail rather than send them in cleartext. The routes are
+    appended to the URL, so a query string or fragment would swallow them.
     """
     if _API_URL_PATTERN.fullmatch(api_url):
         return api_url
     # The URL itself is left out of the message: it can carry userinfo.
     raise ValueError(
         "HiddenLayer api_url must be an https:// URL, or an http:// URL on a loopback host "
-        "(127.0.0.1, ::1 or localhost)."
+        "(127.0.0.1, ::1 or localhost), with no query string or fragment."
     )
 
 
