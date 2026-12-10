@@ -494,8 +494,10 @@ class TestToolArgumentValidation:
             assert closed
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("arguments,valid", [('{"city":"Paris"}', True), ('{"city":', False)])
-    async def test_tool_calls_at_eof_are_finalized_or_rejected(self, arguments, valid):
+    @pytest.mark.parametrize(
+        "arguments,expected", [('{"city":"Paris"}', {"city": "Paris"}), ('{"city":', None), ("", {})]
+    )
+    async def test_tool_calls_at_eof_are_finalized_or_rejected(self, arguments, expected):
         client = _mock_client()
         closed = False
 
@@ -530,7 +532,7 @@ class TestToolArgumentValidation:
 
         client.stream_chat_completion = stream
         model = _model(client)
-        if not valid:
+        if expected is None:
             with pytest.raises(LLMResponseValidationError, match="valid JSON object"):
                 _ = [chunk async for chunk in model.stream_async("Weather?")]
         else:
@@ -541,7 +543,7 @@ class TestToolArgumentValidation:
             assert terminal.model == "test-model"
             assert terminal.request_id == "request-tools"
             assert terminal.delta_tool_calls == [
-                ToolCall(id="call-weather", function=ToolCallFunction(name="get_weather", arguments={"city": "Paris"}))
+                ToolCall(id="call-weather", function=ToolCallFunction(name="get_weather", arguments=expected))
             ]
             assert terminal.provider_metadata["nvext"] == {"test": True}
             assert terminal.provider_metadata["response_headers"] == {"x-request-id": "request-tools"}
@@ -549,6 +551,13 @@ class TestToolArgumentValidation:
 
 
 class TestParams:
+    def test_default_parameters_are_available_without_allowing_reassignment(self):
+        model = OpenAIChatModel(_mock_client(), "test-model", temperature=0.3, tools=[])
+        assert dict(model.default_parameters) == {"temperature": 0.3, "tools": []}
+        with pytest.raises(TypeError):
+            model.default_parameters["temperature"] = 0.9
+        assert model._prepare_params(None, {})["temperature"] == 0.3
+
     @pytest.mark.asyncio
     async def test_reasoning_model_strips_temperature(self):
         mc = _mock_client()
