@@ -15,7 +15,7 @@
 
 """Utilities for converting between LangChain messages and dictionary format."""
 
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, Dict, List, Optional, Type, Union
 
 from langchain_core.messages import (
     AIMessage,
@@ -26,7 +26,8 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from nemoguardrails.types import ChatMessage, Role
+from nemoguardrails.llm._openai_tools import _tool_call_to_openai_dict
+from nemoguardrails.types import ChatMessage, HistoryToolCall, Role
 
 
 def get_message_role(msg: BaseMessage) -> str:
@@ -175,7 +176,7 @@ def all_base_messages(items: List[Any]) -> bool:
 
 
 def create_ai_message(
-    content: str,
+    content: Union[str, List[Dict[str, Any]]],
     tool_calls: Optional[list] = None,
     additional_kwargs: Optional[dict] = None,
     response_metadata: Optional[dict] = None,
@@ -300,10 +301,11 @@ def chatmessage_to_langchain_message(msg: ChatMessage) -> BaseMessage:
         kwargs["name"] = msg.name
 
     if cls is AIMessage and msg.tool_calls:
-        kwargs["tool_calls"] = [
-            {"name": tc.function.name, "args": tc.function.arguments, "id": tc.id, "type": tc.type}
-            for tc in msg.tool_calls
-        ]
+        kwargs["tool_calls"] = []
+        for call in msg.tool_calls:
+            if isinstance(call, HistoryToolCall):
+                raise ValueError("Opaque tool call history is not supported by this LangChain adapter")
+            kwargs["tool_calls"].append({"name": call.function.name, "args": call.function.arguments, "id": call.id})
 
     if cls is ToolMessage:
         kwargs["tool_call_id"] = msg.tool_call_id or ""
@@ -313,6 +315,17 @@ def chatmessage_to_langchain_message(msg: ChatMessage) -> BaseMessage:
 
 def chatmessages_to_langchain_messages(msgs: List[ChatMessage]) -> List[BaseMessage]:
     return [chatmessage_to_langchain_message(m) for m in msgs]
+
+
+def _chatmessage_to_openai_message(msg: ChatMessage) -> BaseMessage:
+    if msg.role != Role.ASSISTANT or not msg.tool_calls:
+        return chatmessage_to_langchain_message(msg)
+
+    message = create_ai_message(content=msg.content or "", name=msg.name)
+    # Constructor parsing would rewrite argument text and separate valid/invalid
+    # calls, changing their order when the OpenAI adapter exports them.
+    message.additional_kwargs["tool_calls"] = [_tool_call_to_openai_dict(tc) for tc in msg.tool_calls]
+    return message
 
 
 def tool_calls_to_langchain_format(tool_calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

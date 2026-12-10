@@ -69,6 +69,7 @@ from nemoguardrails.llm.providers import register_provider  # noqa: E402
 from nemoguardrails.types import (  # noqa: E402
     ChatMessage,
     FinishReason,
+    HistoryToolCall,
     LLMFramework,
     LLMModel,
     LLMResponse,
@@ -88,6 +89,7 @@ __all__ = [
     "ChatMessage",
     "FinishReason",
     "Guardrails",
+    "HistoryToolCall",
     "InstrumentedLLMModel",
     "LLMFramework",
     "LLMModel",

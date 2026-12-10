@@ -17,6 +17,7 @@ import json
 from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
 from nemoguardrails.exceptions import LLMClientError, LLMResponseValidationError
+from nemoguardrails.llm._openai_tools import _tool_call_to_openai_dict
 from nemoguardrails.llm.clients.base import HTTPResponse
 from nemoguardrails.llm.clients.openai_compatible import OpenAICompatibleClient
 from nemoguardrails.llm.openai_reasoning import apply_openai_reasoning_overrides, is_openai_reasoning_model
@@ -96,11 +97,8 @@ class OpenAIChatModel:
         for msg in prompt:
             d = msg.to_dict()
             d.pop("provider_metadata", None)
-            if "tool_calls" in d:
-                for tc in d["tool_calls"]:
-                    func = tc.get("function", {})
-                    if isinstance(func.get("arguments"), dict):
-                        func["arguments"] = json.dumps(func["arguments"])
+            if msg.tool_calls is not None:
+                d["tool_calls"] = [_tool_call_to_openai_dict(tc) for tc in msg.tool_calls]
             result.append(d)
         return result
 

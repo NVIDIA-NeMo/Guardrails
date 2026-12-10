@@ -3117,3 +3117,21 @@ class TestModelEngineLLMCallRoundTrip:
             await llm_call(engine, "Hi")
 
         assert exc_info.value.status == 429
+
+
+@patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"})
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ['{"q":"東京"}', '{"q":"Paris"}', "{broken", ""])
+async def test_legacy_protocol_adapter_preserves_history_arguments(arguments, reset_llm_call_context):
+    client = _mock_chat_client()
+    engine = _started_engine(client)
+    history = [
+        {
+            "role": "assistant",
+            "tool_calls": [{"id": "old", "type": "function", "function": {"name": "lookup", "arguments": arguments}}],
+        }
+    ]
+
+    await llm_call(engine, history)
+
+    assert _posted_body(client)["messages"] == history

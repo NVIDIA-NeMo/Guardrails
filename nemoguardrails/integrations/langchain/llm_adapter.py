@@ -84,6 +84,10 @@ def _infer_provider_from_module(llm: Any) -> Optional[str]:
     Returns:
         The inferred provider name, or None if it cannot be determined
     """
+    from langchain_core.runnables.base import RunnableBindingBase
+
+    while isinstance(llm, RunnableBindingBase):
+        llm = llm.bound
     module = type(llm).__module__
 
     if module.startswith("langchain_"):
@@ -162,9 +166,12 @@ class LangChainLLMAdapter:
     def _to_langchain_input(self, prompt):
         if isinstance(prompt, list):
             from nemoguardrails.integrations.langchain.message_utils import (
+                _chatmessage_to_openai_message,
                 chatmessages_to_langchain_messages,
             )
 
+            if self.provider_name == "openai":
+                return [_chatmessage_to_openai_message(message) for message in prompt]
             return chatmessages_to_langchain_messages(prompt)
         return prompt
 
