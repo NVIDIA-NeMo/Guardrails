@@ -199,6 +199,13 @@ The Package README PR workflow uploads these previews; the distribution build
 also runs the check before uploading release artifacts. Remote URL availability
 and PyPI's exact page styling are not checked. No TestPyPI account is required.
 
+The validator's tests run separately from `make test`, in the Package README
+workflow. To run them locally:
+
+```bash
+uv run --no-project --with 'readme-renderer[md]==46.0' python -m unittest discover -s scripts/tests -p test_package_readme.py
+```
+
 Run the smallest meaningful test set first, then broaden validation when the
 change touches shared runtime behavior, public APIs, packaging, server behavior,
 tracing, or docs.
