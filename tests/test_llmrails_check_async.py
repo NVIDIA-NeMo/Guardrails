@@ -344,6 +344,16 @@ def mock_rails():
 
 class TestCheckAsyncIntegration:
     @pytest.mark.asyncio
+    async def test_checks_do_not_grow_events_history_cache(self, mock_rails):
+        """A long-lived instance serving checks must not keep one cache entry per call."""
+        for i in range(5):
+            await mock_rails.check_async([{"role": "user", "content": f"hello {i}"}])
+            await mock_rails.check_async(
+                [{"role": "user", "content": f"hi {i}"}, {"role": "assistant", "content": f"hello {i}"}]
+            )
+        assert mock_rails.events_history_cache == {}
+
+    @pytest.mark.asyncio
     async def test_input_passed(self, mock_rails):
         messages = [{"role": "user", "content": "hello"}]
         result = await mock_rails.check_async(messages)
