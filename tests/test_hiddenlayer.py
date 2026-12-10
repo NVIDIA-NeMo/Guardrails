@@ -780,6 +780,20 @@ class TestColang2:
         yaml_content = V2_CONFIG + ("enable_rails_exceptions: true\n" if enable_rails_exceptions else "")
         return TestChat(RailsConfig.from_content(yaml_content=yaml_content, colang_content=V2_FLOWS))
 
+    def test_input_block_refuses(self):
+        chat = self._chat()
+        with RecordedHTTPResponses() as responses:
+            _token(responses)
+            _verdict(responses, INPUT_BLOCK)
+            _verdict(responses, OUTPUT_NONE, url=RESPONSE_URL)
+            chat.app.register_action_param("http_client", responses.client)
+            chat >> INPUT_TEXT
+            chat << REFUSAL
+
+        # Colang 2 sends the refusal through the output rail, so it is the second evaluation.
+        assert [body["check"] for body in _evaluation_bodies(responses.client)] == ["input", "output"]
+        assert _evaluation_bodies(responses.client)[1]["bot_message"] == REFUSAL
+
     def test_input_block_sends_an_exception_instead_of_refusing_when_enabled(self):
         chat = self._chat(enable_rails_exceptions=True)
         with RecordedHTTPResponses() as responses:
