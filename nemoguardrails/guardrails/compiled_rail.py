@@ -715,6 +715,90 @@ def unservable_reason(flow: str, direction: RailDirection, catalog: Optional["Ra
     return f"{flow!r} {reason}" if reason is not None else None
 
 
+@dataclass(frozen=True)
+class RailPlan:
+    """A validated manifest surface, ready to bind once the instance has registered its actions."""
+
+    flow: str
+    surface: RailSurface
+    bound: tuple[_BoundParameter, ...]
+
+    @property
+    def transform_target(self) -> Optional[TransformTarget]:
+        return self.surface.transform_target
+
+    def bind(
+        self,
+        deps: RailDependencies,
+        *,
+        actions: Optional[Mapping[str, Callable[..., Any]]] = None,
+        action_params: Optional[Mapping[str, Any]] = None,
+        application_rail: bool = False,
+    ) -> CompiledRail:
+        flow, surface = self.flow, self.surface
+        ref = surface.action
+        if ref.target is None:
+            if actions is None or ref.name not in actions:
+                raise RailCompilationError(f"{flow!r} requires registered action {ref.name!r}")
+            action = actions[ref.name]
+        else:
+            try:
+                action = resolve_import_ref(ref)
+            except (ImportError, AttributeError) as exc:
+                raise RailCompilationError(
+                    f"{flow!r} declares action {ref.name!r}, which cannot be imported: {exc}"
+                ) from exc
+
+        if not callable(action):
+            raise RailCompilationError(f"{flow!r} resolved action {surface.action.name!r} to a non-callable")
+
+        try:
+            accepted = _accepted_parameters(action)
+        except (TypeError, ValueError) as exc:
+            raise RailCompilationError(f"{flow!r} cannot inspect action {surface.action.name!r}: {exc}") from exc
+        context_bound = _context_parameters(surface, flow, application_rail=application_rail)
+        _reject_unaccepted_bindings(
+            surface,
+            action,
+            [param.action_param for param in self.bound] + [param.action_param for param in context_bound],
+            accepted,
+            flow,
+        )
+        compiled = CompiledRail(
+            flow=flow,
+            surface=surface,
+            action=action,
+            bound=self.bound,
+            context_bound=context_bound,
+            deps=deps,
+            accepted=accepted,
+            application_rail=application_rail,
+        )
+        if application_rail or action_params:
+            compiled._bind_application_params(action_params or {})
+        return compiled
+
+
+def prepare_rail(
+    flow: str,
+    direction: RailDirection,
+    deps: RailDependencies,
+    catalog: Optional["RailCatalog"] = None,
+) -> RailPlan:
+    """Check the rail contract without importing a default that the application can override."""
+    catalog = catalog if catalog is not None else default_rail_catalog()
+    surface, params = _resolve_surface(flow, direction, catalog)
+    unsupported = unsupported_surface_reason(surface)
+    if unsupported is not None:
+        raise RailCompilationError(f"{flow!r} {unsupported}")
+    bound = _frozen_parameters(surface, params, flow)
+    _reject_unknown_surface_parameter(surface, flow, params)
+    _reject_unconfigured_models(bound, deps, flow)
+    _reject_missing_dependencies(surface, catalog, flow, deps.config, params)
+    _reject_invalid_tool_safety_check_prompt(surface, catalog, flow, deps, params)
+    return RailPlan(flow, surface, bound)
+
+
 def compile_rail(
     flow: str,
     direction: RailDirection,
@@ -724,61 +808,10 @@ def compile_rail(
     actions: Optional[Mapping[str, Callable[..., Any]]] = None,
     action_params: Optional[Mapping[str, Any]] = None,
 ) -> CompiledRail:
-    """Compile one configured flow string into an executable rail.
-
-    Unservable rails raise a ``RailCompilationError``, validated at compile time.
-    """
-    catalog = catalog if catalog is not None else default_rail_catalog()
-    surface, params = _resolve_surface(flow, direction, catalog)
-
-    # Ahead of resolve_import_ref, so a refused surface never pulls in an optional dependency.
-    unsupported = unsupported_surface_reason(surface)
-    if unsupported is not None:
-        raise RailCompilationError(f"{flow!r} {unsupported}")
-
-    try:
-        if surface.action.target is None:
-            if actions is None or surface.action.name not in actions:
-                raise RailCompilationError(f"{flow!r} requires registered action {surface.action.name!r}")
-            action = actions[surface.action.name]
-        else:
-            action = resolve_import_ref(surface.action)
-    except (ImportError, AttributeError) as exc:
-        raise RailCompilationError(
-            f"{flow!r} declares action {surface.action.name!r}, which cannot be imported: {exc}"
-        ) from exc
-
-    if not callable(action):
-        raise RailCompilationError(f"{flow!r} resolved action {surface.action.name!r} to a non-callable")
-
-    try:
-        accepted = _accepted_parameters(action)
-    except (TypeError, ValueError) as exc:
-        raise RailCompilationError(f"{flow!r} cannot inspect action {surface.action.name!r}: {exc}") from exc
-    bound = _frozen_parameters(surface, params, flow)
-    _reject_unknown_surface_parameter(surface, flow, params)
-    context_bound = _context_parameters(surface, flow, application_rail=action_params is not None)
-    _reject_unaccepted_bindings(
-        surface,
-        action,
-        [param.action_param for param in bound] + [param.action_param for param in context_bound],
-        accepted,
-        flow,
-    )
-    _reject_unconfigured_models(bound, deps, flow)
-    _reject_missing_dependencies(surface, catalog, flow, deps.config, params)
-    _reject_invalid_tool_safety_check_prompt(surface, catalog, flow, deps, params)
-
-    compiled = CompiledRail(
-        flow=flow,
-        surface=surface,
-        action=action,
-        bound=bound,
-        context_bound=context_bound,
-        deps=deps,
-        accepted=accepted,
+    """Prepare and immediately bind a rail for callers with all dependencies available."""
+    return prepare_rail(flow, direction, deps, catalog).bind(
+        deps,
+        actions=actions,
+        action_params=action_params,
         application_rail=action_params is not None,
     )
-    if action_params is not None:
-        compiled._bind_application_params(action_params)
-    return compiled
