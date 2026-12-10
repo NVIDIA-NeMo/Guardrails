@@ -113,6 +113,26 @@ def test_malformed_v1_construct_raises_parsing_error_naming_it(content, message)
         parse_colang_file("main.co", content=content)
 
 
+@pytest.mark.parametrize(
+    "content",
+    ['send StartUtteranceBotAction(script="hi")\n', "match UtteranceUserAction.Finished()\n", "$x = 1\n"],
+    ids=["send", "match", "assignment"],
+)
+def test_v2_single_statement_outside_flow_raises_parsing_error(content):
+    """A Colang 2.x file whose only statement sits outside a flow raises ColangParsingError at that line."""
+    with pytest.raises(ColangParsingError, match="inside a flow") as exc_info:
+        parse_colang_file("main.co", content=content, version="2.x")
+
+    assert exc_info.value.line == 1
+
+
+def test_v2_single_import_is_recorded():
+    """A Colang 2.x file holding only an import records the import path."""
+    result = parse_colang_file("main.co", content="import core\n", version="2.x")
+
+    assert result == {"flows": [], "import_paths": ["core"]}
+
+
 @entry_points
 @pytest.mark.parametrize(
     ("colang_content", "yaml_content", "line", "line_text"),

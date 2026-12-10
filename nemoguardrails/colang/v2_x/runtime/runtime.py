@@ -83,7 +83,12 @@ class RuntimeV2_x(Runtime):
                 format_colang_parsing_error_message(e, flow_content),
             )
 
-            flow_name = flow_content.split("\n")[0].split(" ", maxsplit=1)[1]
+            header = flow_content.split("\n")[0].split(" ", maxsplit=1)
+            if len(header) < 2 or not header[1].strip():
+                raise ColangRuntimeError(
+                    "AddFlowsAction could not parse the flow content and found no flow name."
+                ) from e
+            flow_name = header[1]
             fixed_body = f"flow {flow_name}\n" + f'  bot say "Internal error on flow `{flow_name}`."'
             log.warning("Using the following flow instead:\n%s", fixed_body)
 

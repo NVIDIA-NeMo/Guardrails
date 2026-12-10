@@ -23,6 +23,7 @@ import yaml
 from nemoguardrails.colang.v2_x.lang.colang_ast import Flow, Import
 from nemoguardrails.colang.v2_x.lang.grammar.load import load_lark_parser
 from nemoguardrails.colang.v2_x.lang.transformer import ColangTransformer
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 from nemoguardrails.utils import CustomDumper
 
 log = logging.getLogger(__name__)
@@ -120,6 +121,15 @@ class ColangParser:
         if isinstance(data, Flow):
             data.file_info["exclude_from_llm"] = exclude_flows_from_llm
             result["flows"].append(data)
+        elif isinstance(data, Import):
+            result["import_paths"] = [self._get_import_path(data)]
+        elif not isinstance(data["elements"], list):
+            source = getattr(data, "_source", None)
+            raise ColangParsingError(
+                "Colang 2.x statements must be placed inside a flow.",
+                line=source.line if source else None,
+                column=source.column if source else None,
+            )
         else:
             # Otherwise, it's a sequence and we take all the flow elements and return them
             for element in data["elements"]:
@@ -130,14 +140,17 @@ class ColangParser:
                     if "import_paths" not in result:
                         result["import_paths"] = []
 
-                    import_el: Import = element
-                    if import_el.path:
-                        result["import_paths"].append(import_el.path)
-                    else:
-                        # If we have a package name, we need to translate it to a path
-                        result["import_paths"].append(os.path.join(*import_el.package.split(".")))
+                    result["import_paths"].append(self._get_import_path(element))
 
         return result
+
+    @staticmethod
+    def _get_import_path(import_el: Import) -> str:
+        """Returns the path of an import, translating a package name into a path."""
+        if import_el.path:
+            return import_el.path
+
+        return os.path.join(*import_el.package.split("."))
 
     def _contains_exclude_from_llm_tag(self, content: str) -> bool:
         pattern = r"^# meta: exclude from llm"

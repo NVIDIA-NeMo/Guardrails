@@ -13,11 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import logging
 
+import pytest
 from rich.logging import RichHandler
 
 from nemoguardrails import RailsConfig
+from nemoguardrails.colang.v2_x.runtime.errors import ColangRuntimeError
 from tests.utils import TestChat
 
 FORMAT = "%(message)s"
@@ -66,6 +69,24 @@ def test_add_new_flow_action():
 
     chat >> "start"
     chat << "message a!\nmessage b!"  # "message a!\nmessage b!\nmessage a!\nmessage b!"
+
+
+@pytest.mark.parametrize("flow_content", ["flow", "flow ", "@"], ids=["keyword-only", "empty-name", "no-keyword"])
+def test_add_flows_action_rejects_unparsable_content_without_flow_name(flow_content):
+    """AddFlowsAction raises ColangRuntimeError for content that neither parses nor names a flow."""
+    config = RailsConfig.from_content(
+        colang_content="""
+        flow main
+          match UtteranceUserAction().Finished(final_transcript="start")
+        """,
+        yaml_content="""
+        colang_version: "2.x"
+        """,
+    )
+    chat = TestChat(config, llm_completions=[])
+
+    with pytest.raises(ColangRuntimeError, match="flow name"):
+        asyncio.run(chat.app.runtime._add_flows_action(chat.state, config=flow_content))
 
 
 def test_check_for_active_flow_finished_match_action():
