@@ -128,9 +128,9 @@ app.py:4: UserWarning: IORails ignores the following in this config (path/to/con
   rails = Guardrails(config)
 ```
 
-`Guardrails` runs the configuration on the IORails engine, which ignores its Colang dialog flows, its custom refusal message, its `config.py`, or several of them.
+`Guardrails` runs the configuration on the IORails engine, which ignores its Colang dialog flows, its custom refusal message, or an unused `config.py` hook. IORails runs hooks from trusted file configurations with input, output, or per-tool rails.
 The warning describes what the engine does today and carries no removal date.
-For what to move where, refer to [Migrating to 0.25: What IORails Ignores in a Configuration](/reference/0-25#what-iorails-ignores-in-a-configuration).
+Before switching to LLMRails, check whether you rely on per-tool rails, which run only on IORails. Each custom input or output rail also needs a matching Colang flow and an action that LLMRails can call. See [Engine Feature Support](/reference/engine-feature-support#choosing-an-engine).
 
 ## LLM Framework Routing
 

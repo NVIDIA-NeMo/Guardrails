@@ -8,16 +8,9 @@ content:
   type: "how_to"
 ---
 
-If `config.py` contains an `init` function, it is called during `LLMRails` initialization. Use it to set up shared resources and register action parameters.
+Use a synchronous `config.py` hook to supply application actions and shared resources once per instance. LLMRails runs the hook during construction. Starting in 0.26.0, IORails also runs the hook when a trusted configuration loaded with `RailsConfig.from_path()` selects an input, output, or per-tool rail, including a built-in. If you are upgrading from 0.25.0, review existing `config.py` files in those configurations: IORails previously ignored them.
 
-<Note>
-
-The `init` function and the action parameters it registers run only on `LLMRails`.
-The IORails engine does not import `config.py`, so `init()` has no effect on it.
-When `Guardrails` runs a configuration that has `config.py` on the IORails engine, it emits a `UserWarning`.
-For what to move into `config.yml`, refer to [Migrating to 0.25: What IORails Ignores in a Configuration](/reference/0-25#what-iorails-ignores-in-a-configuration).
-
-</Note>
+In embedded Python, you can make the same registration calls on `Guardrails` after construction and before startup or the first request.
 
 <Info>
 
@@ -39,6 +32,8 @@ def init(app: LLMRails):
     # Register as action parameter (available to all actions)
     app.register_action_param("db", db)
 ```
+
+To register a check in `init(app)` and select it as an input, output, or per-tool rail on IORails, see [Write a custom rail in Python](/configure-guardrails/custom-rails).
 
 ## Registering Action Parameters
 
@@ -79,7 +74,7 @@ async def call_external_service(query: str, api_client=None):
 
 ## Built-in Action Parameters
 
-In addition to parameters you register, the runtime automatically injects these built-in parameters into any action that declares them:
+In addition to parameters you register, the Colang runtime automatically injects these built-in parameters into any action that declares them:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|

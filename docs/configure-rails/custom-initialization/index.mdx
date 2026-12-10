@@ -8,18 +8,19 @@ content:
   type: "how_to"
 ---
 
-The `config.py` file contains initialization code that runs once at startup, before the `LLMRails` instance is fully initialized. Use it to register custom providers and set up shared resources. IORails does not import `config.py`; register model providers and frameworks in application startup before constructing `Guardrails` when using that engine.
+The `config.py` file contains initialization code that runs once at startup, before the `LLMRails` instance is fully initialized. Use it to register custom providers and set up shared resources. IORails also runs the hook for file configurations with input, output, or per-tool rails. To register model providers or frameworks for IORails, use application startup before constructing `Guardrails`.
 
 ## When to Use config.py or actions.py
 
 | Use Case | File | Reason |
 | --- | --- | --- |
-| Register custom LLM provider | Application startup; `config.py` for LLMRails | Must happen before model construction; IORails ignores `config.py` |
+| Register custom LLM provider | Application startup; `config.py` for LLMRails | Must happen before model construction |
 | Register custom embedding provider | `config.py` | Must happen before LLMRails initialization |
 | Initialize database connection | `config.py` | Shared resource, initialized once |
-| Validate user input | `actions.py` | Called during request processing |
-| Call external API | `actions.py` | Called during request processing |
-| Custom guardrail logic | `actions.py` | Called from Colang flows |
+| Supply an action or shared parameter on either engine | `config.py` | Register it once in `init(app)` |
+| Define a Colang action on LLMRails | `actions.py` | LLMRails discovers decorated functions for flows to call |
+
+To select a Python function for a custom input, output, or per-tool rail on IORails, see [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
 
 ## Configuration Sections
 

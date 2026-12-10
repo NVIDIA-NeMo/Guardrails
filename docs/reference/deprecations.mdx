@@ -15,12 +15,12 @@ The **Removal** column gives the earliest release that can remove the feature; t
 |---|---|---|---|---|---|
 | `LLMRails`, constructed in your code | 0.25.0 | No earlier than 0.27.0 | `LLMRailsRemovalWarning` | `Guardrails`, which runs the `IORails` engine | [Replace LLMRails with Guardrails](/reference/0-25#replace-llmrails-with-guardrails) |
 | Colang 2.x runtime, including `nemoguardrails chat` and its debugger commands with a Colang 2.x configuration | 0.25.0 | No earlier than 0.27.0 | `LLMRailsRemovalWarning`, or a notice from `nemoguardrails chat` | None | [Colang Configurations](/reference/0-25#colang-configurations) |
-| `LLMRails` engine | 0.25.0 | No earlier than 0.27.0 | Documentation only | `Guardrails`, running the `IORails` engine | [Configurations That Fall Back to LLMRails](/reference/0-25#configurations-that-fall-back-to-llmrails) |
+| `LLMRails` engine | 0.25.0 | No earlier than 0.27.0 | Documentation only | `Guardrails`, running the `IORails` engine | [Choosing an Engine](/reference/engine-feature-support#choosing-an-engine) |
 | Colang 1.0 runtime, including dialog flows (`define user`, `define flow`) | 0.25.0 | No earlier than 0.27.0 | Documentation only | Input and output rails | [Colang Configurations](/reference/0-25#colang-configurations) |
 
 A feature that is reported through documentation only emits no Python warning when you use it.
 
-When `Guardrails` runs a configuration on the `IORails` engine, it also emits a `UserWarning` for Colang dialog flows, a custom refusal message, and `config.py`, which that engine ignores.
+When `Guardrails` runs a configuration on the `IORails` engine, it also emits a `UserWarning` for Colang dialog flows, a custom refusal message, and unused `config.py` hooks. IORails runs hooks from trusted file configurations that select input, output, or per-tool rails.
 This warning describes what the engine does today and carries no removal date.
 
-For the exact messages and how to silence them, refer to [Migrating to 0.25](/reference/0-25).
+For the 0.25 deprecation messages and how to silence them, refer to [Migrating to 0.25](/reference/0-25).
