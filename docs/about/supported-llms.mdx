@@ -19,7 +19,7 @@ The library can also call models for a specific guardrail on behalf of the clien
 
 ## Inference Providers
 
-Each engine is served by a framework that manages the underlying HTTP or SDK calls. The library ships with a built-in framework that talks to OpenAI-compatible endpoints over `httpx` with no LangChain dependency. For engines whose API is not OpenAI-compatible, opt into the LangChain framework by setting `NEMOGUARDRAILS_LLM_FRAMEWORK=langchain` and installing the matching `langchain-<provider>` package. To add a custom framework, implement the `LLMFramework` protocol from `nemoguardrails.types`.
+Each engine is served by a framework that manages the underlying HTTP or SDK calls. The library ships with a built-in framework that uses pooled `aiohttp` connections for OpenAI-compatible endpoints. Caller-supplied `httpx.AsyncClient` instances and SOCKS proxy connections continue to use HTTPX. For engines whose API is not OpenAI-compatible, opt into the LangChain framework by setting `NEMOGUARDRAILS_LLM_FRAMEWORK=langchain` and installing the matching `langchain-<provider>` package. To add a custom framework, implement the `LLMFramework` protocol from `nemoguardrails.types`.
 
 ```{raw} html
 <button type="button" class="table-expand-button" data-table-title="Inference Providers">

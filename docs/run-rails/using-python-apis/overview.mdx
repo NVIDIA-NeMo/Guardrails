@@ -97,7 +97,7 @@ async def main():
 
 If your application has its own startup and shutdown hooks, call `await rails.startup()` and `await rails.shutdown()` from them instead of using `async with`.
 
-IORails opens built-in model HTTP connections on first use. Models in one instance can share connections. Shutdown releases that instance's pool, and a later restart can open fresh connections. If HTTPX marks a client closed before its transport finishes cleanup, shutdown and restart report incomplete cleanup. Recreate the runtime before using it again.
+IORails opens built-in model HTTP connections on first use. Models in one instance can share connections. Shutdown releases that instance's pool, and a later restart can open fresh connections. If a model client is marked closed before its transport finishes cleanup, shutdown and restart report incomplete cleanup. Recreate the runtime before using it again.
 
 LLMRails uses the framework-owned pool. Applications and custom providers keep ownership of the clients they supply.
 
