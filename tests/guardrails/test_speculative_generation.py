@@ -29,17 +29,14 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.guardrails.guardrails_types import RailResult
 from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails
-from nemoguardrails.manifests import RailDirection as SurfaceDirection
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.rails.llm.options import GenerationResponse
 from nemoguardrails.types import LLMResponse, UsageInfo
 from tests.guardrails.async_helpers import started_iorails
 from tests.guardrails.rail_stubs import (
     allow_with_mask_pending,
-    declared_rewriter,
     failed_mask,
     rail_failure,
-    rails_compiled_as,
 )
 from tests.guardrails.test_data import NEMOGUARDS_CONFIG, NEMOGUARDS_SPECULATIVE_CONFIG
 
@@ -584,33 +581,35 @@ class TestSpeculativeGenerationTiming:
 class TestSpeculativeGenerationAndRewritingRails:
     """An input rail that may rewrite rules out racing generation against the input rails."""
 
-    def _engine(self, config_dict: dict, rails: dict) -> IORails:
-        with rails_compiled_as(rails):
-            return IORails(RailsConfig.from_content(config=config_dict), _report_usage=False)
+    def _engine(self, config_dict: dict, **flows: str) -> IORails:
+        config = copy.deepcopy(config_dict)
+        for direction, flow in flows.items():
+            config["rails"][direction]["flows"] = [flow]
+        return IORails(RailsConfig.from_content(config=config), _report_usage=False)
 
     def test_the_race_is_dropped_when_an_input_rail_may_rewrite(self):
         """The model would otherwise read text the rails then replace, describing a call never made."""
         with pytest.warns(UserWarning, match="speculative_generation is not honored"):
             engine = self._engine(
                 NEMOGUARDS_SPECULATIVE_CONFIG,
-                {"jailbreak detection model": declared_rewriter(SurfaceDirection.INPUT)},
+                input="protect prompt",
             )
 
         assert engine._speculative_generation is False
 
     def test_the_warning_names_the_rail_that_forced_it(self):
         """A performance setting dropped without asking has to say which rail dropped it."""
-        with pytest.warns(UserWarning, match="jailbreak detection model"):
+        with pytest.warns(UserWarning, match="protect prompt"):
             self._engine(
                 NEMOGUARDS_SPECULATIVE_CONFIG,
-                {"jailbreak detection model": declared_rewriter(SurfaceDirection.INPUT)},
+                input="protect prompt",
             )
 
     def test_the_race_survives_a_rewriting_rail_on_the_output_side(self, recwarn):
         """Output rails run after generation, so a rewrite there cannot be read too late."""
         engine = self._engine(
             NEMOGUARDS_SPECULATIVE_CONFIG,
-            {"content safety check output $model=content_safety": declared_rewriter(SurfaceDirection.OUTPUT)},
+            output="protect response",
         )
 
         assert engine._speculative_generation is True
@@ -618,14 +617,14 @@ class TestSpeculativeGenerationAndRewritingRails:
 
     def test_the_race_is_untouched_when_no_rail_rewrites(self, recwarn):
         """The configs that shipped before rewrites existed keep the setting they asked for."""
-        engine = self._engine(NEMOGUARDS_SPECULATIVE_CONFIG, {})
+        engine = self._engine(NEMOGUARDS_SPECULATIVE_CONFIG)
 
         assert engine._speculative_generation is True
         assert [warning for warning in recwarn if "speculative_generation" in str(warning.message)] == []
 
     def test_a_config_that_never_asked_for_the_race_still_does_not_get_it(self):
         """The downgrade only ever turns the setting off, never on."""
-        engine = self._engine(NEMOGUARDS_CONFIG, {})
+        engine = self._engine(NEMOGUARDS_CONFIG)
 
         assert engine._speculative_generation is False
 

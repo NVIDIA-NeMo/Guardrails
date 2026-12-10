@@ -471,10 +471,10 @@ class TestIORailsUnsupportedReason:
         # Unreachable today: a config omitting a required $model= is rejected by RailsConfig
         # first. It guards the moment the enabled tier widens.
 
-        def refuse(flow, direction, deps):
+        def refuse(flow, direction, deps, catalog=None):
             raise RailCompilationError(f"{flow!r} cannot compile")
 
-        monkeypatch.setattr("nemoguardrails.guardrails.iorails.compile_rail", refuse)
+        monkeypatch.setattr("nemoguardrails.guardrails.iorails.prepare_rail", refuse)
 
         reason = IORails.unsupported_reason(_content_safety_rails_config, llm=None)
 

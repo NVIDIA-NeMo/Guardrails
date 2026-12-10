@@ -27,7 +27,14 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, TypeVar, Uni
 from nemoguardrails.actions.rail_outcome import RailOutcome, TransformTarget
 from nemoguardrails.guardrails.actions.tool_call_action import ToolCallRailAction
 from nemoguardrails.guardrails.actions.tool_result_action import ToolResultRailAction
-from nemoguardrails.guardrails.compiled_rail import CompiledRail, RailDependencies, RailExecution, compile_rail
+from nemoguardrails.guardrails.compiled_rail import (
+    CompiledRail,
+    RailDependencies,
+    RailExecution,
+    RailPlan,
+    compile_rail,
+    prepare_rail,
+)
 from nemoguardrails.guardrails.guardrails_types import (
     RailCallRecord,
     RailDirection,
@@ -56,7 +63,7 @@ from nemoguardrails.guardrails.tool_schema import (
 from nemoguardrails.http.runtime import create_http_client
 from nemoguardrails.llm.taskmanager import LLMTaskManager
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
-from nemoguardrails.manifests import RailSurface, normalize_configured_surface_name
+from nemoguardrails.manifests import normalize_configured_surface_name
 from nemoguardrails.rails.llm.config import _get_flow_model, _get_flow_name
 from nemoguardrails.rails.llm.options import ToolViolation, ToolViolationType
 from nemoguardrails.types import ToolCall, UsageInfo
@@ -99,7 +106,7 @@ _REWRITABLE_TARGET = {
 
 
 def _rewriting_flows(
-    rails: Mapping[tuple[SurfaceDirection, str], Union[CompiledRail, RailSurface]],
+    rails: Mapping[tuple[SurfaceDirection, str], Union[CompiledRail, RailPlan]],
     direction: SurfaceDirection,
     flows: Sequence[str],
 ) -> tuple[str, ...]:
@@ -365,6 +372,7 @@ class RailsManager:
         per_tool_result_flows: Optional[dict[str, list[str]]] = None,
         tracer: Optional["Tracer"] = None,
         content_capture_enabled: bool = False,
+        defer_action_binding: bool = False,
     ) -> None:
         """Prepare each configured rail and defer application action binding until startup."""
         # Both telemetry settings are no-ops without a tracer: the span helpers do nothing, and
@@ -392,7 +400,8 @@ class RailsManager:
         # the catalog offers in both directions and a config lists in both would otherwise
         # collide on one key and run whichever compiled last.
         self._rails: dict[tuple[SurfaceDirection, str], CompiledRail] = {}
-        self._local_surfaces: dict[tuple[SurfaceDirection, str], RailSurface] = {}
+        self._plans: dict[tuple[SurfaceDirection, str], RailPlan] = {}
+        self._application_action_names: dict[tuple[SurfaceDirection, str], str] = {}
         application = self.task_manager.config.application_rails
         per_tool_flows = {
             direction: list(dict.fromkeys(flow for flows in per_tool.values() for flow in flows))
@@ -413,15 +422,18 @@ class RailsManager:
                     if application
                     else None
                 )
-                if surface is None:
-                    self._rails[(direction, flow)] = compile_rail(flow, direction, deps)
+                key = (direction, flow)
+                if surface is not None:
+                    self._application_action_names[key] = surface.action.name
+                if defer_action_binding or surface is not None:
+                    self._plans[key] = prepare_rail(flow, direction, deps, application.catalog if application else None)
                 else:
-                    self._local_surfaces[(direction, flow)] = surface
+                    self._rails[key] = compile_rail(flow, direction, deps)
 
         # Which rails may rewrite decides whether this config can run its rails concurrently at
         # all, which is settled once, here. The order they run in is not: it follows from the
         # configured flows, which stay the single source of truth for what runs.
-        plans = {**self._rails, **self._local_surfaces}
+        plans = {**self._rails, **self._plans}
         self.transform_flows: dict[RailDirection, tuple[str, ...]] = {
             direction: _rewriting_flows(plans, surface, configured[surface])
             for direction, surface in _SURFACE_DIRECTIONS.items()
@@ -464,19 +476,22 @@ class RailsManager:
 
     def with_registered_actions(self, actions: Mapping[str, Callable], params: Mapping[str, Any]) -> "RailsManager":
         """Publish all application bindings together. Active turns keep their previous manager."""
-        if not self._local_surfaces:
+        if not self._plans:
             return self
-        application = self.task_manager.config.application_rails
-        assert application is not None
         deps = replace(self._rail_dependencies(), http_client=self._http_client)
-        compiled = {
-            key: compile_rail(
-                key[1], surface.direction, deps, catalog=application.catalog, actions=actions, action_params=params
-            )
-            for key, surface in self._local_surfaces.items()
-        }
         manager = copy(self)
-        manager._rails = {**self._rails, **compiled}
+        manager._rails = dict(self._rails)
+        manager._application_action_names = dict(self._application_action_names)
+        for key, plan in self._plans.items():
+            name = plan.surface.action.name
+            if name in actions:
+                manager._application_action_names[key] = name
+            manager._rails[key] = plan.bind(
+                deps,
+                actions=actions,
+                action_params=params,
+                application_rail=key in manager._application_action_names,
+            )
         return manager
 
     def _disable_parallel_execution(self) -> None:
@@ -891,8 +906,8 @@ class RailsManager:
         tool_name: Optional[str] = None,
     ) -> RailResult:
         """Run one compiled action and record the configured rail, action name and model calls."""
-        surface = self._local_surfaces.get((direction, flow))
-        started_at = time.time() if surface else None
+        action_name = self._application_action_names.get((direction, flow))
+        started_at = time.time() if action_name else None
         execution = await run
         result = _rail_result(execution.outcome)
         if not result.is_safe:
@@ -903,7 +918,7 @@ class RailsManager:
             result,
             execution.llm_calls,
             tool_name=tool_name,
-            action_name=surface.action.name if surface else None,
+            action_name=action_name,
         )
         if started_at is not None:
             finished_at = time.time()
