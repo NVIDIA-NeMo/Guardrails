@@ -33,7 +33,7 @@ from nemoguardrails.rails.llm.config import Model
 from nemoguardrails.types import LLMModel
 
 if TYPE_CHECKING:
-    from nemoguardrails.library.decision_model.model import SystemOneModel
+    from nemoguardrails.decisions.model import SystemOneModel
     from nemoguardrails.llm.frameworks.default import _ClientPool
 
 log = logging.getLogger(__name__)
@@ -91,7 +91,7 @@ def split_decision_models(models: Sequence[Model]) -> tuple[list[Model], dict[st
     decision_models = {}
     for model in models:
         if model.engine == "system_one":
-            from nemoguardrails.library.decision_model.model import SystemOneModel
+            from nemoguardrails.decisions.model import SystemOneModel
 
             if model.type in {"main", "embeddings", "jailbreak_detection"}:
                 raise InvalidModelConfigurationError("System One requires a dedicated decision model type.")

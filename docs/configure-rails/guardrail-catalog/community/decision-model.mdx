@@ -126,7 +126,7 @@ answer = await model.decide(
 blocked = answer.probability >= rule.block_if.probability_at_least
 ```
 
-`NoulQuestion` is defined in `nemoguardrails.library.decision_model.rail_config`; `NoulAnswer` and the System One adapter are in `nemoguardrails.library.decision_model.model`. These integration-local types leave room for a shared decisions package in a later change.
+`NoulQuestion` is defined in `nemoguardrails.library.decision_model.rail_config`; `NoulAnswer` and the System One adapter are in `nemoguardrails.decisions.model`.
 
 The adapter sends one HTTP POST with the rule key as the question ID:
 

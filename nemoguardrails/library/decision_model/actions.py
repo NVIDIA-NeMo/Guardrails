@@ -22,10 +22,10 @@ from typing import Any
 from nemoguardrails import RailsConfig
 from nemoguardrails.actions.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
+from nemoguardrails.decisions.model import DecisionModelConfigurationError
+from nemoguardrails.decisions.request import DecisionModelAuthError, DecisionModelError
 from nemoguardrails.http import HTTPClient
-from nemoguardrails.library.decision_model.model import DecisionModelConfigurationError
 from nemoguardrails.library.decision_model.rail_config import NoulQuestion
-from nemoguardrails.library.decision_model.request import DecisionModelAuthError, DecisionModelError
 
 log = logging.getLogger(__name__)
 

@@ -23,9 +23,9 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from nemoguardrails.decisions.request import decision_model_request
 from nemoguardrails.http import HTTPClient
 from nemoguardrails.library.decision_model.rail_config import NoulQuestion
-from nemoguardrails.library.decision_model.request import decision_model_request
 
 if TYPE_CHECKING:
     from nemoguardrails.rails.llm.config import Model

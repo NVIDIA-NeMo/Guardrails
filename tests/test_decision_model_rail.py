@@ -22,23 +22,23 @@ import pytest
 from pydantic import ValidationError
 
 from nemoguardrails import RailsConfig
+from nemoguardrails.decisions.model import (
+    DecisionModelConfigurationError,
+    NoulAnswer,
+    SystemOneModel,
+)
+from nemoguardrails.decisions.request import DecisionModelAuthError, decision_model_request
 from nemoguardrails.guardrails.compiled_rail import RailCompilationError
 from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.guardrails.model_runtime import ModelRuntime
 from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError
 from nemoguardrails.library.decision_model.actions import decision_model_check
-from nemoguardrails.library.decision_model.model import (
-    DecisionModelConfigurationError,
-    NoulAnswer,
-    SystemOneModel,
-)
 from nemoguardrails.library.decision_model.rail_config import (
     DecisionModelConfig,
     DecisionModelRule,
     NoulQuestion,
     build_config_spec,
 )
-from nemoguardrails.library.decision_model.request import DecisionModelAuthError, decision_model_request
 from tests.http_utils import RecordedHTTPResponses
 from tests.utils import TestChat
 
@@ -449,7 +449,7 @@ async def test_custom_key_environment_variable(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_unverified_client_is_owned_but_injected_client_is_not(monkeypatch, caplog):
-    from nemoguardrails.library.decision_model import request as request_module
+    from nemoguardrails.decisions import request as request_module
 
     model = deepcopy(MODEL_CONFIG)
     model["parameters"]["verify_ssl"] = False
