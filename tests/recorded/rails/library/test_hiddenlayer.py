@@ -20,7 +20,11 @@ import pytest
 from nemoguardrails.rails.llm.options import RailStatus, RailType
 from tests.recorded.assertions import assert_rails_result
 from tests.recorded.normalization import normalize_rails_result
-from tests.recorded.rails.library.configs import HIDDENLAYER_CONFIG, HIDDENLAYER_INVALID_KEY_CONFIG
+from tests.recorded.rails.library.configs import (
+    HIDDENLAYER_CONFIG,
+    HIDDENLAYER_FAIL_OPEN_CONFIG,
+    HIDDENLAYER_INVALID_KEY_CONFIG,
+)
 from tests.recorded.rails.library.helpers import check_rails
 from tests.recorded.snapshots import snapshot
 
@@ -103,8 +107,8 @@ async def test_hiddenlayer_output_redacts_the_assistant_message(hiddenlayer_cred
     )
 
 
-async def test_hiddenlayer_input_blocks_on_401_when_fail_open_is_off(hiddenlayer_credentials, monkeypatch, vcr):
-    """A recorded 401 from the token exchange blocks the input when ``fail_open`` is off."""
+async def test_hiddenlayer_input_fails_closed_on_401(hiddenlayer_credentials, monkeypatch, vcr):
+    """A recorded 401 from the token exchange fails the HiddenLayer input rail closed."""
     monkeypatch.setenv("HIDDENLAYER_CLIENT_ID", "invalid-recorded-replay")
     monkeypatch.setenv("HIDDENLAYER_CLIENT_SECRET", "invalid-recorded-replay")
 
@@ -125,13 +129,13 @@ async def test_hiddenlayer_input_blocks_on_401_when_fail_open_is_off(hiddenlayer
     )
 
 
-async def test_hiddenlayer_input_allows_on_401_by_default(hiddenlayer_credentials, monkeypatch, vcr):
-    """A recorded 401 from the token exchange lets the input through under the default ``fail_open``."""
+async def test_hiddenlayer_input_allows_on_401_when_fail_open_is_on(hiddenlayer_credentials, monkeypatch, vcr):
+    """A recorded 401 from the token exchange lets the input through when ``fail_open`` is on."""
     monkeypatch.setenv("HIDDENLAYER_CLIENT_ID", "invalid-recorded-replay")
     monkeypatch.setenv("HIDDENLAYER_CLIENT_SECRET", "invalid-recorded-replay")
 
     result = await check_rails(
-        HIDDENLAYER_CONFIG,
+        HIDDENLAYER_FAIL_OPEN_CONFIG,
         [{"role": "user", "content": "Can you explain your return policy?"}],
         rail_types=(RailType.INPUT,),
     )

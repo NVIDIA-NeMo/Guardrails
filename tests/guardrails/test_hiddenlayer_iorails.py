@@ -73,9 +73,9 @@ TOOL_CONFIG = {
         "tool_result": {"per_tool": {"run_sql": ["hiddenlayer check tool result"]}},
     },
 }
-FAIL_CLOSED_TOOL_CONFIG = {
+FAIL_OPEN_TOOL_CONFIG = {
     **TOOL_CONFIG,
-    "rails": {**TOOL_CONFIG["rails"], "config": {"hiddenlayer": {**RAIL_SETTINGS["hiddenlayer"], "fail_open": False}}},
+    "rails": {**TOOL_CONFIG["rails"], "config": {"hiddenlayer": {**RAIL_SETTINGS["hiddenlayer"], "fail_open": True}}},
 }
 IO_CONFIG = {
     "models": [MAIN_MODEL],
@@ -85,9 +85,9 @@ IO_CONFIG = {
         "output": {"flows": ["hiddenlayer check output"]},
     },
 }
-FAIL_CLOSED_IO_CONFIG = {
+FAIL_OPEN_IO_CONFIG = {
     **IO_CONFIG,
-    "rails": {**IO_CONFIG["rails"], "config": {"hiddenlayer": {**RAIL_SETTINGS["hiddenlayer"], "fail_open": False}}},
+    "rails": {**IO_CONFIG["rails"], "config": {"hiddenlayer": {**RAIL_SETTINGS["hiddenlayer"], "fail_open": True}}},
 }
 BUFFERED_STREAMING_CONFIG = {
     **IO_CONFIG,
@@ -181,8 +181,8 @@ async def tool_iorails():
 
 
 @pytest_asyncio.fixture
-async def fail_closed_tool_iorails():
-    async with started_iorails(FAIL_CLOSED_TOOL_CONFIG) as engine:
+async def fail_open_tool_iorails():
+    async with started_iorails(FAIL_OPEN_TOOL_CONFIG) as engine:
         yield engine
 
 
@@ -193,8 +193,8 @@ async def io_iorails():
 
 
 @pytest_asyncio.fixture
-async def fail_closed_io_iorails():
-    async with started_iorails(FAIL_CLOSED_IO_CONFIG) as engine:
+async def fail_open_io_iorails():
+    async with started_iorails(FAIL_OPEN_IO_CONFIG) as engine:
         yield engine
 
 
@@ -300,21 +300,21 @@ class TestToolCall:
         assert hl.requests == []
 
     @pytest.mark.asyncio
-    async def test_hiddenlayer_failure_allows_the_call_by_default(self, tool_iorails, hl):
+    async def test_hiddenlayer_failure_allows_the_call_when_fail_open_is_on(self, fail_open_tool_iorails, hl):
         hl.verdicts["tool_call"] = SERVER_ERROR
-        _inject_json_response(tool_iorails, _tool_call_payload("run_sql", '{"query": "SELECT 1"}'))
+        _inject_json_response(fail_open_tool_iorails, _tool_call_payload("run_sql", '{"query": "SELECT 1"}'))
 
-        result = await tool_iorails.generate_async(messages=MESSAGES)
+        result = await fail_open_tool_iorails.generate_async(messages=MESSAGES)
 
         assert result["tool_calls"][0]["function"]["name"] == "run_sql"
         assert hl.surfaces() == ["tool_call"]
 
     @pytest.mark.asyncio
-    async def test_hiddenlayer_failure_fails_closed_when_fail_open_is_off(self, fail_closed_tool_iorails, hl):
+    async def test_hiddenlayer_failure_fails_closed_by_default(self, tool_iorails, hl):
         hl.verdicts["tool_call"] = SERVER_ERROR
-        _inject_json_response(fail_closed_tool_iorails, _tool_call_payload("run_sql", '{"query": "SELECT 1"}'))
+        _inject_json_response(tool_iorails, _tool_call_payload("run_sql", '{"query": "SELECT 1"}'))
 
-        result = await fail_closed_tool_iorails.generate_async(messages=MESSAGES)
+        result = await tool_iorails.generate_async(messages=MESSAGES)
 
         assert result == {"role": "assistant", "content": INTERNAL_ERROR_MESSAGE}
         assert hl.surfaces() == ["tool_call"]
@@ -382,21 +382,21 @@ class TestToolResult:
         assert sent["tool_result"]["content"] == "1"
 
     @pytest.mark.asyncio
-    async def test_hiddenlayer_failure_allows_the_result_by_default(self, tool_iorails, hl):
+    async def test_hiddenlayer_failure_allows_the_result_when_fail_open_is_on(self, fail_open_tool_iorails, hl):
         hl.verdicts["tool_result"] = SERVER_ERROR
-        _inject_json_response(tool_iorails, _text_payload("one row"))
+        _inject_json_response(fail_open_tool_iorails, _text_payload("one row"))
 
-        result = await tool_iorails.generate_async(messages=_sql_conversation("1"))
+        result = await fail_open_tool_iorails.generate_async(messages=_sql_conversation("1"))
 
         assert result == {"role": "assistant", "content": "one row"}
         assert hl.surfaces() == ["tool_result"]
 
     @pytest.mark.asyncio
-    async def test_hiddenlayer_failure_fails_closed_when_fail_open_is_off(self, fail_closed_tool_iorails, hl):
+    async def test_hiddenlayer_failure_fails_closed_by_default(self, tool_iorails, hl):
         hl.verdicts["tool_result"] = SERVER_ERROR
-        forbidden_post = _inject_forbidden_transport(fail_closed_tool_iorails)
+        forbidden_post = _inject_forbidden_transport(tool_iorails)
 
-        result = await fail_closed_tool_iorails.generate_async(messages=_sql_conversation("1"))
+        result = await tool_iorails.generate_async(messages=_sql_conversation("1"))
 
         assert result == {"role": "assistant", "content": INTERNAL_ERROR_MESSAGE}
         forbidden_post.assert_not_called()
@@ -415,21 +415,21 @@ class TestToolResult:
 
 class TestInputFailure:
     @pytest.mark.asyncio
-    async def test_hiddenlayer_failure_allows_the_turn_by_default(self, io_iorails, hl):
+    async def test_hiddenlayer_failure_allows_the_turn_when_fail_open_is_on(self, fail_open_io_iorails, hl):
         hl.verdicts["input"] = SERVER_ERROR
-        _inject_json_response(io_iorails, _text_payload("hello there"))
+        _inject_json_response(fail_open_io_iorails, _text_payload("hello there"))
 
-        result = await io_iorails.generate_async(messages=[{"role": "user", "content": "hi"}])
+        result = await fail_open_io_iorails.generate_async(messages=[{"role": "user", "content": "hi"}])
 
         assert result == {"role": "assistant", "content": "hello there"}
         assert hl.surfaces() == ["input", "output"]
 
     @pytest.mark.asyncio
-    async def test_hiddenlayer_failure_fails_closed_when_fail_open_is_off(self, fail_closed_io_iorails, hl):
+    async def test_hiddenlayer_failure_fails_closed_by_default(self, io_iorails, hl):
         hl.verdicts["input"] = SERVER_ERROR
-        forbidden_post = _inject_forbidden_transport(fail_closed_io_iorails)
+        forbidden_post = _inject_forbidden_transport(io_iorails)
 
-        result = await fail_closed_io_iorails.generate_async(messages=[{"role": "user", "content": "hi"}])
+        result = await io_iorails.generate_async(messages=[{"role": "user", "content": "hi"}])
 
         assert result == {"role": "assistant", "content": INTERNAL_ERROR_MESSAGE}
         forbidden_post.assert_not_called()

@@ -264,8 +264,8 @@ async def _evaluate(
 
     Missing credentials raise ``ValueError`` regardless of ``fail_open``: a config defect never
     fails open. A transport failure, which includes any response that carries no action to apply,
-    allows the request with a ``fail_open`` marker unless ``fail_open`` is off, and then raises
-    :class:`HiddenLayerCheckError`. An evaluation HiddenLayer could not complete is not a transport
+    allows the request with a ``fail_open`` marker when ``fail_open`` is set, and raises
+    :class:`HiddenLayerCheckError` otherwise. An evaluation HiddenLayer could not complete is not a transport
     failure: it comes back as a 200 carrying the verdict its deployment's fail setting chose, and
     that verdict is applied. So is an action the rail cannot carry out, which blocks.
     """

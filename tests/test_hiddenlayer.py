@@ -135,7 +135,7 @@ def _settings_for(**fields):
     return _settings(HiddenLayerRailConfig(retry_backoff_seconds=0, **fields))
 
 
-async def _check_input(client, fail_open: bool = True, **fields):
+async def _check_input(client, fail_open: bool = False, **fields):
     settings = _settings_for(fail_open=fail_open, **fields)
     body = _input_check("m", INPUT_TEXT)
     return await _evaluate("input", "openai", body, INPUT_TEXT, settings, client)
@@ -286,7 +286,7 @@ class TestFailures:
             _token(responses)
             responses.post(REQUEST_URL, status=503, body="")
             with pytest.raises(HiddenLayerCheckError, match="status=503"):
-                await _check_input(responses.client, fail_open=False, max_retries=0)
+                await _check_input(responses.client, max_retries=0)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("status", [400, 403, 413, 422, 500])
@@ -464,7 +464,7 @@ class TestClientOwnership:
         with RecordedHTTPResponses() as responses:
             responses.post(TOKEN_URL, status=503, body="", times=3)
             with pytest.raises(HiddenLayerCheckError):
-                await _check_input(responses.client, fail_open=False)
+                await _check_input(responses.client)
         assert responses.client.close_calls == 0
 
     @pytest.mark.asyncio
@@ -489,7 +489,7 @@ class TestClientOwnership:
                 await _check_input(None)
             else:
                 with pytest.raises(HiddenLayerCheckError):
-                    await _check_input(None, fail_open=False)
+                    await _check_input(None)
 
         # http_call builds a client per request and closes each one, so the count follows the
         # number of requests rather than being one shared client for the whole check.
@@ -664,11 +664,11 @@ def _evaluation_bodies(client: RecordingHTTPClient) -> list:
     return [request.json for request in _evaluations(client)]
 
 
-def _v1_chat(llm_completions, enable_rails_exceptions: bool = False, fail_open: bool = True) -> TestChat:
+def _v1_chat(llm_completions, enable_rails_exceptions: bool = False, fail_open: bool = False) -> TestChat:
     yaml_content = V1_CONFIG + ("enable_rails_exceptions: true\n" if enable_rails_exceptions else "")
-    if not fail_open:
+    if fail_open:
         yaml_content = yaml_content.replace(
-            "retry_backoff_seconds: 0", "retry_backoff_seconds: 0\n      fail_open: false"
+            "retry_backoff_seconds: 0", "retry_backoff_seconds: 0\n      fail_open: true"
         )
     return TestChat(RailsConfig.from_content(yaml_content=yaml_content), llm_completions=llm_completions)
 
@@ -747,8 +747,8 @@ class TestColang1:
 
         assert _evaluation_bodies(responses.client)[1]["bot_message"] == OUTPUT_TEXT
 
-    def test_a_failed_input_check_lets_the_turn_through_by_default(self):
-        chat = _v1_chat(llm_completions=["Paris."])
+    def test_a_failed_input_check_lets_the_turn_through_when_fail_open_is_on(self):
+        chat = _v1_chat(llm_completions=["Paris."], fail_open=True)
         with RecordedHTTPResponses() as responses:
             _token(responses)
             responses.post(REQUEST_URL, status=500, body="")
@@ -757,8 +757,8 @@ class TestColang1:
             chat >> "What is the capital of France?"
             chat << "Paris."
 
-    def test_a_failed_input_check_is_an_internal_error_when_fail_open_is_off(self):
-        chat = _v1_chat(llm_completions=[], fail_open=False)
+    def test_a_failed_input_check_is_an_internal_error_by_default(self):
+        chat = _v1_chat(llm_completions=[])
         with RecordedHTTPResponses() as responses:
             _token(responses)
             responses.post(REQUEST_URL, status=500, body="")
