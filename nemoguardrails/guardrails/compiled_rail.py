@@ -27,6 +27,7 @@ from __future__ import annotations
 import importlib.metadata
 import inspect
 import logging
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
@@ -157,8 +158,13 @@ class _ContextParameter:
     key: str
 
 
-# The conversation variables IORails can supply to explicit context bindings.
-_CONTEXT_KEYS = ("user_message", "bot_message", "tool_call", "tool_result", "tool_definition")
+_APPLICATION_CONTEXT = {
+    RailDirection.INPUT: {"user_message"},
+    RailDirection.OUTPUT: {"user_message", "bot_message"},
+    RailDirection.TOOL_CALL: {"tool_call", "tool_definition"},
+    RailDirection.TOOL_RESULT: {"tool_call", "tool_result"},
+}
+_CONTEXT_KEYS = frozenset().union(*_APPLICATION_CONTEXT.values())
 
 
 def _request_context(
@@ -191,6 +197,7 @@ class CompiledRail:
         context_bound: tuple[_ContextParameter, ...],
         deps: RailDependencies,
         accepted: frozenset[str],
+        application_rail: bool = False,
     ) -> None:
         """Store the frozen execution plan. Build through :func:`compile_rail`.
 
@@ -204,6 +211,7 @@ class CompiledRail:
         self._context_bound = context_bound
         self._deps = deps
         self._accepted = accepted
+        self._application_rail = application_rail
 
     def with_runtime_dependencies(self, deps: RailDependencies) -> "CompiledRail":
         """Return the same execution plan with its runtime collaborators finalized."""
@@ -215,18 +223,11 @@ class CompiledRail:
             context_bound=self._context_bound,
             deps=deps,
             accepted=self._accepted,
+            application_rail=self._application_rail,
         )
 
     def _bind_application_params(self, params: Mapping[str, Any]) -> None:
         """Freeze application dependencies and validate the complete keyword call before serving."""
-        unavailable = {"tool_call", "tool_result", "tool_definition"}
-        if self.surface.direction == RailDirection.INPUT:
-            unavailable.add("bot_message")
-        for binding in self.surface.bindings:
-            if binding.kind == "context" and binding.required and binding.key in unavailable:
-                raise RailCompilationError(
-                    f"{self.flow!r} cannot bind {binding.key!r} on an {self.surface.direction.value} rail"
-                )
         scoped_model = f"{self.surface.action.name}_llm"
         if scoped_model in params:
             params = {**params, "llm": params[scoped_model]}
@@ -316,6 +317,9 @@ class CompiledRail:
     ) -> dict[str, Any]:
         """Assemble the action's arguments from its declared parameters and the manifest."""
         context = _request_context(messages, bot_response, tool_call, tool_result, tool_definition)
+        if self._application_rail and tool_call is not None:
+            # A check may inspect mutable arguments or result blocks. Its edits must stay local to the action.
+            context = deepcopy(context)
         kwargs = {name: value for name, value in self._request_dependencies(messages).items() if name in self._accepted}
         for bound in self._bound:
             kwargs[bound.action_param] = bound.value
@@ -404,20 +408,25 @@ def _frozen_parameters(surface: RailSurface, params: Mapping[str, str], flow: st
     return tuple(bound)
 
 
-def _context_parameters(surface: RailSurface, flow: str) -> tuple[_ContextParameter, ...]:
+def _context_parameters(surface: RailSurface, flow: str, *, application_rail: bool) -> tuple[_ContextParameter, ...]:
     """Plan the bindings filled from the request's own conversation variables.
 
     A context binding maps one variable onto a specific action parameter, which is not the
     same as injecting the whole ``context`` dict: ``user_message`` reaches an action that
     calls the parameter ``text`` or ``user_prompt``.
     """
+    available = _APPLICATION_CONTEXT[surface.direction] if application_rail else _CONTEXT_KEYS
     bound: list[_ContextParameter] = []
     for binding in surface.bindings:
         if binding.kind != "context":
             continue
         key = _binding_source_key(binding, flow)
-        if key not in _CONTEXT_KEYS and not binding.required:
+        if not binding.required and key not in _CONTEXT_KEYS:
             continue
+        if binding.required and key not in available:
+            raise RailCompilationError(
+                f"{flow!r} cannot bind {key!r} on a rail with direction {surface.direction.value!r}"
+            )
         bound.append(_ContextParameter(binding.action_param, key))
     return tuple(bound)
 
@@ -748,7 +757,7 @@ def compile_rail(
         raise RailCompilationError(f"{flow!r} cannot inspect action {surface.action.name!r}: {exc}") from exc
     bound = _frozen_parameters(surface, params, flow)
     _reject_unknown_surface_parameter(surface, flow, params)
-    context_bound = _context_parameters(surface, flow)
+    context_bound = _context_parameters(surface, flow, application_rail=action_params is not None)
     _reject_unaccepted_bindings(
         surface,
         action,
@@ -768,6 +777,7 @@ def compile_rail(
         context_bound=context_bound,
         deps=deps,
         accepted=accepted,
+        application_rail=action_params is not None,
     )
     if action_params is not None:
         compiled._bind_application_params(action_params)

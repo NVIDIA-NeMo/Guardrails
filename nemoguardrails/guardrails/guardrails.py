@@ -70,12 +70,12 @@ def _warn_about_what_iorails_ignores(config: RailsConfig) -> None:
 
 def _how_to_keep_ignored_parts(config: RailsConfig) -> str:
     # Pointing a config with per-tool rails at LLMRails would trade one silent loss for another.
-    if config.selects_application_rail():
-        return "LLMRails requires a Colang flow for each application rail."
     if _iorails_only_tool_settings(config):
         return (
             "LLMRails uses all of it but does not run this config's per-tool rails, so no engine runs the whole config."
         )
+    if config.selects_application_rail():
+        return "LLMRails requires a Colang flow for each application rail."
     return "Guardrails(config, use_iorails=False) runs the LLMRails engine, which uses all of it."
 
 

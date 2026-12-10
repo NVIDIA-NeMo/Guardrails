@@ -522,6 +522,13 @@ class HooksServerConfig(BaseModel):
         return any(isinstance(entry, ToolEntry) for entry in self.allowed_tools)
 
 
+# Global validators use their own dispatch path. Per-tool flows resolve through the manifest catalog.
+IORAILS_GLOBAL_TOOL_FLOWS = {
+    RailDirection.TOOL_CALL: frozenset({"tool call validation"}),
+    RailDirection.TOOL_RESULT: frozenset({"tool result validation"}),
+}
+
+
 class ToolCallRails(BaseModel):
     """Configuration of tool call rails.
 
@@ -1252,12 +1259,22 @@ class RailsConfig(BaseModel):
             return False
         local_names = {name for _, name in app.surfaces}
         surfaces = app.catalog.surfaces()
-        for direction, section in ((RailDirection.INPUT, self.rails.input), (RailDirection.OUTPUT, self.rails.output)):
-            for flow in section.flows:
-                name = normalize_configured_surface_name(flow)
-                key = (direction, name)
-                if key in app.surfaces or (name in local_names and key not in surfaces):
-                    return True
+
+        def selects_local(direction, flow):
+            name = normalize_configured_surface_name(flow)
+            key = (direction, name)
+            return key in app.surfaces or (name in local_names and key not in surfaces)
+
+        if any(selects_local(RailDirection.INPUT, flow) for flow in self.rails.input.flows):
+            return True
+        if any(selects_local(RailDirection.OUTPUT, flow) for flow in self.rails.output.flows):
+            return True
+        for item in _tool_rail_flows(self.rails):
+            direction = RailDirection(item.direction)
+            if item.tool_name is None and _get_flow_name(item.flow) in IORAILS_GLOBAL_TOOL_FLOWS[direction]:
+                continue
+            if selects_local(direction, item.flow):
+                return True
         return False
 
     @field_validator("rail_manifest_dirs")
