@@ -29,11 +29,10 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 
-from nemoguardrails.exceptions import LLMConnectionError, StreamingCapacityExceededError
+from nemoguardrails.exceptions import LLMConnectionError, LLMServerError, StreamingCapacityExceededError
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.guardrails.guardrails_types import REQUEST_ID_HEX_CHARS, RailResult, get_request_id
 from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails
-from nemoguardrails.guardrails.model_engine import ModelEngineError
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.rails.llm.options import RailStatus
 from nemoguardrails.tracing import constants as tracing_constants
@@ -2535,7 +2534,7 @@ class TestSpeculativeStreamingRailErrorTelemetry:
                 "guardrails.requests.errors",
             ),
             (
-                lambda: ModelEngineError("upstream down", model_name="content_safety", status=503),
+                lambda: LLMServerError(503, "upstream down"),
                 "guardrails.requests.errors",
                 "guardrails.requests.blocked",
             ),
@@ -2546,13 +2545,13 @@ class TestSpeculativeStreamingRailErrorTelemetry:
         self, iorails_speculative_streaming_tracing, metric_reader, make_exc, counted, not_counted
     ):
         """A rail that fails closed counts as a block, and an HTTP error status from its model counts as an error."""
-        from nemoguardrails.guardrails.model_engine import ModelEngine
+        from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 
         iorails = iorails_speculative_streaming_tracing
         _stub_deep_streaming_pipeline(iorails)
-        for name, engine in iorails.engine_registry._engines.items():
-            if isinstance(engine, ModelEngine) and name != "main":
-                engine.chat_completion = AsyncMock(side_effect=make_exc())
+        for name, engine in iorails.engine_registry.llms.items():
+            if isinstance(engine, InstrumentedLLMModel) and name != "main":
+                engine.wrapped_model.generate_async = AsyncMock(side_effect=make_exc())
 
         [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
 

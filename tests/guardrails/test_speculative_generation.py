@@ -19,6 +19,7 @@ import asyncio
 import copy
 import json
 import logging
+from contextlib import aclosing
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,12 +29,12 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from nemoguardrails.exceptions import LLMConnectionError
+from nemoguardrails.exceptions import LLMCallException, LLMConnectionError, LLMServerError
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.guardrails.guardrails_types import RailDirection, RailResult
 from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails, _is_stream_error_chunk
-from nemoguardrails.guardrails.model_engine import ModelEngine, ModelEngineError
 from nemoguardrails.llm.clients._errors import build_streaming_error_payload
+from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.rails.llm.options import GenerationResponse
@@ -622,6 +623,17 @@ def _token_stream(*, tokens=STREAM_TOKENS, produced=None, cancelled=None):
     return _stream
 
 
+def _install_main_stream(io, stream) -> None:
+    """Serve the main model from ``stream``, a ``(model_type, messages, **kwargs)`` chunk generator, through the real model call."""
+
+    async def _stream_async(messages, **kwargs):
+        async with aclosing(stream("main", messages, **kwargs)) as chunks:
+            async for chunk in chunks:
+                yield chunk
+
+    io.engine_registry.llms["main"].wrapped_model.stream_async = _stream_async
+
+
 async def _collect(async_iter):
     return [chunk async for chunk in async_iter]
 
@@ -642,7 +654,7 @@ def _wire_stream(iorails, *, input_safe=True, input_after=None, output_safe=True
     iorails.rails_manager.is_output_safe = AsyncMock(
         return_value=(RailResult.allow() if output_safe else RailResult.block(reason="blocked"))
     )
-    iorails.engine_registry.stream_model_call = stream if stream is not None else _token_stream()
+    _install_main_stream(iorails, stream if stream is not None else _token_stream())
 
 
 _SEQUENTIAL_STREAMING_INPUT_ONLY_CONFIG = {
@@ -660,10 +672,10 @@ _SEQUENTIAL_STREAMING_INPUT_ONLY_CONFIG = {
 async def _stream_with_failing_rail_models(config, exc):
     """Stream one turn through the real input rails while every rail model call raises ``exc``."""
     async with started_iorails(config) as io:
-        for name, engine in io.engine_registry._engines.items():
-            if isinstance(engine, ModelEngine) and name != "main":
-                engine.chat_completion = AsyncMock(side_effect=exc)
-        io.engine_registry.stream_model_call = _token_stream()
+        for name, model in io.engine_registry.llms.items():
+            if isinstance(model, InstrumentedLLMModel) and name != "main":
+                model.wrapped_model.generate_async = AsyncMock(side_effect=exc)
+        _install_main_stream(io, _token_stream())
         return await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
 
@@ -909,7 +921,7 @@ class TestSpeculativeStreaming:
             try:
                 await _never().wait()
             except asyncio.CancelledError:
-                raise ModelEngineError("output rail down", model_name="content_safety", status=503)
+                raise LLMServerError(503, "output rail down")
 
         _wire_stream(io, input_safe=False, input_after=output_started)
         io.rails_manager.is_output_safe = _output_raises_when_cancelled
@@ -990,7 +1002,7 @@ class TestSpeculativeStreaming:
 
         assert _content_of(chunks) == "partial"
         assert json.loads(_error_chunks(chunks)[0])["error"]["type"] == "generation_error"
-        assert [str(call.args[0]) for call in request_errors.call_args_list] == ["LLM died"]
+        assert [str(call.args[0].inner_exception) for call in request_errors.call_args_list] == ["LLM died"]
 
     @pytest.mark.asyncio
     async def test_streaming_verdict_releases_held_chunks_while_generation_stalls(self, iorails_spec_stream_input_only):
@@ -1051,7 +1063,7 @@ class TestSpeculativeStreaming:
         io.rails_manager.are_tool_results_safe = AsyncMock(return_value=RailResult.block(reason="unlinked tool result"))
         io.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
         io.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
-        io.engine_registry.stream_model_call = _token_stream()
+        _install_main_stream(io, _token_stream())
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
@@ -1066,13 +1078,14 @@ class TestSpeculativeStreaming:
         _wire_stream(io)
         io.rails_manager.are_tool_results_safe = AsyncMock(return_value=RailResult.block(reason="unlinked tool result"))
         io.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        io.engine_registry.stream_model_call = MagicMock(side_effect=_token_stream())
+        main_stream = MagicMock(side_effect=_token_stream())
+        _install_main_stream(io, main_stream)
 
         chunks = await _collect(io.stream_async(MESSAGES))
 
         assert json.loads(_error_chunks(chunks)[0])["error"]["param"] == "tool_result_rails"
         io.rails_manager.is_input_safe.assert_not_called()
-        io.engine_registry.stream_model_call.assert_not_called()
+        main_stream.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_streaming_input_rails_still_race_generation_after_tool_results_pass(
@@ -1160,7 +1173,7 @@ class TestSpeculativeStreaming:
         "exc, expected_type, expected_code",
         [
             (RuntimeError("boom"), "generation_error", "generation_failed"),
-            (ModelEngineError("boom", model_name="rail-model", status=503), "downstream_error", 503),
+            (LLMCallException("boom", status=503), "downstream_error", 503),
         ],
         ids=["no-status", "http-status"],
     )
@@ -1173,7 +1186,7 @@ class TestSpeculativeStreaming:
         io.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
         io.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.allow())
         setattr(io.rails_manager, failing_rail, AsyncMock(side_effect=exc))
-        io.engine_registry.stream_model_call = _token_stream()
+        _install_main_stream(io, _token_stream())
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
@@ -1191,7 +1204,7 @@ class TestSpeculativeStreaming:
         "make_exc, expected_type",
         [
             (lambda: LLMConnectionError(0, "Connection refused"), "guardrails_violation"),
-            (lambda: ModelEngineError("upstream down", model_name="content_safety", status=503), "downstream_error"),
+            (lambda: LLMServerError(503, "upstream down"), "downstream_error"),
         ],
         ids=["fails-closed", "http-status"],
     )
