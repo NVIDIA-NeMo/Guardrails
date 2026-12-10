@@ -224,7 +224,7 @@ HiddenLayer limits each tenant to 25,000 requests per minute, and every check al
 
 When these rails are active, the library sends HiddenLayer the user message, the bot message, the name and arguments of each checked tool call, and each checked tool result with the call it answers. The tool's declaration is sent with a tool call, and not with a tool result.
 Each request also carries the main model name, where one is configured, and the engine and requester ID in headers.
-HiddenLayer stores evaluated interactions under the tenant's retention policy.
+HiddenLayer Hybrid and SaaS deployments retain detection data and AI traffic for the duration of the contract and delete it within 60 days of termination. Refer to HiddenLayer's [data retention terms](https://docs.hiddenlayer.ai/docs/resources/data_privacy/runtime_data#data-retention).
 Review HiddenLayer's data handling terms before enabling this integration in production.
 
 ## Rails Exceptions

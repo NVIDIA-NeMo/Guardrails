@@ -135,7 +135,10 @@ RAIL = RailManifest(
             sends_tool_call_text=True,
             sends_tool_result_text=True,
             remote_services=(HIDDENLAYER_SERVICE,),
-            data_retention="Evaluated interactions are stored by HiddenLayer under the tenant's retention policy.",
+            data_retention=(
+                "HiddenLayer Hybrid and SaaS deployments retain detection data and AI traffic for the "
+                "duration of the contract and delete it within 60 days of termination."
+            ),
         ),
     ),
 )
