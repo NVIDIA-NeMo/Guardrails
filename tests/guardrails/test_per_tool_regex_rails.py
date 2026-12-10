@@ -623,7 +623,7 @@ class TestIORailsWiring:
         )
         rails = IORails(config)
         assert rails.rails_manager.per_tool_call_flows == {"run_sql": ["regex check tool call"]}
-        assert (SurfaceDirection.TOOL_CALL, "regex check tool call") in rails.rails_manager._per_tool_rails
+        assert (SurfaceDirection.TOOL_CALL, "regex check tool call") in rails.rails_manager._rails
 
     def test_unsupported_reason_rejects_nonexistent_per_tool_flow(self):
         """A per-tool flow naming no catalog surface must be caught here, not raise

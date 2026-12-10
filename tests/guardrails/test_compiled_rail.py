@@ -731,6 +731,13 @@ class TestContextBindingResolution:
         assert "text" not in action.kwargs
 
     @pytest.mark.asyncio
+    async def test_application_action_keeps_optional_tool_binding_on_input(self, deps, text_action):
+        surface = synthetic_surface(CONTENT_SAFETY_ACTION_REF, (Binding.context("text", "tool_call", required=False),))
+        rail = compile_rail(SYNTHETIC_FLOW, RailDirection.INPUT, deps, catalog=StubCatalog(surface), action_params={})
+        await rail.run(USER_MESSAGES)
+        assert text_action.kwargs["text"] is None
+
+    @pytest.mark.asyncio
     async def test_the_value_is_resolved_per_request(self, deps, text_action):
         """Two requests through one compiled rail bind two different values.
 

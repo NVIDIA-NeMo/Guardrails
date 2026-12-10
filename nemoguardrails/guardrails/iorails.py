@@ -96,7 +96,7 @@ from nemoguardrails.manifests import RailDirection as SurfaceDirection
 from nemoguardrails.manifests import normalize_configured_surface_name
 from nemoguardrails.patch_asyncio import check_sync_call_from_async_loop
 from nemoguardrails.rails.llm.buffer import get_buffer_strategy
-from nemoguardrails.rails.llm.config import RailsConfig, _get_flow_name
+from nemoguardrails.rails.llm.config import IORAILS_GLOBAL_TOOL_FLOWS, RailsConfig, _get_flow_name
 from nemoguardrails.rails.llm.config_hooks import initialize_config_modules, load_config_modules
 from nemoguardrails.rails.llm.options import (
     TOOL_RAIL_TYPES,
@@ -745,8 +745,8 @@ class IORails(BaseGuardrails):
     # tool-call validator and tool_result only the tool-result validator. The
     # supported sets double as the direction check so a misdirected flow falls
     # back to LLMRails rather than raising in RailsManager at construction.
-    SUPPORTED_TOOL_CALL_FLOWS = frozenset({"tool call validation"})
-    SUPPORTED_TOOL_RESULT_FLOWS = frozenset({"tool result validation"})
+    SUPPORTED_TOOL_CALL_FLOWS = IORAILS_GLOBAL_TOOL_FLOWS[SurfaceDirection.TOOL_CALL]
+    SUPPORTED_TOOL_RESULT_FLOWS = IORAILS_GLOBAL_TOOL_FLOWS[SurfaceDirection.TOOL_RESULT]
 
     @classmethod
     def unsupported_reason(cls, config: RailsConfig, llm: Optional[LLMModel] = None) -> Optional[str]:
@@ -1280,7 +1280,7 @@ class IORails(BaseGuardrails):
         # Agent/client executes tool-calls and sends results to Main LLM with prior conversation history.
         # Symmetric with INPUT rails
         log.info("[%s] Running tool result rails", req_id)
-        tool_result = await self.rails_manager.are_tool_results_safe(messages, enabled=tool_result_enabled)
+        tool_result = await manager.are_tool_results_safe(messages, enabled=tool_result_enabled)
         records.extend(tool_result.records)
         if not tool_result.is_safe:
             log.info("[%s] Tool result blocked: %s", req_id, display_reason(tool_result))
@@ -1326,9 +1326,7 @@ class IORails(BaseGuardrails):
         # Main LLM returns function calls to make based on available tools and conversation
         # Symmetric with OUTPUT rails
         if response.tool_calls:
-            tool_call = await self.rails_manager.are_tool_calls_safe(
-                response.tool_calls, llm_kwargs, enabled=tool_call_enabled
-            )
+            tool_call = await manager.are_tool_calls_safe(response.tool_calls, llm_kwargs, enabled=tool_call_enabled)
             records.extend(tool_call.records)
             if not tool_call.is_safe:
                 log.info("[%s] Tool call blocked: %s", req_id, display_reason(tool_call))
@@ -1733,7 +1731,7 @@ class IORails(BaseGuardrails):
         original_content = pass_content
 
         if "tool_result" in rails_to_run:
-            blocked = await self._check_tool_results(messages, req_id)
+            blocked = await self._check_tool_results(manager, messages, req_id)
             if blocked is not None:
                 return blocked
 
@@ -1762,7 +1760,7 @@ class IORails(BaseGuardrails):
                 log.info("[%s] Input rails requested but no user content to check; skipping", req_id)
 
         if "tool_call" in rails_to_run:
-            blocked = await self._check_latest_tool_calls(messages, tools, req_id)
+            blocked = await self._check_latest_tool_calls(manager, messages, tools, req_id)
             if blocked is not None:
                 return blocked
 
@@ -1812,10 +1810,12 @@ class IORails(BaseGuardrails):
                 req_id,
             )
 
-    async def _check_tool_results(self, messages: LLMMessages, req_id: str) -> Optional[RailsResult]:
+    async def _check_tool_results(
+        self, manager: RailsManager, messages: LLMMessages, req_id: str
+    ) -> Optional[RailsResult]:
         """Run the tool-result rails, returning the blocked check result or None to continue."""
         log.info("[%s] Running tool result rails", req_id)
-        result = await self.rails_manager.are_tool_results_safe(messages)
+        result = await manager.are_tool_results_safe(messages)
         if result.is_safe:
             return None
         log.info("[%s] Tool results blocked: %s", req_id, display_reason(result))
@@ -1824,12 +1824,12 @@ class IORails(BaseGuardrails):
         return _blocked_check_result(result)
 
     async def _check_latest_tool_calls(
-        self, messages: LLMMessages, tools: Optional[list[dict]], req_id: str
+        self, manager: RailsManager, messages: LLMMessages, tools: Optional[list[dict]], req_id: str
     ) -> Optional[RailsResult]:
         """Run the tool-call rails on the last assistant turn, returning the blocked check result or None."""
         log.info("[%s] Running tool call rails", req_id)
         llm_params = {"tools": tools if tools is not None else _main_model_tools(self.config)}
-        result = await self.rails_manager.are_latest_tool_calls_safe(messages, llm_params)
+        result = await manager.are_latest_tool_calls_safe(messages, llm_params)
         if result.is_safe:
             return None
         log.info("[%s] Tool calls blocked: %s", req_id, display_reason(result))
@@ -1934,7 +1934,7 @@ class IORails(BaseGuardrails):
                 # results of execution to Main LLM along with prior conversation history
                 # Symmetric with INPUT rails for dialog use-case
                 log.info("[%s] Running tool result rails", req_id)
-                tool_result = await self.rails_manager.are_tool_results_safe(messages, enabled=tool_result_enabled)
+                tool_result = await manager.are_tool_results_safe(messages, enabled=tool_result_enabled)
                 if not tool_result.is_safe:
                     log.info("[%s] Tool result blocked: %s", req_id, display_reason(tool_result))
                     if self._metrics_enabled:
@@ -2139,7 +2139,7 @@ class IORails(BaseGuardrails):
                                     # never receives a tool call following a failure.
                                     if accumulated_tool_calls and not error_emitted:
                                         # ToolCallRail checks tool calls from the main LLM (OUTPUT)
-                                        tool_call = await self.rails_manager.are_tool_calls_safe(
+                                        tool_call = await manager.are_tool_calls_safe(
                                             accumulated_tool_calls, llm_kwargs, enabled=tool_call_enabled
                                         )
                                         if not tool_call.is_safe:
