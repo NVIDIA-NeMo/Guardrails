@@ -22,6 +22,7 @@ import httpx
 from httpx._utils import get_environment_proxies
 from yarl import URL
 
+from nemoguardrails.http._connector import BoundedTCPConnector
 from nemoguardrails.http.transport import HttpxHTTPClient
 
 
@@ -34,7 +35,7 @@ class _AiohttpTransport(httpx.AsyncBaseTransport):
         # RailsManager can be constructed before its event loop starts.
         if self._session is None:
             self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(limit=100, keepalive_timeout=5, ssl=self._context),
+                connector=BoundedTCPConnector(ssl_context=self._context),
                 cookie_jar=aiohttp.DummyCookieJar(),
                 timeout=aiohttp.ClientTimeout(total=None),
                 auto_decompress=False,

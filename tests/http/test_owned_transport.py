@@ -200,3 +200,45 @@ async def test_owned_client_forwards_buffered_body_with_explicit_framing(monkeyp
             assert bodies == [b"abc", b"abc"]
         finally:
             await client.close()
+
+
+@pytest.mark.asyncio
+async def test_owned_pool_enforces_total_limit_across_warm_origins(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    full = asyncio.Event()
+    release = asyncio.Event()
+    active = 0
+    second_calls = 0
+
+    async def hold(request):
+        nonlocal active
+        active += 1
+        if active == 100:
+            full.set()
+        await release.wait()
+        return web.Response()
+
+    async def short(request):
+        nonlocal second_calls
+        second_calls += 1
+        return web.Response()
+
+    a, b = web.Application(), web.Application()
+    a.router.add_get("/", hold)
+    b.router.add_get("/", short)
+    async with TestServer(a) as first, TestServer(b) as second:
+        client = create_http_client(timeout=10)
+        try:
+            await client.request("GET", str(second.make_url("/")))
+            held = asyncio.gather(*(client.request("GET", str(first.make_url("/"))) for _ in range(100)))
+            try:
+                await asyncio.wait_for(full.wait(), timeout=5)
+                with pytest.raises(HTTPTimeoutError):
+                    await client.request("GET", str(second.make_url("/")), timeout=0.05)
+                assert second_calls == 1
+            finally:
+                release.set()
+                await held
+            assert (await client.request("GET", str(second.make_url("/")))).is_success
+        finally:
+            await client.close()
