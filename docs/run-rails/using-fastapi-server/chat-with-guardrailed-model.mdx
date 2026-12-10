@@ -420,6 +420,7 @@ Set the variable on every server that shares the same datastore.
 
 Setting or unsetting the variable changes the datastore key of every thread, so the server no longer finds threads stored under the other setting.
 The key has the form `thread:<SHA-256 hex digest of the header value>:<comma-separated config IDs>:<thread_id>`.
+Each config ID is percent-encoded, which leaves IDs made of letters, digits, `-`, `_`, `.`, and `~` unchanged.
 Without the variable, the key is `thread-<thread_id>`.
 
 </Note>

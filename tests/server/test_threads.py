@@ -21,6 +21,7 @@ import pytest
 
 pytest.importorskip("openai", reason="openai is required for server tests")
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from nemoguardrails.server import api
 from nemoguardrails.server.api import register_datastore
@@ -229,6 +230,19 @@ def test_thread_id_without_scope_header_never_reaches_a_scoped_thread(store, mon
     lookalike_thread_id = scoped_key[len("thread-") :]
 
     assert reply(say_hi(thread_id=lookalike_thread_id)) == "Hello!"
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [((["a"], "b:" + THREAD_ID), (["a:b"], THREAD_ID)), ((["a,b"], THREAD_ID), (["a", "b"], THREAD_ID))],
+    ids=["colon", "comma"],
+)
+def test_scoped_key_keeps_config_sets_apart(monkeypatch, first, second):
+    """With a scope header configured, one caller's key differs for different config sets, even when config IDs contain separators."""
+    monkeypatch.setenv(SCOPE_ENV, "X-Authenticated-User")
+    request = Request({"type": "http", "headers": [(b"x-authenticated-user", b"alice")]})
+
+    assert api._thread_datastore_key(request, *first) != api._thread_datastore_key(request, *second)
 
 
 @pytest.mark.skip(reason="Should only be run locally when Redis is available.")

@@ -25,6 +25,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, List, Optional, Union
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -688,8 +689,10 @@ def _thread_datastore_key(request: Request, config_ids: List[str], thread_id: st
         return "thread-" + thread_id
     # Starlette decodes header bytes as latin-1, so encoding back recovers the bytes the gateway sent.
     caller_hash = hashlib.sha256(_thread_scope_caller(request, scope_header).encode("latin-1")).hexdigest()
+    # Percent-encoding keeps a `:` or `,` inside a config ID from blurring the key's parts.
+    encoded_config_ids = ",".join(quote(config_id, safe="") for config_id in config_ids)
     # The `thread:` prefix keeps scoped keys out of reach of any unscoped `thread-<thread_id>` key.
-    return f"thread:{caller_hash}:{','.join(config_ids)}:{thread_id}"
+    return f"thread:{caller_hash}:{encoded_config_ids}:{thread_id}"
 
 
 def _thread_scope_caller(request: Request, scope_header: str) -> str:
