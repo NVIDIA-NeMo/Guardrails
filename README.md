@@ -59,15 +59,15 @@ Blocked content produces a refusal or an error, depending on the integration and
 Use `generate_async()` or `stream_async()` in Python, or `POST /v1/chat/completions` on the Guardrails server.
 Your application executes tools; supported integrations can check tool calls in model responses and tool results in subsequent requests.
 
-With output streaming enabled, `stream_async()` releases chunks before checking them by default. Configure [output buffering](./docs/configure-rails/yaml-schema/streaming/output-rail-streaming.mdx) to check output before delivery.
+With output streaming enabled, `stream_async()` releases chunks before checking them by default. Set `rails.output.streaming.stream_first: false` to check each chunk before delivery; see [output rail streaming](./docs/configure-rails/yaml-schema/streaming/output-rail-streaming.mdx).
 
 ### Apply Guardrails to Existing Model APIs
 
 Deploy [NeMo Guardrails Gateway](./docs/run-rails/using-gateway/quickstart.mdx) to apply configured input and output checks while keeping your existing inference infrastructure.
 The gateway handles provider request and response parsing, invokes the library's checks, and controls forwarding and response release, including supported streaming exchanges.
-It preserves supported provider formats; model generation remains with the upstream model service or gateway.
+It preserves supported provider formats; model generation remains with your upstream model service or inference gateway.
 
-The gateway supports selected OpenAI Chat Completions and Responses formats. See [provider coverage and streaming requirements](./docs/run-rails/using-gateway/providers-and-streaming.mdx) for supported payloads and limitations.
+The gateway supports selected OpenAI Chat Completions and Responses formats; its built-in profiles do not guard tool calls or tool results. See [provider coverage and streaming requirements](./docs/run-rails/using-gateway/providers-and-streaming.mdx) for supported payloads and limitations.
 
 These approaches can be used within the same application. Choose the integration for each interaction based on its supported content and enforcement requirements.
 
