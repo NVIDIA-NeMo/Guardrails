@@ -122,7 +122,7 @@ Follow these conventions so the rest of the pipeline works:
 - Yield text deltas in `delta_content` as soon as they arrive.
 - Yield `delta_reasoning` for chain-of-thought tokens emitted before the visible answer (OpenAI reasoning models, NIM `reasoning_content`).
 - For incremental tool-call streaming, yield `tool_call_deltas` as fragments arrive. Each `ToolCallDelta` identifies a call by `index`; its optional `id`, `type`, and `ToolCallFunctionDelta` fields preserve the provider fragment. Function names and arguments are strings and can be partial.
-- Also accumulate fragments and provide completed `delta_tool_calls` on successful termination (`tool_calls`, or `stop` for providers that use it). `LLMRails` retains these assembled calls for its final response without emitting them a second time. If your backend only produces completed calls, leave `tool_call_deltas` unset to retain completed-call streaming. The reference `OpenAIChatModel.stream_async` shows both representations.
+- Also accumulate fragments and provide validated `delta_tool_calls` at the finish frame, including `length` and `content_filter`, or at normal end of stream if the finish frame is missing. Validate function names and arguments before publishing calls. Preserve the provider's finish reason when present; the reference `OpenAIChatModel` uses `tool_calls` for its end-of-stream fallback. `LLMRails` retains these assembled calls for its final response without emitting them a second time. If your backend only produces completed calls, leave `tool_call_deltas` unset to retain completed-call streaming. The reference `OpenAIChatModel.stream_async` shows both representations.
 - Set `finish_reason` only on the final chunk that carries it. Earlier chunks should leave it `None`.
 - Emit a final usage-only chunk (no `delta_content`, only `usage` and `request_id`) when the provider sends an end-of-stream usage record. The pipeline tolerates either inline or trailing usage.
 
@@ -143,7 +143,7 @@ class ToolCall:
     function: ToolCallFunction = field(default_factory=lambda: ToolCallFunction(name="", arguments={}))
 ```
 
-`function.arguments` is a `Dict[str, Any]`, not a JSON string. If your provider returns arguments as a JSON string, `json.loads()` it before constructing the `ToolCall`. If parsing fails for a streamed response, fall back to an empty dict; the tool layer will surface the real error when the function is invoked.
+`function.name` must be a nonempty string containing more than whitespace. `function.arguments` is a `Dict[str, Any]`, not a JSON string. If your provider returns arguments as a JSON string, parse it with `json.loads()` and require a JSON object before constructing the `ToolCall`. Raise `LLMResponseValidationError` for malformed JSON or non-object arguments in buffered and streamed responses. The built-in OpenAI-compatible adapter treats an empty or omitted argument string as `{}` for a named no-argument call; this is distinct from malformed JSON.
 
 ### Properties
 
