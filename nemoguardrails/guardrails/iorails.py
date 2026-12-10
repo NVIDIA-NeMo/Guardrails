@@ -26,7 +26,7 @@ import logging
 import time
 import warnings
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -2163,7 +2163,6 @@ class IORails(BaseGuardrails):
                                         _generation_task(request_span, run_input_rails=False, spec_stats=spec_stats)
                                     )
                                 try:
-                                    # Determine the inner iterator: with or without output rails.
                                     if self._has_streaming_output_rails:
                                         inner_iterator = self._run_output_rails_in_streaming(
                                             streaming_handler=streaming_handler,
@@ -2180,8 +2179,6 @@ class IORails(BaseGuardrails):
                                         # then flushes.
                                         inner_iterator = streaming_handler
 
-                                    # Gate raw/validated chunks on the input rails verdict during the
-                                    # speculation window; pass through unchanged when not speculating.
                                     if input_task is not None and spec_stats is not None and task is not None:
                                         gate = self._gate_on_input(
                                             inner_iterator,
@@ -2244,14 +2241,14 @@ class IORails(BaseGuardrails):
                                                 )
                                             yield ToolCallChunk(accumulated_tool_calls)
                                 finally:
-                                    if gate is not None:
-                                        # Close now rather than at garbage collection, before the span is stamped.
-                                        await gate.aclose()
-                                    if task is not None:
-                                        if not task.done():
-                                            task.cancel()
-                                        with suppress(asyncio.CancelledError):
-                                            await task
+                                    try:
+                                        if gate is not None:
+                                            # Close now rather than at garbage collection, before the span is stamped.
+                                            await gate.aclose()
+                                    finally:
+                                        # Runs even when closing the gate raises, so generation never outlives the stream.
+                                        if task is not None:
+                                            await _cancel_and_drain((task,), req_id)
                             except Exception:
                                 elapsed_ms = (time.monotonic() - t0) * 1000
                                 log.error("[%s] stream_async failed time=%.1fms", req_id, elapsed_ms, exc_info=True)
@@ -2329,7 +2326,7 @@ class IORails(BaseGuardrails):
                                         ),
                                         output_rails_wasted_chunks=spec_stats.get("output_rails_wasted_chunks"),
                                         release_queue_duration_ms=spec_stats.get("release_queue_duration_ms"),
-                                        release_queue_token_count=spec_stats.get("release_queue_token_count"),
+                                        release_queue_chunk_count=spec_stats.get("release_queue_chunk_count"),
                                     )
                 finally:
                     self._stream_semaphore.release()
@@ -2402,7 +2399,7 @@ class IORails(BaseGuardrails):
         def _mark_release(first_completed):
             spec_stats["first_completed"] = first_completed
             spec_stats["safe"] = True
-            spec_stats["release_queue_token_count"] = len(held)
+            spec_stats["release_queue_chunk_count"] = len(held)
             if hold_start is not None:
                 spec_stats["release_queue_duration_ms"] = (time.monotonic() - hold_start) * 1000
 
@@ -2438,7 +2435,18 @@ class IORails(BaseGuardrails):
                 if not next_chunk.done():
                     break
                 arrived, next_chunk = next_chunk, None
-                chunk = arrived.result()
+                try:
+                    chunk = arrived.result()
+                except Exception:
+                    # Without speculation the input verdict comes before any output rail runs, so it wins here too.
+                    await input_task
+                    frame = _verdict_frame(input_rails, GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION)
+                    if frame is None:
+                        raise
+                    held.clear()
+                    await _stop_in_flight(None)
+                    yield frame
+                    return
                 if chunk is _END_OF_CHUNKS:
                     stream_ended = True
                     break

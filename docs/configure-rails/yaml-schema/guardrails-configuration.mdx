@@ -378,8 +378,8 @@ The engine handles three outcomes:
 | Input rails finish first, input is **safe**   | The engine waits for the main LLM call to finish, then runs output rails.                                                              |
 | Main LLM finishes first                       | The engine waits for the input-rail verdict. If unsafe, the generated response is discarded and the user receives the refusal message. |
 
-Output rails always run after the main LLM completes.
-Speculative generation does not change the output-rail path.
+For non-streaming requests, output rails always run after the main LLM completes, so speculative generation does not change the output-rail path.
+For streaming requests, output rails run while the main LLM generates, as described in [Streaming Speculative Generation](#streaming-speculative-generation).
 
 Tool-result rails stay out of the race, for both non-streaming and streaming requests.
 They run before it, so a blocked tool result ends the request before the main LLM is called.

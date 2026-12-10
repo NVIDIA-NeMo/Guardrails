@@ -392,7 +392,7 @@ def set_speculative_span_attrs(
     output_rails_speculation_chunks: Optional[int] = None,
     output_rails_wasted_chunks: Optional[int] = None,
     release_queue_duration_ms: Optional[float] = None,
-    release_queue_token_count: Optional[int] = None,
+    release_queue_chunk_count: Optional[int] = None,
 ) -> None:
     """Stamp speculative-generation outcome attributes on a request span.
 
@@ -434,8 +434,8 @@ def set_speculative_span_attrs(
         span.set_attribute(GuardrailsAttributes.SPECULATIVE_OUTPUT_RAILS_WASTED_CHUNKS, output_rails_wasted_chunks)
     if release_queue_duration_ms is not None:
         span.set_attribute(GuardrailsAttributes.SPECULATIVE_RELEASE_QUEUE_DURATION_MS, release_queue_duration_ms)
-    if release_queue_token_count is not None:
-        span.set_attribute(GuardrailsAttributes.SPECULATIVE_RELEASE_QUEUE_TOKEN_COUNT, release_queue_token_count)
+    if release_queue_chunk_count is not None:
+        span.set_attribute(GuardrailsAttributes.SPECULATIVE_RELEASE_QUEUE_CHUNK_COUNT, release_queue_chunk_count)
 
 
 # Maps an OpenAI-style ``role`` to the OTEL GenAI legacy event name used

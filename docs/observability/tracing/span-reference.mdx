@@ -259,7 +259,7 @@ When speculative generation is active, the request span also carries these attri
 | `speculative_generation.output_rails_speculation_chunks` | int   | Streaming speculation     | Chunks held during the speculation window. With output rails configured these are output-rail-validated; with input rails only they are raw model chunks. |
 | `speculative_generation.output_rails_wasted_chunks`    | int     | Streaming speculation     | Held chunks discarded because the request was rejected.                                                               |
 | `speculative_generation.release_queue_duration_ms`     | float   | Streaming speculation     | Time chunks were held in the awaiting-release buffer.                                                                 |
-| `speculative_generation.release_queue_token_count`     | int     | Streaming speculation     | Number of chunks held awaiting the input-rail verdict.                                                                |
+| `speculative_generation.release_queue_chunk_count`     | int     | Streaming speculation     | Number of chunks held awaiting the input-rail verdict.                                                                |
 
 <Note>
     The attribute prefix is `speculative_generation.`, and the two `output_rails_*` chunk counters describe the release buffer rather than output-rail activity specifically. They are also emitted for input-rails-only configurations.

@@ -248,7 +248,7 @@ class GuardrailsAttributes:
     SPECULATIVE_OUTPUT_RAILS_SPECULATION_CHUNKS = "speculative_generation.output_rails_speculation_chunks"
     SPECULATIVE_OUTPUT_RAILS_WASTED_CHUNKS = "speculative_generation.output_rails_wasted_chunks"
     SPECULATIVE_RELEASE_QUEUE_DURATION_MS = "speculative_generation.release_queue_duration_ms"
-    SPECULATIVE_RELEASE_QUEUE_TOKEN_COUNT = "speculative_generation.release_queue_token_count"
+    SPECULATIVE_RELEASE_QUEUE_CHUNK_COUNT = "speculative_generation.release_queue_chunk_count"
 
 
 class SpanNames:

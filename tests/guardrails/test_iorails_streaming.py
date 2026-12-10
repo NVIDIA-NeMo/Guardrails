@@ -606,6 +606,35 @@ class TestStreamAsyncConcurrency:
         # Semaphore should be released even after early exit
         assert iorails_input_only._stream_semaphore._value == STREAM_MAX_CONCURRENCY
 
+    @pytest.mark.asyncio
+    async def test_a_caller_cancelled_while_the_stream_closes_stays_cancelled(self, iorails_input_only):
+        """A caller cancelled while closing the stream waits for generation to stop gets the cancellation."""
+        stopping = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _stream_slow_to_stop(model_type, messages, **kwargs):
+            yield LLMResponseChunk(delta_content="Hello")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopping.set()
+                await release.wait()
+                raise
+
+        _wire_mocks(iorails_input_only, stream=_stream_slow_to_stop)
+        stream = iorails_input_only.stream_async(messages=[{"role": "user", "content": "hi"}])
+        await asyncio.wait_for(anext(stream), timeout=3.0)
+        closing = asyncio.create_task(stream.aclose())
+        await asyncio.wait_for(stopping.wait(), timeout=3.0)
+
+        closing.cancel()
+
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+        finally:
+            release.set()
+
 
 def _build_sse_streaming_mock(deltas, headers=None):
     """Build an HTTPX response mock that yields SSE lines for the given deltas.
