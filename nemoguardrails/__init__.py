@@ -17,6 +17,7 @@
 
 import os
 from importlib.metadata import version
+from typing import TYPE_CHECKING
 
 # If no explicit value is set for TOKENIZERS_PARALLELISM, we disable it
 # to get rid of the annoying warning.
@@ -51,12 +52,23 @@ _use_guardrails_wrapper = os.environ.get("NEMO_GUARDRAILS_IORAILS_ENGINE", "").l
     "yes",
 )
 
-if _use_guardrails_wrapper:
-    # For backwards-compatibility, instantiate Guardrails instead of LLMRails.
-    LLMRails = Guardrails
-else:
-    # Use the original LLMRails class
+if TYPE_CHECKING:
     from nemoguardrails.rails import LLMRails
+
+
+def __dir__():
+    return sorted(set(globals()) | {"LLMRails"})
+
+
+def __getattr__(name: str):
+    if name == "LLMRails":
+        if _use_guardrails_wrapper:
+            return Guardrails
+        from nemoguardrails.rails.llm.llmrails import LLMRails
+
+        return LLMRails
+    raise AttributeError(name)
+
 
 from nemoguardrails.deprecation import LLMRailsRemovalWarning  # noqa: E402
 from nemoguardrails.llm.frameworks import (  # noqa: E402

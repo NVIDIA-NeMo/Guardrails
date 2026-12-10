@@ -17,10 +17,12 @@
 
 import asyncio
 import logging
+import time
 import warnings
 from collections.abc import Coroutine, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal, Optional, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, TypeVar, Union
 
 from nemoguardrails.actions.rail_outcome import RailOutcome, TransformTarget
 from nemoguardrails.guardrails.actions.tool_call_action import ToolCallRailAction
@@ -54,6 +56,7 @@ from nemoguardrails.guardrails.tool_schema import (
 from nemoguardrails.http.runtime import create_http_client
 from nemoguardrails.llm.taskmanager import LLMTaskManager
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
+from nemoguardrails.manifests import RailSurface, normalize_configured_surface_name
 from nemoguardrails.rails.llm.config import _get_flow_model, _get_flow_name
 from nemoguardrails.rails.llm.options import ToolViolation, ToolViolationType
 from nemoguardrails.types import ToolCall, UsageInfo
@@ -96,7 +99,7 @@ _REWRITABLE_TARGET = {
 
 
 def _rewriting_flows(
-    rails: Mapping[tuple[RailDirection, str], CompiledRail],
+    rails: Mapping[tuple[RailDirection, str], Union[CompiledRail, RailSurface]],
     direction: RailDirection,
     flows: Sequence[str],
 ) -> tuple[str, ...]:
@@ -285,12 +288,12 @@ def _blocked_after_rewrites(
 
 
 def _model_free_record(
-    flow: str, rail_type: str, result: RailResult, tool_name: Optional[str] = None
+    flow: str, rail_type: str, result: RailResult, tool_name: Optional[str] = None, action_name: Optional[str] = None
 ) -> RailCallRecord:
     """Build the per-rail GenerationLog record for a rail that reached no model."""
     base_name = _get_flow_name(flow) or flow
     model = _get_flow_model(flow)
-    action_name = base_name.replace(" ", "_")
+    action_name = action_name or base_name.replace(" ", "_")
     return RailCallRecord(
         flow=flow,
         rail_type=rail_type,
@@ -330,15 +333,16 @@ def _rail_call_record(
     result: RailResult,
     calls: Sequence["LLMCallInfo"] = (),
     tool_name: Optional[str] = None,
+    action_name: Optional[str] = None,
 ) -> RailCallRecord:
     """Build the per-rail GenerationLog record from a rail's result and the calls it made."""
-    record = _model_free_record(flow, rail_type, result, tool_name)
+    record = _model_free_record(flow, rail_type, result, tool_name, action_name)
     if not calls:
         return record
-    if len(calls) > 1:
-        # RailCallRecord holds one call. No in-scope rail makes two, so say so rather than drop silently.
-        log.warning("[%s] rail %s made %d model calls; recording only the last", get_request_id(), flow, len(calls))
-    return _merge_llm_call_info(record, calls[-1])
+    summary = _merge_llm_call_info(record, calls[-1])
+    if len(calls) == 1 and action_name is None:
+        return summary
+    return replace(summary, llm_calls=tuple(calls))
 
 
 class RailsManager:
@@ -388,16 +392,28 @@ class RailsManager:
         # the catalog offers in both directions and a config lists in both would otherwise
         # collide on one key and run whichever compiled last.
         self._rails: dict[tuple[RailDirection, str], CompiledRail] = {}
+        self._local_surfaces: dict[tuple[RailDirection, str], RailSurface] = {}
+        application = self.task_manager.config.application_rails
         configured = ((RailDirection.INPUT, self.input_flows), (RailDirection.OUTPUT, self.output_flows))
         for direction, flows in configured:
             for flow in flows:
-                self._rails[(direction, flow)] = compile_rail(flow, _SURFACE_DIRECTIONS[direction], deps)
+                surface_direction = _SURFACE_DIRECTIONS[direction]
+                surface = (
+                    application.surfaces.get((surface_direction, normalize_configured_surface_name(flow)))
+                    if application
+                    else None
+                )
+                if surface is None:
+                    self._rails[(direction, flow)] = compile_rail(flow, surface_direction, deps)
+                else:
+                    self._local_surfaces[(direction, flow)] = surface
 
         # Which rails may rewrite decides whether this config can run its rails concurrently at
         # all, which is settled once, here. The order they run in is not: it follows from the
         # configured flows, which stay the single source of truth for what runs.
+        plans = {**self._rails, **self._local_surfaces}
         self.transform_flows: dict[RailDirection, tuple[str, ...]] = {
-            direction: _rewriting_flows(self._rails, direction, flows) for direction, flows in configured
+            direction: _rewriting_flows(plans, direction, flows) for direction, flows in configured
         }
         if any(self.transform_flows.values()):
             self._disable_parallel_execution()
@@ -452,6 +468,23 @@ class RailsManager:
             self.tool_call_parallel,
             self.tool_result_parallel,
         )
+
+    def with_registered_actions(self, actions: Mapping[str, Callable], params: Mapping[str, Any]) -> "RailsManager":
+        """Publish all application bindings together. Active turns keep their previous manager."""
+        if not self._local_surfaces:
+            return self
+        application = self.task_manager.config.application_rails
+        assert application is not None
+        deps = replace(self._rail_dependencies(), http_client=self._http_client)
+        compiled = {
+            key: compile_rail(
+                key[1], surface.direction, deps, catalog=application.catalog, actions=actions, action_params=params
+            )
+            for key, surface in self._local_surfaces.items()
+        }
+        manager = copy(self)
+        manager._rails = {**self._rails, **compiled}
+        return manager
 
     def _disable_parallel_execution(self) -> None:
         """Turn both directions sequential, because concurrent rails cannot carry a rewrite."""
@@ -865,12 +898,25 @@ class RailsManager:
     ) -> RailResult:
         """Dispatch a single rail flow to its compiled rail and record what it did."""
         with rail_span(self._tracer, flow, direction) as span:
+            surface = self._local_surfaces.get((direction, flow))
+            started_at = time.time() if surface else None
             rail_execution = await self._rails[(direction, flow)].execute(messages, bot_response)
             result = _rail_result(rail_execution.outcome)
             if not result.is_safe:
                 result = replace(result, triggered_rail=_get_flow_name(flow) or flow)
-            records = (_rail_call_record(flow, direction.value.lower(), result, rail_execution.llm_calls),)
-            result = replace(result, records=records)
+            record = _rail_call_record(
+                flow,
+                direction.value.lower(),
+                result,
+                rail_execution.llm_calls,
+                action_name=surface.action.name if surface else None,
+            )
+            if started_at is not None:
+                finished_at = time.time()
+                record = replace(
+                    record, started_at=started_at, finished_at=finished_at, duration=finished_at - started_at
+                )
+            result = replace(result, records=(record,))
             mark_rail_stop(span, result.is_safe)
             # CompiledRail converts an action error into a blocking outcome, so this branch is
             # reached on failures too and the redacted error text becomes the block reason.

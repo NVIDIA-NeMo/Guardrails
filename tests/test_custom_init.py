@@ -128,7 +128,7 @@ def test_custom_init_failure_when_module_loader_is_unavailable(tmp_path, monkeyp
     _write_config(config_path, "")
     config_file = config_path / "config.py"
     config = RailsConfig.from_path(str(config_path))
-    monkeypatch.setattr("nemoguardrails.rails.llm.llmrails.importlib.util.spec_from_file_location", lambda *_args: None)
+    monkeypatch.setattr("nemoguardrails.utils.importlib.util.spec_from_file_location", lambda *_args: None)
 
     with pytest.raises(
         RuntimeError,
