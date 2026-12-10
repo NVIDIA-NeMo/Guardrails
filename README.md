@@ -11,7 +11,7 @@
 [![Total downloads](https://static.pepy.tech/badge/nemoguardrails)](https://pepy.tech/project/nemoguardrails)
 [![Monthly downloads](https://static.pepy.tech/badge/nemoguardrails/month)](https://pepy.tech/project/nemoguardrails)
 
-[Documentation](https://docs.nvidia.com/nemo/guardrails/latest/about-nemo-guardrails-library/overview) · [Quickstart](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/README.md#quickstart) · [Use cases](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/README.md#what-you-can-build) · [Integrations](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/README.md#choose-your-integration) · [Guardrail catalog](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/README.md#guardrail-catalog) · [Examples](https://github.com/NVIDIA-NeMo/Guardrails/tree/develop/examples) · [Community](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/README.md#community-usage) · [Security](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/SECURITY.md) · [Releases](https://github.com/NVIDIA-NeMo/Guardrails/releases) · [Changelog](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/CHANGELOG.md)
+[Documentation](https://docs.nvidia.com/nemo/guardrails/latest/about-nemo-guardrails-library/overview) · [Quickstart](#quickstart) · [Use cases](#what-you-can-build) · [Integrations](#choose-your-integration) · [Guardrail catalog](#guardrail-catalog) · [Examples](https://github.com/NVIDIA-NeMo/Guardrails/tree/develop/examples) · [Community](#community-usage) · [Security](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/SECURITY.md) · [Releases](https://github.com/NVIDIA-NeMo/Guardrails/releases) · [Changelog](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/CHANGELOG.md)
 
 NeMo Guardrails is an open-source library for applying programmable safety and security controls to LLM and agentic applications. Agents run commands, call APIs, query your data, and read the web. Conversational applications apply input and output checks; retrieval-augmented generation (RAG) systems filter retrieved content and check answers against evidence.
 
@@ -23,7 +23,8 @@ pip install nemoguardrails
 
 Requires Python 3.11–3.13. Refer to the [installation guide](https://docs.nvidia.com/nemo/guardrails/latest/get-started/installation-guide) for optional packages and setup.
 
-> **Migration note:** Version 0.25.0 deprecates `LLMRails`, with removal planned no earlier than 0.27.0. Use `Guardrails` for new integrations and follow the [migration guide](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/migration/0.25.mdx).
+> [!NOTE]
+> Version 0.25.0 deprecates `LLMRails`, with removal planned no earlier than 0.27.0. Use `Guardrails` for new integrations and follow the [migration guide](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/migration/0.25.mdx).
 
 ## What You Can Build
 
@@ -72,14 +73,14 @@ These approaches can be used within the same application. Choose the integration
 
 Latency depends on the configured rules, models, and services.
 Rail support varies by engine and integration.
-Refer to [rail engine support](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/reference/rail-engine-support.mdx), [configuration](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/configure-rails/configuration-reference.mdx), and [Choose Your Integration](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/README.md#choose-your-integration).
+Refer to [rail engine support](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/reference/rail-engine-support.mdx), [configuration](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/configure-rails/configuration-reference.mdx), and [Choose Your Integration](#choose-your-integration).
 
 ## Why NeMo Guardrails
 
 - **Govern what agents do.** Validate tool names and argument schemas before execution. Check tool results and apply per-tool policies before returning them to the model.
 - **Keep your model and agent loop.** Use [checks without main-model generation](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/run-rails/using-python-apis/check-messages.mdx) to add guardrails to an existing application. Model-backed checks still call their configured model or service.
 - **Compose the policy you need.** Combine local [regex](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/configure-rails/guardrail-catalog/community/regex.mdx) and [CEL](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/configure-rails/guardrail-catalog/cel.mdx) rules with safety models and third-party checks.
-- **Connect your runtime.** Choose an [integration](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/README.md#choose-your-integration) for your application, shared service, or coding agent.
+- **Connect your runtime.** Choose an [integration](#choose-your-integration) for your application, shared service, or coding agent.
 - **Open and yours to run.** The library is Apache 2.0 licensed. Choose [supported model providers](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/about/supported-llms.mdx) and run checks with local detectors or hosted inference endpoints.
 
 ## Quickstart
@@ -91,7 +92,10 @@ Install the optional CEL extra for this example:
 pip install "nemoguardrails[cel]"
 ```
 
-The example validates the tool's argument schema and blocks calls over the limit. Save it as `check_refund.py`:
+The example validates the tool's argument schema and blocks calls over the limit. Expand it and save it as `check_refund.py`:
+
+<details>
+<summary>Complete Python example</summary>
 
 ```python
 import asyncio
@@ -155,6 +159,8 @@ async def main():
 
 asyncio.run(main())
 ```
+
+</details>
 
 Run it from the directory where you saved the file:
 
@@ -223,6 +229,9 @@ See the [full results and methodology](https://github.com/NVIDIA-NeMo/Guardrails
 
 This anonymous usage snapshot covers `0.22.0` and `0.23.0` release builds from May 22 to August 18, 2026, with an estimated 665,798 distinct startup sessions.
 
+<details>
+<summary>View rail usage, feature usage, and configured rail counts</summary>
+
 ![Sessions by rail type](https://raw.githubusercontent.com/NVIDIA-NeMo/Guardrails/develop/docs/_static/images/community-telemetry/sessions-by-rail-type.png)
 
 ![Sessions by library feature](https://raw.githubusercontent.com/NVIDIA-NeMo/Guardrails/develop/docs/_static/images/community-telemetry/sessions-by-built-in-feature.png)
@@ -230,6 +239,8 @@ This anonymous usage snapshot covers `0.22.0` and `0.23.0` release builds from M
 ![Configured rails at startup](https://raw.githubusercontent.com/NVIDIA-NeMo/Guardrails/develop/docs/_static/images/community-telemetry/configured-rails-at-startup.png)
 
 Session counts are estimates, and a session can use multiple rail types or features. Refer to the [aggregate data](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/_static/images/community-telemetry/0.22.0-0.23.0.json) and [methodology](https://github.com/NVIDIA-NeMo/Guardrails/blob/develop/docs/_static/images/community-telemetry/README.md) for definitions and counting limits.
+
+</details>
 
 ## Telemetry and Privacy
 
