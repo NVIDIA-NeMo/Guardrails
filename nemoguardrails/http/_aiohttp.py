@@ -96,7 +96,7 @@ class AiohttpHTTPClient(HttpxHTTPClient):
     """Keep HTTPX request semantics and send direct requests through aiohttp."""
 
     @staticmethod
-    def _new_owned_client(
+    def _build_httpx_client(
         *, limits: httpx.Limits, follow_redirects: bool, verify: bool | str, cert: tuple[str, str] | None
     ) -> httpx.AsyncClient:
         context = httpx.create_ssl_context(verify=verify)
