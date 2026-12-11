@@ -895,7 +895,7 @@ async def test_streaming_decision_rail_runs_alongside_custom_action_with_explici
 async def test_configured_decision_protocols(engine, input_format, route, base_url, api_root):
     model = deepcopy(MODEL_CONFIG)
     model.pop("api_key_env_var")
-    model.update(engine=engine, parameters={"base_url": base_url, "timeout": 0.01, "extra_body": {"temperature": 0}})
+    model.update(engine=engine, parameters={"base_url": base_url, "timeout": 0.01})
     if input_format:
         model["parameters"]["input_format"] = input_format
     config = _config(model=model)
@@ -913,9 +913,9 @@ async def test_configured_decision_protocols(engine, input_format, route, base_u
             "input", "Hello", "jailbreak", "decider", config, ModelRuntime(config.models).decision_models, m.client
         )
     assert result.is_blocked
+    assert result.metadata == {"source": "input", "rule": "jailbreak", "score": 0.9, "threshold": 0.5}
     (request,) = m.client.requests
     body = request.json
-    assert body["temperature"] == 0
     assert "Authorization" not in request.headers
     assert request.timeout == 0.01
     assert "timeout" not in body
@@ -929,6 +929,20 @@ async def test_configured_decision_protocols(engine, input_format, route, base_u
         assert body["questions"] == [
             {"name": "jailbreak", "instructions": rule.question.instructions, "type": "predicate"}
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine,route", [("system_one", "systemone"), ("openai_decisions", "decisions")])
+async def test_extra_body_is_forwarded_as_top_level_provider_fields(engine, route):
+    extra = {"provider_options": {"example_flag": True}}
+    model = {**MODEL_CONFIG, "engine": engine, "parameters": {**MODEL_CONFIG["parameters"], "extra_body": extra}}
+    with RecordedHTTPResponses() as http:
+        http.post(f"https://decision-model.example/v1/{route}", status=422)
+        await _check(_config(model=model), http.client)
+
+    (request,) = http.client.requests
+    assert request.json["provider_options"] == extra["provider_options"]
+    assert "extra_body" not in request.json
 
 
 CHOICE_RULE = {
