@@ -17,12 +17,14 @@ import logging
 import os
 import re
 import textwrap
+from typing import Any, List, Tuple
 
 import yaml
 
 from nemoguardrails.colang.v2_x.lang.colang_ast import Flow, Import
 from nemoguardrails.colang.v2_x.lang.grammar.load import load_lark_parser
 from nemoguardrails.colang.v2_x.lang.transformer import ColangTransformer
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 from nemoguardrails.utils import CustomDumper
 
 log = logging.getLogger(__name__)
@@ -57,6 +59,11 @@ class ColangParser:
 
         Currently, only the "..." is expanded.
         """
+        return "\n".join(ColangParser._expand_lines(content))
+
+    @staticmethod
+    def _expand_lines(content: str) -> List[str]:
+        """Expands each line of the content; an expanded line can span several lines."""
         lines = content.split("\n")
 
         in_docstring = False
@@ -92,7 +99,17 @@ class ColangParser:
                     line,
                 )
 
-        return "\n".join(lines)
+        return lines
+
+    @staticmethod
+    def _original_line_number(content: str, expanded_line_number: int) -> int:
+        """Maps a line number in the expanded content back to the line of the content it came from."""
+        last_line_number = 0
+        for line_number, expanded_line in enumerate(ColangParser._expand_lines(content), start=1):
+            last_line_number += expanded_line.count("\n") + 1
+            if expanded_line_number <= last_line_number:
+                return line_number
+        return expanded_line_number
 
     def parse_content(self, content: str, print_tokens: bool = False, print_parsing_tree: bool = False) -> dict:
         """Parse the provided content and create element structure."""
@@ -116,28 +133,37 @@ class ColangParser:
 
         result: dict = {"flows": []}
 
-        # For the special case when we only have one flow in the colang file
-        if isinstance(data, Flow):
-            data.file_info["exclude_from_llm"] = exclude_flows_from_llm
-            result["flows"].append(data)
-        else:
-            # Otherwise, it's a sequence and we take all the flow elements and return them
-            for element in data["elements"]:
-                if element["_type"] == "flow":
-                    element.file_info["exclude_from_llm"] = exclude_flows_from_llm
-                    result["flows"].append(element)
-                elif element["_type"] == "import":
-                    if "import_paths" not in result:
-                        result["import_paths"] = []
-
-                    import_el: Import = element
-                    if import_el.path:
-                        result["import_paths"].append(import_el.path)
-                    else:
-                        # If we have a package name, we need to translate it to a path
-                        result["import_paths"].append(os.path.join(*import_el.package.split(".")))
+        for statement, node in self._top_level_statements(data, tree):
+            if isinstance(statement, Flow):
+                statement.file_info["exclude_from_llm"] = exclude_flows_from_llm
+                result["flows"].append(statement)
+            elif isinstance(statement, Import):
+                result.setdefault("import_paths", []).append(self._get_import_path(statement))
+            elif statement["_type"] not in ("stmt", "doc_string_stmt"):
+                line = getattr(node.meta, "line", None)
+                raise ColangParsingError(
+                    "Colang 2.x statements must be placed inside a flow.",
+                    line=self._original_line_number(content, line) if line else None,
+                    column=getattr(node.meta, "column", None),
+                )
 
         return result
+
+    @staticmethod
+    def _top_level_statements(data: Any, tree: Any) -> List[Tuple[Any, Any]]:
+        """Pairs each top-level statement with its parse tree node, which holds its location."""
+        # A file with a single statement parses to that statement, not to a sequence.
+        if isinstance(data, dict) and data["_type"] in ("start", "suite"):
+            return list(zip(data["elements"], tree.children))
+        return [(data, tree)]
+
+    @staticmethod
+    def _get_import_path(import_el: Import) -> str:
+        """Returns the path of an import, translating a package name into a path."""
+        if import_el.path:
+            return import_el.path
+
+        return os.path.join(*import_el.package.split("."))
 
     def _contains_exclude_from_llm_tag(self, content: str) -> bool:
         pattern = r"^# meta: exclude from llm"

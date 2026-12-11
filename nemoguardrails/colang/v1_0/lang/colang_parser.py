@@ -20,6 +20,8 @@ from typing import List, Optional
 
 import yaml
 
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
+
 from .utils import (
     extract_main_token,
     get_first_key,
@@ -617,10 +619,8 @@ class ColangParser:
         # If there is no next line, or it is not indented, and we have a multi-intent
         # definition, then we add a default line.
         # i.e. if we have "define user X and Y" we add a line with "X and Y"
-        if (
-            self.next_line is None
-            or self.next_line["indentation"] <= self.current_line["indentation"]
-            and self.text.startswith("define user")
+        if self.text.startswith("define user") and (
+            self.next_line is None or self.next_line["indentation"] <= self.current_line["indentation"]
         ):
             self.next_line = {
                 "text": self.text.replace("define user", ""),
@@ -631,9 +631,8 @@ class ColangParser:
             }
             self.lines.insert(self.current_line_idx + 1, self.next_line)
 
-        assert self.next_line["indentation"] > self.current_line["indentation"], (
-            "Expected indented block after define statement."
-        )
+        if self.next_line is None or self.next_line["indentation"] <= self.current_line["indentation"]:
+            raise ColangParsingError("Expected indented block after define statement.")
 
         self.text = remove_token("define", self.text)
 
@@ -1604,11 +1603,28 @@ class ColangParser:
 
         self.branches[-1]["elements"].append(self.current_element)
 
-    def parse(self):
-        while self.current_line_idx < len(self.lines):
-            self._fetch_current_line()
+    def _parsing_error(self, ex: Exception) -> ColangParsingError:
+        """Wraps an error raised while parsing the current line, keeping its location."""
+        line_number = self.current_line.get("number")
+        error = ColangParsingError(
+            f"Error parsing line {line_number} in {self.filename}: {ex}",
+            line=line_number,
+            filename=self.filename,
+        )
+        error.error = str(ex)
+        return error
 
+    def parse(self):
+        # Parsing inserts lines, but never more than the content has characters.
+        max_line_count = len(self.lines) + len(self.content)
+
+        while self.current_line_idx < len(self.lines):
             try:
+                if len(self.lines) > max_line_count:
+                    raise ColangParsingError("The parser kept adding lines without reaching the end of the content.")
+
+                self._fetch_current_line()
+
                 # If we're importing another model, we just record the import
                 if self.main_token in ["import", "include"]:
                     self._record_import()
@@ -1693,15 +1709,7 @@ class ColangParser:
                 self._include_source_mappings()
 
             except Exception as ex:
-                error = f"Error parsing line {self.current_line['number']} in {self.filename}: {ex}"
-                exception = Exception(error)
-
-                # Decorate the exception with where the parsing failed
-                exception.filename = self.filename
-                exception.line = self.current_line["number"]
-                exception.error = str(ex)
-
-                raise exception
+                raise self._parsing_error(ex) from ex
 
             self.current_line_idx += 1
 
@@ -1848,7 +1856,10 @@ def parse_snippets_and_imports(filename: str, content: str):
     """
     parser = ColangParser(filename, content)
 
-    return parser.parse_snippets_and_imports()
+    try:
+        return parser.parse_snippets_and_imports()
+    except Exception as ex:
+        raise parser._parsing_error(ex) from ex
 
 
 __all__ = ["ColangParser", "parse_coflows_to_yml_flows", "parse_snippets_and_imports"]

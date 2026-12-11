@@ -15,7 +15,13 @@
 
 import pytest
 
-from nemoguardrails.colang.v1_0.lang.utils import get_numbered_lines, split_args
+from nemoguardrails.colang.v1_0.lang.utils import (
+    extract_main_token,
+    get_numbered_lines,
+    parse_package_name,
+    split_args,
+)
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 
 
 def test_1():
@@ -42,6 +48,16 @@ def test_get_numbered_lines_or_continuation_at_eof():
     assert lines[-1]["text"] == "user express greeting or"
 
 
+@pytest.mark.parametrize(
+    "content",
+    ["define flow test\n\\\n  bot express greeting", "define flow test\n\\\n\n  bot express greeting"],
+    ids=["before-text", "before-blank-line"],
+)
+def test_get_numbered_lines_lone_backslash_continuation(content):
+    """A line holding only the continuation backslash joins the next line, and is dropped before a blank line."""
+    assert [line["text"] for line in get_numbered_lines(content)] == ["define flow test", "bot express greeting"]
+
+
 def test_get_numbered_lines_or_continuation_merges():
     # A valid " or" continuation still merges onto the next line.
     lines = get_numbered_lines("define flow test\n  a or\n  b")
@@ -55,3 +71,18 @@ def test_split_args_unbalanced_closing_bracket_raises_value_error(args_str):
     # the ValueError the function uses to report invalid syntax.
     with pytest.raises(ValueError):
         split_args(args_str)
+
+
+@pytest.mark.parametrize(
+    ("text", "main_token"),
+    [("go", "go"), ("go to greeting", "go to"), ("else", "else"), ("else if $x", "else if")],
+)
+def test_extract_main_token_with_or_without_second_keyword(text, main_token):
+    """`go` and `else` take the following keyword into the main token only when there is one."""
+    assert extract_main_token(text) == main_token
+
+
+def test_parse_package_name_empty_raises_parsing_error():
+    """An import with no package name raises ColangParsingError instead of IndexError."""
+    with pytest.raises(ColangParsingError, match="Missing package name"):
+        parse_package_name("")

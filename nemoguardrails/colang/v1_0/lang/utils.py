@@ -15,6 +15,8 @@
 
 from typing import List, Optional, Text, Tuple
 
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
+
 
 def split_max(text, separator, max_instances):
     """Helper to simulate the behavior of .split(..., max_instances).
@@ -159,14 +161,18 @@ def get_numbered_lines(content: str):
         # but without the indentation.
         # Also, if there's an active "operator" like "or", we also continue to the next line
         text = raw_line
-        while i < len(raw_lines) - 1 and (text[-1] == "\\" or text.endswith(" or")):
+        while i < len(raw_lines) - 1 and text and (text[-1] == "\\" or text.endswith(" or")):
             i += 1
             if text[-1] == "\\":
                 text = text[0:-1]
-            if text[-1] != " ":
+            if text and text[-1] != " ":
                 text = text + " "
 
             text = text + raw_lines[i].strip()
+
+        if not text:
+            i += 1
+            continue
 
         lines.append(
             {
@@ -201,7 +207,7 @@ def extract_main_token(text: str):
     if main_token == "else" and text.strip() != "else":
         main_token = "else " + split_max(text, " ", 1)[1].strip().split(" ")[0]
 
-    if main_token == "go":
+    if main_token == "go" and text.strip() != "go":
         main_token = "go " + split_max(text, " ", 1)[1].strip().split(" ")[0]
 
     return main_token
@@ -393,6 +399,9 @@ def extract_topic_object(text: Text) -> Tuple[Text, Optional[Text]]:
 
 def parse_package_name(text):
     """Helper to extract a normalized package name."""
+    if not text:
+        raise ColangParsingError("Missing package name in import statement.")
+
     # get rid of quotes
     package_name = text
     if package_name[0] == '"' or package_name[0] == "'":
@@ -423,7 +432,7 @@ def string_hash(s):
     """
     _hash = 0
     if len(s) == 0:
-        return 0
+        return "0"
     for i in range(len(s)):
         _char = ord(s[i])
         _hash = ((_hash << 5) - _hash) + _char

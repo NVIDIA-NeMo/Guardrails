@@ -26,6 +26,8 @@ import re
 from ast import literal_eval
 from typing import List
 
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
+
 from .utils import get_stripped_tokens, split_args, split_max, word_split
 
 
@@ -42,7 +44,10 @@ def _to_value(s, remove_quotes: bool = False):
         if re.match(r"\$([a-zA-Z_][a-zA-Z0-9_]*)", s):
             return s
         else:
-            return literal_eval(s)
+            try:
+                return literal_eval(s)
+            except (ValueError, SyntaxError) as e:
+                raise ColangParsingError(f"Invalid value: {s!r}") from e
     else:
         return s
 
@@ -52,7 +57,8 @@ def _extract_inline_params(d_value, d_params):
     if isinstance(d_value, str) and "(" in d_value:
         d_value, params_str = get_stripped_tokens(split_max(d_value, "(", 1))
 
-        assert params_str[-1] == ")", f"Incorrect params str: {params_str}"
+        if not params_str.endswith(")"):
+            raise ColangParsingError(f"Missing closing parenthesis in parameters: {params_str!r}")
 
         params_str = params_str[0:-1]
         param_pairs = get_stripped_tokens(split_args(params_str))
@@ -65,7 +71,8 @@ def _extract_inline_params(d_value, d_params):
             parts = word_split(pair, "=")
 
             if len(parts) > 1:
-                assert len(parts) == 2
+                if len(parts) != 2:
+                    raise ColangParsingError(f"Invalid parameter: {pair!r}")
                 param_name, param_value = parts
 
                 d_params[param_name] = _to_value(param_value, remove_quotes=True)
@@ -207,6 +214,8 @@ def _dict_to_element(d):
 
         if "=" in action_name:
             action_result_key, action_name = get_stripped_tokens(split_max(d_value, "=", 1))
+            if not action_result_key:
+                raise ColangParsingError(f"Missing result variable name in action call: {d_value!r}")
 
             # if action_result starts with a $, which is recommended for clarity, we remove
             if action_result_key[0] == "$":
@@ -259,7 +268,10 @@ def _dict_to_element(d):
         element = {"_type": "while", "expression": d_value, "do": d["do"]}
 
     elif d_type in ["set"]:
-        key, expression = get_stripped_tokens(split_max(d_value, "=", 1))
+        parts = get_stripped_tokens(split_max(d_value, "=", 1))
+        if len(parts) != 2 or not parts[0]:
+            raise ColangParsingError(f"Invalid set statement, expected '$name = value': {d_value!r}")
+        key, expression = parts
 
         # if the key starts with a $, which is recommended for clarity, then
         # we remove it
@@ -401,6 +413,22 @@ def get_events(events_data: List):
     return events
 
 
+def _element_parsing_error(item: dict, ex: Exception) -> ColangParsingError:
+    """Wraps an error raised while converting a flow element, with its source line when known."""
+    source_mapping = item.get("_source_mapping") or {}
+    line_number = source_mapping.get("line_number")
+    filename = source_mapping.get("filename")
+
+    if line_number is None:
+        return ColangParsingError(f"Error parsing flow element: {ex}")
+
+    return ColangParsingError(
+        f"Error parsing line {line_number} in {filename}: {ex}",
+        line=line_number,
+        filename=filename,
+    )
+
+
 def _extract_elements(items: List) -> List[dict]:
     """Helper to convert a list of items data to flow elements"""
     elements = []
@@ -415,7 +443,10 @@ def _extract_elements(items: List) -> List[dict]:
 
             # if it's a dict, but without a "_type" that means it's a shorthand dict
             if "_type" not in element:
-                element = _dict_to_element(element)
+                try:
+                    element = _dict_to_element(element)
+                except Exception as ex:
+                    raise _element_parsing_error(item, ex) from ex
 
             # for `if` flow elements, we have to go recursively
             if element["_type"] == "if":

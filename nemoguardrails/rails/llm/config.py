@@ -993,6 +993,26 @@ def _load_imported_paths(raw_config: dict, colang_files: List[Tuple[str, str]]):
             raw_config["imported_paths"][import_path] = actual_path
 
 
+def _parse_colang_content(filename: str, content: str, colang_version: str, source: str) -> dict:
+    """Parses Colang content, raising ColangParsingError for any failure."""
+    from nemoguardrails.colang import parse_colang_file
+    from nemoguardrails.colang.v2_x.lang.utils import format_colang_parsing_error_message
+    from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
+
+    if colang_version not in ("1.0", "2.x"):
+        raise ColangParsingError(f"Unsupported colang version {colang_version} for file: {source}", filename=source)
+
+    try:
+        return parse_colang_file(filename, content=content, version=colang_version)
+    except Exception as e:
+        raise ColangParsingError(
+            f"Error while parsing Colang file: {source}\n" + format_colang_parsing_error_message(e, content),
+            line=getattr(e, "line", None),
+            column=getattr(e, "column", None),
+            filename=source,
+        ) from e
+
+
 def _parse_colang_files_recursively(
     raw_config: dict,
     colang_files: List[Tuple[str, str]],
@@ -1002,10 +1022,6 @@ def _parse_colang_files_recursively(
 
     If there are imports, they will be imported recursively
     """
-    from nemoguardrails.colang import parse_colang_file
-    from nemoguardrails.colang.v2_x.lang.utils import format_colang_parsing_error_message
-    from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
-
     colang_version = raw_config.get("colang_version", "1.0")
     _rails_parsed_config = None
 
@@ -1016,15 +1032,7 @@ def _parse_colang_files_recursively(
 
         with open(current_path, "r", encoding="utf-8") as f:
             content = f.read()
-            try:
-                _parsed_config = parse_colang_file(current_file, content=content, version=colang_version)
-            except ValueError as e:
-                raise ColangParsingError(f"Unsupported colang version {colang_version} for file: {current_path}") from e
-            except Exception as e:
-                raise ColangParsingError(
-                    f"Error while parsing Colang file: {current_path}\n"
-                    + format_colang_parsing_error_message(e, content)
-                ) from e
+            _parsed_config = _parse_colang_content(current_file, content, colang_version, source=current_path)
 
             # We join only the "import_paths" field in the config for now
             _join_config(
@@ -1044,7 +1052,9 @@ def _parse_colang_files_recursively(
 
         current_file = "INTRINSIC_FLOW_GENERATION"
 
-        _rails_parsed_config = parse_colang_file(current_file, content=flow_definitions, version=colang_version)
+        _rails_parsed_config = _parse_colang_content(
+            current_file, flow_definitions, colang_version, source=current_file
+        )
 
     if _rails_parsed_config:
         parsed_colang_files.append(_rails_parsed_config)
@@ -1557,8 +1567,6 @@ class RailsConfig(BaseModel):
         config: Optional[dict] = None,
     ):
         """Loads a configuration from the provided colang/YAML content/config dict."""
-        from nemoguardrails.colang import parse_colang_file
-
         raw_config = {}
 
         if config:
@@ -1579,11 +1587,7 @@ class RailsConfig(BaseModel):
         if colang_content:
             colang_files.append(("main.co", "main.co"))
 
-            _parsed_config = parse_colang_file(
-                "main.co",
-                content=colang_content,
-                version=colang_version,
-            )
+            _parsed_config = _parse_colang_content("main.co", colang_content, colang_version, source="main.co")
 
             # We join only the "import_paths" field in the config for now
             _join_config(
@@ -1610,6 +1614,7 @@ class RailsConfig(BaseModel):
     def parse_object(cls, obj):
         """Parses a configuration object from a given dictionary."""
         from nemoguardrails.colang import parse_flow_elements
+        from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 
         # If we have flows, we need to process them further from CoYML to CIL, but only for
         # version 1.0.
@@ -1618,7 +1623,10 @@ class RailsConfig(BaseModel):
             for flow_data in obj.get("flows", []):
                 # If the first element in the flow does not have a "_type", we need to convert
                 if flow_data.get("elements") and not flow_data["elements"][0].get("_type"):
-                    flow_data["elements"] = parse_flow_elements(flow_data["elements"])
+                    try:
+                        flow_data["elements"] = parse_flow_elements(flow_data["elements"])
+                    except Exception as e:
+                        raise ColangParsingError(f"Error while parsing flow {flow_data.get('id')!r}: {e}") from e
 
         return cls.model_validate(obj)
 
