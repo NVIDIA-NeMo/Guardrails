@@ -37,6 +37,8 @@ dependencies = [
   "rich (>=13.5.2)",
   "simpleeval (>=0.9.13)",
   "typer (>=0.8)",
+  # Pass HTTPX-encoded URLs to aiohttp without re-encoding the path or query.
+  "yarl (>=1.25.1,<2.0)",
 ]
 
 [project.optional-dependencies]

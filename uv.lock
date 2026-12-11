@@ -1972,6 +1972,7 @@ dependencies = [
     { name = "rich" },
     { name = "simpleeval" },
     { name = "typer" },
+    { name = "yarl" },
 ]
 
 [package.optional-dependencies]
@@ -2193,6 +2194,7 @@ requires-dist = [
     { name = "watchdog", marker = "extra == 'server'", specifier = ">=3.0.0" },
     { name = "yara-python", marker = "extra == 'all'", specifier = ">=4.5.1,<5.0.0" },
     { name = "yara-python", marker = "extra == 'jailbreak'", specifier = ">=4.5.1,<5.0.0" },
+    { name = "yarl", specifier = ">=1.25.1,<2.0" },
 ]
 provides-extras = ["nest-asyncio", "tracing", "server", "sdd", "gcp", "jailbreak", "cel", "multilingual", "chat-ui", "eval", "all"]
 
