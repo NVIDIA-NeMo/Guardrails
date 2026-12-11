@@ -37,7 +37,8 @@ dependencies = [
   "rich (>=13.5.2)",
   "simpleeval (>=0.9.13)",
   "typer (>=0.8)",
-  # Pass HTTPX-encoded URLs to aiohttp without re-encoding the path or query.
+  # aiohttp already depends on yarl. Guardrails declares it explicitly because its
+  # transport imports yarl.URL directly to preserve HTTPX-encoded paths and queries.
   "yarl (>=1.25.1,<2.0)",
 ]
 
