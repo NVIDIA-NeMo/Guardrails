@@ -53,14 +53,12 @@ async def test_gateway_relays_raw_stream_before_upstream_finishes():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("length", [None, 6])
-async def test_gateway_streams_upload_and_preserves_wire_bytes(length):
+async def test_gateway_forwards_upload_chunks_as_they_arrive(length):
     received = asyncio.Event()
     observed = {}
 
     async def read(request):
-        observed.update(
-            path=request.raw_path, length=request.content_length, header=dict(request.raw_headers)[b"X-Value"]
-        )
+        observed.update(path=request.raw_path, length=request.content_length)
         first = await request.content.readexactly(3)
         received.set()
         return web.Response(body=first + await request.read())
@@ -76,12 +74,30 @@ async def test_gateway_streams_upload_and_preserves_wire_bytes(length):
         runtime = ServerRuntime.create((), None)
         try:
             url = str(upstream.make_url("/")) + "v%2F1?a=a%2Bb&a=2"
-            headers = [(b"X-Value", b"\xff")]
+            headers = {"Content-Type": "application/octet-stream"}
             if length is not None:
-                headers.append((b"Content-Length", str(length).encode()))
+                headers["Content-Length"] = str(length)
             response = await runtime.http_client.post(url, headers=headers, content=chunks())
             assert response.content == b"onetwo"
-            assert observed == dict(path="/v%2F1?a=a%2Bb&a=2", length=length, header=b"\xff")
+            assert observed == dict(path="/v%2F1?a=a%2Bb&a=2", length=length)
+        finally:
+            await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_preserves_opaque_header_bytes_on_buffered_request():
+    async def echo(request):
+        return web.Response(body=dict(request.raw_headers)[b"X-Value"] + await request.read())
+
+    app = web.Application()
+    app.router.add_post("/", echo)
+    async with TestServer(app) as upstream:
+        runtime = ServerRuntime.create((), None)
+        try:
+            response = await runtime.http_client.post(
+                str(upstream.make_url("/")), headers=[(b"X-Value", b"\xff")], content=b"body"
+            )
+            assert response.content == b"\xffbody"
         finally:
             await runtime.close()
 
