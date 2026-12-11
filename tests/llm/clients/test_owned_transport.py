@@ -15,12 +15,15 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from nemoguardrails.exceptions import LLMConnectionError, LLMTimeoutError
+from nemoguardrails.llm.clients._aiohttp import AiohttpModelClient
 from nemoguardrails.llm.clients.openai_compatible import OpenAICompatibleClient
 
 
@@ -204,6 +207,96 @@ async def test_pool_wait_has_separate_deadline(monkeypatch):
         finally:
             release.set()
             await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_retry_backoff_releases_pool_slot(monkeypatch):
+    from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
+
+    monkeypatch.setattr(DEFAULT_CONNECTION_LIMITS, "max_connections", 1)
+    in_backoff, resume = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    async def reply(request):
+        nonlocal attempts
+        if not (await request.json()).get("stream"):
+            return web.json_response({"ok": True})
+        attempts += 1
+        if attempts == 1:
+            return web.Response(status=503, headers={"Retry-After": "7"})
+        return web.Response(body=b'data: {"token":1}\n\ndata: [DONE]\n\n')
+
+    async def backoff(attempt, headers=None):
+        assert attempt == 0 and headers["retry-after"] == "7"
+        in_backoff.set()
+        await resume.wait()
+
+    async with model_server(reply, max_retries=1) as client:
+        monkeypatch.setattr(client, "_sleep_for_retry", backoff)
+        stream = client.stream_chat_completion("test", [])
+        first = asyncio.create_task(anext(stream))
+        try:
+            await asyncio.wait_for(in_backoff.wait(), 2)
+            async with asyncio.timeout(2):
+                assert (await client.chat_completion("test", [])).body == {"ok": True}
+        finally:
+            resume.set()
+            try:
+                assert (await first).body == {"token": 1}
+            finally:
+                await stream.aclose()
+        assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_shutdown_closes_retired_session_after_replacement_failure(monkeypatch):
+    client = AiohttpModelClient(httpx.Timeout(1), proxy=None)
+    retired = Mock(connector=Mock(limit=1), close=AsyncMock())
+    monkeypatch.setattr(client, "_new_session", Mock(side_effect=[retired, ValueError("setup failed")]))
+
+    async def use_session():
+        async with client._session_for_request():
+            pass
+
+    await asyncio.to_thread(asyncio.run, use_session())
+    with pytest.raises(ValueError, match="setup failed"):
+        await use_session()
+    await client.aclose()
+    retired.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_retirement_after_request_cancellation(monkeypatch):
+    client = AiohttpModelClient(httpx.Timeout(1), proxy=None)
+    closing, finish = asyncio.Event(), asyncio.Event()
+
+    async def delayed_close():
+        closing.set()
+        await finish.wait()
+
+    retired = Mock(connector=Mock(limit=1), close=AsyncMock(side_effect=delayed_close))
+    replacement = Mock(connector=Mock(limit=1), close=AsyncMock())
+    monkeypatch.setattr(client, "_new_session", Mock(side_effect=[retired, replacement]))
+
+    async def use_session():
+        async with client._session_for_request():
+            pass
+
+    await asyncio.to_thread(asyncio.run, use_session())
+    request = asyncio.create_task(use_session())
+    await asyncio.wait_for(closing.wait(), 2)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    shutdown = asyncio.create_task(client.aclose())
+    try:
+        await asyncio.sleep(0)
+        assert not shutdown.done()
+    finally:
+        finish.set()
+        await asyncio.wait_for(shutdown, 2)
+    retired.close.assert_awaited_once()
+    replacement.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

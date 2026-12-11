@@ -18,6 +18,7 @@
 import asyncio
 import sys
 from collections.abc import AsyncIterator
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from json import dumps
 from threading import Lock
@@ -100,6 +101,7 @@ class AiohttpModelClient:
             ceil_threshold=float("inf"),
         )
         self._pools: dict[asyncio.AbstractEventLoop, tuple[aiohttp.ClientSession, asyncio.Semaphore]] = {}
+        self._closing: dict[asyncio.AbstractEventLoop, Future[None]] = {}
         self._lock = Lock()
         self.is_closed = False
 
@@ -128,13 +130,13 @@ class AiohttpModelClient:
             with self._lock:
                 if self.is_closed:
                     raise RuntimeError("Cannot send a request with a closed model client.")
-                expired = [self._pools.pop(owner)[0] for owner in list(self._pools) if owner.is_closed()]
+                expired = [owner for owner in self._pools if owner.is_closed()]
                 session = self._new_session()
                 assert session.connector is not None
                 pool = session, asyncio.Semaphore(session.connector.limit)
                 self._pools[loop] = pool
-            for session in expired:
-                await session.close()
+            for owner in expired:
+                await self._close_pool(owner)
         session, slots = pool
         # aiohttp's connect timeout includes connector queueing. Acquire the
         # slot separately so DNS and connection setup get their own budget.
@@ -179,16 +181,40 @@ class AiohttpModelClient:
             response.read()
             return response
 
-    async def aclose(self) -> None:
-        with self._lock:
-            self.is_closed = True
-            pools = self._pools.copy()
-        for loop, (session, _) in pools.items():
+    async def _finish_close(self, loop: asyncio.AbstractEventLoop, session: aiohttp.ClientSession) -> None:
+        try:
             if loop is asyncio.get_running_loop() or loop.is_closed():
                 await session.close()
             elif loop.is_running():
                 await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(session.close(), loop))
             else:
                 await asyncio.to_thread(loop.run_until_complete, session.close())
+        except BaseException:
             with self._lock:
-                self._pools.pop(loop, None)
+                del self._closing[loop]
+            raise
+        with self._lock:
+            del self._pools[loop]
+            del self._closing[loop]
+
+    async def _close_pool(self, loop: asyncio.AbstractEventLoop) -> None:
+        # Retirement and shutdown can meet on different loops. Share one close
+        # attempt, and keep it running if the request that started it is cancelled.
+        with self._lock:
+            pool = self._pools.get(loop)
+            if pool is None:
+                return
+            closing = self._closing.get(loop)
+            if closing is None:
+                closing = asyncio.run_coroutine_threadsafe(
+                    self._finish_close(loop, pool[0]), asyncio.get_running_loop()
+                )
+                self._closing[loop] = closing
+        await asyncio.shield(asyncio.wrap_future(closing))
+
+    async def aclose(self) -> None:
+        with self._lock:
+            self.is_closed = True
+            owners = list(self._pools)
+        for owner in owners:
+            await self._close_pool(owner)

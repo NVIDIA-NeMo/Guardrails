@@ -19,6 +19,7 @@ import logging
 import random
 import warnings
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Any, AsyncGenerator, Dict, Mapping, Optional, cast
 from urllib.parse import urlparse
 
@@ -280,11 +281,13 @@ class BaseClient:
 
     async def _apost_stream(self, path: str, payload: Dict[str, Any]) -> AsyncGenerator[HTTPResponse, None]:
         self._log_post(payload, streaming=True)
-        retries_remaining = self._max_retries
-        retries_attempted = 0
+        retry_headers = None
         ctx = self._error_context()
 
-        while True:
+        for attempt in count():
+            if attempt:
+                await self._sleep_for_retry(attempt - 1, retry_headers)
+            retry_headers = None
             first_yielded = False
             try:
                 async with self._client.stream(
@@ -294,11 +297,9 @@ class BaseClient:
                     headers=self._build_headers(),
                     params=self._custom_query or None,
                 ) as response:
-                    if self._should_retry(response.status_code, response.headers) and retries_remaining > 0:
+                    if self._should_retry(response.status_code, response.headers) and attempt < self._max_retries:
                         await response.aread()
-                        await self._sleep_for_retry(retries_attempted, response.headers)
-                        retries_remaining -= 1
-                        retries_attempted += 1
+                        retry_headers = response.headers
                         continue
 
                     if response.status_code >= 400:
@@ -340,29 +341,17 @@ class BaseClient:
                         yield HTTPResponse(body=parsed, headers=response_headers, status_code=response_status)
                     return
             except (TimeoutError, httpx.TimeoutException) as err:
-                if first_yielded or retries_remaining <= 0:
+                if first_yielded or attempt >= self._max_retries:
                     raise LLMTimeoutError(0, f"Request timed out: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
-                await self._sleep_for_retry(retries_attempted)
-                retries_remaining -= 1
-                retries_attempted += 1
-                continue
             except _CONNECTION_ERRORS as err:
-                if first_yielded or retries_remaining <= 0:
+                if first_yielded or attempt >= self._max_retries:
                     raise LLMConnectionError(0, f"Connection error: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
-                await self._sleep_for_retry(retries_attempted)
-                retries_remaining -= 1
-                retries_attempted += 1
-                continue
             except RuntimeError as err:
                 if not _is_stale_loop_error(err):
                     raise
-                if first_yielded or retries_remaining <= 0:
+                if first_yielded or attempt >= self._max_retries:
                     raise LLMConnectionError(0, f"Stale event loop: {err}", **ctx.as_kwargs()) from err
                 log.warning("Retrying stream after stale event loop binding: %s", err)
-                await self._sleep_for_retry(retries_attempted)
-                retries_remaining -= 1
-                retries_attempted += 1
-                continue
 
     def _check_sse_error(self, parsed: Any, headers: Any, ctx: Optional[ErrorContext] = None) -> None:
         if not isinstance(parsed, dict) or "error" not in parsed:
