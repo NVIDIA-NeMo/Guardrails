@@ -16,7 +16,6 @@
 """LLM Rails entry point."""
 
 import asyncio
-import importlib.util
 import json
 import logging
 import os
@@ -89,10 +88,13 @@ from nemoguardrails.logging.verbose import set_verbose
 from nemoguardrails.patch_asyncio import check_sync_call_from_async_loop
 from nemoguardrails.rails.llm.buffer import get_buffer_strategy
 from nemoguardrails.rails.llm.config import (
+    ADDED_BY_LLMRAILS,
     EmbeddingSearchProvider,
     OutputRailsStreamingConfig,
     RailsConfig,
+    _iorails_only_tool_settings,
 )
+from nemoguardrails.rails.llm.config_hooks import config_py_files, initialize_config_modules, load_config_modules
 from nemoguardrails.rails.llm.options import (
     TOOL_RAIL_TYPES,
     GenerationLog,
@@ -117,28 +119,8 @@ from nemoguardrails.utils import (
 log = logging.getLogger(__name__)
 
 # Set on the default and library flows LLMRails appends to its config, so they can be told from the user's own.
-ADDED_BY_LLMRAILS = "_added_by_llmrails"
 
 _PARALLEL_OUTPUT_RAILS_ACTION = "run_output_rails_in_parallel_streaming"
-
-
-def config_py_files(config: RailsConfig) -> List[str]:
-    """Return the config.py of each directory the config was loaded from or imports, each directory once."""
-    config_paths = list(config.imported_paths.values() if config.imported_paths else [])
-    if config.config_path:
-        config_paths.extend(path.strip() for path in config.config_path.split(",") if path.strip())
-
-    filepaths: List[str] = []
-    seen_config_paths = set()
-    for config_path in config_paths:
-        canonical_path = os.path.realpath(config_path)
-        if canonical_path in seen_config_paths:
-            continue
-        seen_config_paths.add(canonical_path)
-        filepath = os.path.join(config_path, "config.py")
-        if os.path.exists(filepath):
-            filepaths.append(filepath)
-    return filepaths
 
 
 _PARALLEL_OUTPUT_RAILS_PARAM = "output rails"
@@ -406,19 +388,7 @@ class LLMRails(BaseGuardrails):
                 flow_config["is_subflow"] = True
 
         # We check if the configuration or any of the imported ones have config.py modules.
-        config_modules: List[Tuple[Any, str]] = []
-        for filepath in config_py_files(self.config):
-            try:
-                filename = os.path.basename(filepath)
-                spec = importlib.util.spec_from_file_location(filename, filepath)
-                if not spec or not spec.loader:
-                    raise ImportError("Could not create a module loader.")
-
-                config_module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(config_module)
-            except Exception as exc:
-                raise RuntimeError(f"Failed to load configuration module at {filepath}.") from exc
-            config_modules.append((config_module, filepath))
+        config_modules = load_config_modules(config_py_files(self.config))
 
         colang_version_to_runtime: Dict[str, Type[Runtime]] = {
             "1.0": RuntimeV1_0,
@@ -435,12 +405,7 @@ class LLMRails(BaseGuardrails):
         # If we have a config_modules with an `init` function, we call it.
         # We need to call this here because the `init` might register additional
         # LLM providers.
-        for config_module, filepath in config_modules:
-            if hasattr(config_module, "init"):
-                try:
-                    config_module.init(self)
-                except Exception as exc:
-                    raise RuntimeError(f"Failed to initialize configuration module at {filepath}.") from exc
+        initialize_config_modules(config_modules, self)
 
         # If we have a customized embedding model, we'll use it.
         for model in self.config.models:
@@ -2093,16 +2058,6 @@ def _reject_tools(tools: Optional[List[dict]]) -> None:
             "LLMRails check() does not run tool rails, so it does not take tools; "
             "tool_call checks run on the IORails engine only."
         )
-
-
-def _iorails_only_tool_settings(config: RailsConfig) -> List[str]:
-    """The tool rail settings *config* sets that only the IORails engine runs."""
-    settings = []
-    if any(config.rails.tool_call.per_tool.values()):
-        settings.append("rails.tool_call.per_tool")
-    if any(config.rails.tool_result.per_tool.values()):
-        settings.append("rails.tool_result.per_tool")
-    return settings
 
 
 def _reject_tool_rail_types(rail_types: List[RailType]) -> None:

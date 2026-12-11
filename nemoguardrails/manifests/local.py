@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Load application manifests from directories explicitly selected by a file configuration."""
+
+from pathlib import Path
+
+from nemoguardrails.manifests.catalog import RailCatalog, RailManifestRecord
+from nemoguardrails.manifests.manifest import RailDirection, RailManifest
+from nemoguardrails.manifests.registry import default_rail_catalog
+from nemoguardrails.utils import load_config_module
+
+
+class LocalManifestLoader:
+    """Collect paths across config imports before executing each declared manifest once."""
+
+    def __init__(self) -> None:
+        self.files: dict[Path, None] = {}
+        self.config_roots: dict[Path, None] = {}
+
+    def collect(self, raw: dict, source: Path, root: Path) -> None:
+        directories = raw.get("rail_manifest_dirs", [])
+        if not isinstance(directories, list):
+            raise ValueError(f"{source}: rail_manifest_dirs must be a list of relative directories")
+        for entry in directories:
+            if not isinstance(entry, str) or not entry.strip() or Path(entry).is_absolute():
+                raise ValueError(f"{source}: expected a relative manifest directory, got {entry!r}")
+            directory = (source.parent / entry).resolve()
+            if not directory.is_relative_to(root.resolve()) or not directory.is_dir():
+                raise ValueError(f"{source}: manifest directory {entry!r} must exist inside {root}")
+            candidates = [directory / "rail.py", *sorted(directory.glob("*/rail.py"))]
+            files = [file.resolve() for file in candidates if file.is_file()]
+            if not files:
+                raise ValueError(f"{source}: no rail.py manifests in {directory}")
+            for file in files:
+                if not file.is_relative_to(directory):
+                    raise ValueError(f"Manifest {file} is outside {directory}")
+                self.files[file] = None
+
+    def load(self) -> tuple[RailManifestRecord, ...]:
+        records = []
+        for path in self.files:
+            try:
+                manifest = getattr(load_config_module(path), "RAIL", None)
+            except Exception as exc:
+                raise ValueError(f"Failed to load rail manifest {path}") from exc
+            if not isinstance(manifest, RailManifest):
+                raise ValueError(f"{path} must define RAIL as a RailManifest")
+            for surface in manifest.surfaces:
+                if surface.direction not in (
+                    RailDirection.INPUT,
+                    RailDirection.OUTPUT,
+                    RailDirection.TOOL_CALL,
+                    RailDirection.TOOL_RESULT,
+                ):
+                    raise ValueError(f"{path}: unsupported local rail direction {surface.direction.value!r}")
+            records.append(RailManifestRecord(manifest.model_copy(update={"origin": str(path)}), str(path)))
+        return tuple(records)
+
+
+class ApplicationRails:
+    """Validated manifest metadata shared by engines using this configuration."""
+
+    def __init__(self, records: tuple[RailManifestRecord, ...]) -> None:
+        self.records = records
+        self.catalog = RailCatalog((*default_rail_catalog().records.values(), *records))
+        self.surfaces = {
+            (surface.direction, surface.name): surface for record in records for surface in record.manifest.surfaces
+        }

@@ -21,14 +21,15 @@ automatically based on config) and provides a streamlined API for generating
 LLM responses with programmable guardrails.
 """
 
+from __future__ import annotations
+
 import logging
 import warnings
-from typing import Any, AsyncIterator, Callable, List, Optional, Tuple, Type, Union, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, List, Optional, Tuple, Type, Union, cast
 
 from typing_extensions import Self
 
 from nemoguardrails.base_guardrails import BaseGuardrails
-from nemoguardrails.colang.runtime import Runtime
 from nemoguardrails.colang.v2_x.runtime.flows import State
 from nemoguardrails.deprecation import warn_at_caller_outside_package
 from nemoguardrails.embeddings.index import EmbeddingsIndex
@@ -37,15 +38,15 @@ from nemoguardrails.guardrails import configure_logging
 from nemoguardrails.guardrails.guardrails_types import LLMMessages
 from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
 from nemoguardrails.logging.explain import ExplainInfo
-from nemoguardrails.rails.llm.config import RailsConfig
-from nemoguardrails.rails.llm.llmrails import (
-    ADDED_BY_LLMRAILS,
-    LLMRails,
-    _iorails_only_tool_settings,
-    config_py_files,
-)
+from nemoguardrails.rails.llm.config import ADDED_BY_LLMRAILS, RailsConfig, _iorails_only_tool_settings
+from nemoguardrails.rails.llm.config_hooks import config_py_files
 from nemoguardrails.rails.llm.options import GenerationOptions, GenerationResponse, RailsResult, RailType
 from nemoguardrails.types import LLMModel, ToolCallChunk, ToolCallDeltaChunk
+
+if TYPE_CHECKING:
+    from nemoguardrails.colang.runtime import Runtime
+    from nemoguardrails.rails.llm.llmrails import LLMRails
+
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +74,8 @@ def _how_to_keep_ignored_parts(config: RailsConfig) -> str:
         return (
             "LLMRails uses all of it but does not run this config's per-tool rails, so no engine runs the whole config."
         )
+    if config.selects_application_rail():
+        return "LLMRails requires a Colang flow for each application rail."
     return "Guardrails(config, use_iorails=False) runs the LLMRails engine, which uses all of it."
 
 
@@ -82,7 +85,7 @@ def _parts_iorails_ignores(config: RailsConfig) -> List[str]:
         ignored_parts.append(_IGNORED_DIALOG_FLOWS)
     if _has_custom_refusal_message(config):
         ignored_parts.append(_IGNORED_REFUSAL_MESSAGE)
-    if config_py_files(config):
+    if not config.iorails_hook_files() and config_py_files(config):
         ignored_parts.append(_IGNORED_CONFIG_PY)
     return ignored_parts
 
@@ -127,7 +130,7 @@ class Guardrails(BaseGuardrails):
         (``rails.tool_call.per_tool`` / ``rails.tool_result.per_tool``) always raises
         instead of falling back, since LLMRails does not run them at all.
         When IORails runs the config, a ``UserWarning`` names the parts of it that IORails ignores:
-        Colang flows, a custom refusal message, and ``config.py``.
+        Colang flows, a custom refusal message, and unused ``config.py`` hooks.
 
         ``verbose=True`` also routes this package's logs to stderr through ``configure_logging``;
         without it, handlers, levels and formatting are left to the calling application.
@@ -148,6 +151,8 @@ class Guardrails(BaseGuardrails):
                 self._rails_engine = IORails(config, llm=llm)
                 self.use_iorails_engine = True
             else:
+                if config.selects_application_rail():
+                    raise ValueError(f"IORails cannot run the configured application rail: {fallback_reason}")
                 if config.rails.tool_call.per_tool or config.rails.tool_result.per_tool:
                     raise ValueError(
                         f"IORails cannot be used: {fallback_reason}. Configured per-tool rails "
@@ -162,9 +167,13 @@ class Guardrails(BaseGuardrails):
                 if require_iorails:
                     raise ValueError(message)
                 log.warning(message)
+                from nemoguardrails.rails.llm.llmrails import LLMRails
+
                 self._rails_engine = LLMRails(config, llm, verbose)
                 self.use_iorails_engine = False
         else:
+            from nemoguardrails.rails.llm.llmrails import LLMRails
+
             self._rails_engine = LLMRails(config, llm, verbose)
             self.use_iorails_engine = False
 
@@ -181,7 +190,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             return self.rails_engine.engine_registry.main_model
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.llm
 
     @property
@@ -190,7 +199,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support runtime attribute access")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.runtime
 
     @property
@@ -209,7 +218,7 @@ class Guardrails(BaseGuardrails):
             DeprecationWarning,
             stacklevel=2,
         )
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails._explain_info
 
     @explain_info.setter
@@ -224,7 +233,7 @@ class Guardrails(BaseGuardrails):
             DeprecationWarning,
             stacklevel=2,
         )
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails._explain_info = value
 
     @property
@@ -237,7 +246,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support passthrough_fn attribute access")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.passthrough_fn
 
     @passthrough_fn.setter
@@ -245,7 +254,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support passthrough_fn attribute access")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.passthrough_fn = fn
 
     @property
@@ -329,7 +338,7 @@ class Guardrails(BaseGuardrails):
             )
             return _with_startup(lambda: iterator)
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return _with_startup(lambda: llmrails.stream_async(messages=stream_messages, **kwargs))
 
     def explain(self) -> ExplainInfo:
@@ -341,7 +350,7 @@ class Guardrails(BaseGuardrails):
             raise NotImplementedError("IORails doesn't support explain()")
 
         # self.rails_engine must be LLMRails since we raise above if we're using IORails
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.explain()
 
     def update_llm(self, llm: LLMModel) -> None:
@@ -352,7 +361,7 @@ class Guardrails(BaseGuardrails):
             raise NotImplementedError("IORails doesn't support update_llm()")
 
         # self.rails_engine must be LLMRails since we raise above if we're using IORails
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.update_llm(llm)
 
     @property
@@ -368,7 +377,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             return {}
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.events_history_cache
 
     @events_history_cache.setter
@@ -376,7 +385,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             return
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.events_history_cache = value
 
     async def generate_events_async(self, events: List[dict]) -> List[dict]:
@@ -386,7 +395,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support generate_events_async()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return await llmrails.generate_events_async(events)
 
     def generate_events(self, events: List[dict]) -> List[dict]:
@@ -396,7 +405,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support generate_events()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.generate_events(events)
 
     async def process_events_async(
@@ -411,7 +420,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support process_events_async()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return await llmrails.process_events_async(events, state, blocking)
 
     def process_events(
@@ -426,7 +435,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support process_events()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.process_events(events, state, blocking)
 
     async def check_async(
@@ -455,25 +464,13 @@ class Guardrails(BaseGuardrails):
         return self.rails_engine.check(messages, rail_types=rail_types, tools=tools)
 
     def register_action(self, action: Callable, name: Optional[str] = None) -> Self:
-        """Register a custom action for the rails configuration.
-        Only supported for LLMRails. Returns self so calls can be chained.
-        """
-        if isinstance(self.rails_engine, IORails):
-            raise NotImplementedError("IORails doesn't support register_action()")
-
-        llmrails = cast(LLMRails, self.rails_engine)
-        llmrails.register_action(action, name)
+        """Register a Python action and return the facade for chaining."""
+        self.rails_engine.register_action(action, name)
         return self
 
     def register_action_param(self, name: str, value: Any) -> Self:
-        """Register a custom action parameter.
-        Only supported for LLMRails. Returns self so calls can be chained.
-        """
-        if isinstance(self.rails_engine, IORails):
-            raise NotImplementedError("IORails doesn't support register_action_param()")
-
-        llmrails = cast(LLMRails, self.rails_engine)
-        llmrails.register_action_param(name, value)
+        """Register a named action argument and return the facade for chaining."""
+        self.rails_engine.register_action_param(name, value)
         return self
 
     def register_filter(self, filter_fn: Callable, name: Optional[str] = None) -> Self:
@@ -483,7 +480,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_filter()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_filter(filter_fn, name)
         return self
 
@@ -494,7 +491,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_output_parser()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_output_parser(output_parser, name)
         return self
 
@@ -505,7 +502,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_prompt_context()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_prompt_context(name, value_or_fn)
         return self
 
@@ -516,7 +513,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_embedding_search_provider()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_embedding_search_provider(name, cls)
         return self
 
@@ -527,22 +524,31 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_embedding_provider()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_embedding_provider(cls, name)
         return self
 
     def __getstate__(self):
         """Pickle support: preserve config, verbose, and use_iorails so the rebuilt
-        instance lands on the same engine. The llm is dropped (matches LLMRails).
+        instance lands on the same engine. File-backed application manifests and their
+        config hooks are reloaded. Embedded registrations and the injected llm are instance-local.
         """
-        return {"config": self.config, "verbose": self.verbose, "use_iorails": self.use_iorails_engine}
+        state = {"verbose": self.verbose, "use_iorails": self.use_iorails_engine}
+        if self.config.application_rails and self.config.config_path:
+            return {**state, "config_paths": self.config.config_path.split(",")}
+        return {**state, "config": self.config}
 
     def __setstate__(self, state):
         """Pickle support: rebuild from config + verbose + use_iorails. Older
         pickles missing these keys default to False/True respectively for
         backwards compatibility.
         """
-        if state["config"].config_path:
+        if "config_paths" in state:
+            first, *others = state["config_paths"]
+            config = RailsConfig.from_path(first)
+            for path in others:
+                config += RailsConfig.from_path(path)
+        elif state["config"].config_path:
             config = RailsConfig.from_path(state["config"].config_path)
         else:
             config = state["config"]

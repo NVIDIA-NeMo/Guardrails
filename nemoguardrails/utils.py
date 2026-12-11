@@ -17,6 +17,7 @@ import dataclasses
 import fnmatch
 import hashlib
 import importlib.resources as pkg_resources
+import importlib.util
 import json
 import os
 import random
@@ -27,6 +28,7 @@ from collections import namedtuple
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Dict, Optional, Set, Tuple
 
 import yaml
@@ -39,6 +41,16 @@ secure_random = random.SystemRandom()
 
 _FIRST_CAP_PATTERN = re.compile("(.)([A-Z][a-z0-9]+)")
 _ALL_CAP_PATTERN = re.compile("([a-z0-9])([A-Z])")
+
+
+def load_config_module(path: Path) -> ModuleType:
+    """Execute a trusted configuration module without modifying the process import path."""
+    spec = importlib.util.spec_from_file_location(path.name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create a module loader for {path}.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def init_random_seed(seed: int) -> None:

@@ -19,11 +19,14 @@ from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional, TypeAlias
+from typing import TYPE_CHECKING, Any, Optional, TypeAlias
 
 from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.rails.llm.options import MAX_QUOTED_IDENTITY_LENGTH, ToolViolation
 from nemoguardrails.types import LLMResponse, UsageInfo
+
+if TYPE_CHECKING:
+    from nemoguardrails.logging.explain import LLMCallInfo
 
 # LLMMessage can contain role/content, plus optional tool_calls / tool_call_id / name; content may be None
 LLMMessage: TypeAlias = dict[str, Any]
@@ -68,11 +71,8 @@ class RailDirection(Enum):
 class RailCallRecord:
     """One rail's execution record, carried on RailResult for GenerationLog synthesis.
 
-    Captures what a single rail did — its verdict and the (at most one) model call it
-    made — as engine-neutral data. IORails maps a ``RailCallRecord`` to an
-    ``ActivatedRail`` (with a single synthetic ``ExecutedAction`` and ``LLMCallInfo``);
-    the raw ``usage``/timing is kept here so this module stays free of the pydantic
-    ``GenerationLog`` types. Tool rails that make no model call leave ``usage`` None.
+    A rail carries its instrumented model calls in order. Generation and tool checks
+    can also supply a single model call through the usage and timing fields below.
     """
 
     flow: str
@@ -92,6 +92,7 @@ class RailCallRecord:
     finished_at: Optional[float] = None
     duration: Optional[float] = None
     tool_name: Optional[str] = None
+    llm_calls: tuple["LLMCallInfo", ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
