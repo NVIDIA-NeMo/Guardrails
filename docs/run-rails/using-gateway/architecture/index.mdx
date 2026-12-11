@@ -55,7 +55,7 @@ flowchart TB
     Access["Host application or ingress gateway: inbound access controls"]
     Proxy["NeMo Guardrails Gateway: provider HTTP forwarding and configured inspection"]
     Upstream["Inference service or model gateway: answer generation"]
-    Services["Optional configured checking services"]
+    Services["Guardrail models / services (optional)"]
     Client -->|"Provider API request"| Access
     Access -->|"Authorized request"| Proxy
     Proxy -->|"Inference<br/>request"| Upstream
