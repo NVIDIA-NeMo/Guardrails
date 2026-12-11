@@ -467,6 +467,22 @@ def test_model_connection_validation(parameters):
         ModelRuntime(_config(model=model).models)
 
 
+@pytest.mark.parametrize("engine", ["system_one", "openai_decisions"])
+@pytest.mark.parametrize(
+    "options,error",
+    [
+        ({"max_attempt": 2}, "Extra inputs are not permitted"),
+        ({"extra_body": {"questions": []}}, "reserved request or transport option"),
+        ({"extra_body": {"api_key": "placeholder"}}, "reserved request or transport option"),
+        ({"extra_body": {"timeout": 1}}, "reserved request or transport option"),
+    ],
+)
+def test_decision_parameters_reject_unknown_and_misplaced_options(engine, options, error):
+    model = {**MODEL_CONFIG, "engine": engine, "parameters": {"base_url": "https://example.org", **options}}
+    with pytest.raises(ValidationError, match=error):
+        ModelRuntime(_config(model=model).models)
+
+
 def test_config_exports_and_no_implicit_configuration():
     assert build_config_spec().exports == {
         "DecisionModelConfig": DecisionModelConfig,
@@ -879,7 +895,7 @@ async def test_streaming_decision_rail_runs_alongside_custom_action_with_explici
 async def test_configured_decision_protocols(engine, input_format, route, base_url, api_root):
     model = deepcopy(MODEL_CONFIG)
     model.pop("api_key_env_var")
-    model.update(engine=engine, parameters={"base_url": base_url, "temperature": 0})
+    model.update(engine=engine, parameters={"base_url": base_url, "timeout": 0.01, "extra_body": {"temperature": 0}})
     if input_format:
         model["parameters"]["input_format"] = input_format
     config = _config(model=model)
@@ -901,7 +917,8 @@ async def test_configured_decision_protocols(engine, input_format, route, base_u
     body = request.json
     assert body["temperature"] == 0
     assert "Authorization" not in request.headers
-    assert request.timeout == 10
+    assert request.timeout == 0.01
+    assert "timeout" not in body
     if input_format == "text":
         assert json.loads(body["input"]) == state
     elif input_format == "input_json":

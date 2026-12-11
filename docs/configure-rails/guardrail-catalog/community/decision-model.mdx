@@ -132,7 +132,7 @@ The selected `models` entry requires a supported `engine`, a `type` distinct fro
 | `parameters.timeout` | `10.0` | Positive, finite per-request timeout in seconds. |
 | `parameters.verify_ssl` | `true` | Verify the TLS certificate. Disabling it logs a warning and uses a call-scoped client instead of the shared verifying client. |
 
-Additional provider parameters are forwarded in the request body. The adapter owns `model`, `questions`, and the message state. Set credentials with `api_key_env_var`.
+Put provider-specific request fields in `parameters.extra_body`. The adapter forwards those fields at the top level of the JSON request. Put connection settings such as `timeout` directly under `parameters`. Unknown settings there raise a configuration error. The adapter owns `model`, `questions`, and the message state. Set credentials with `api_key_env_var`.
 
 The base URL must use HTTP or HTTPS. Authentication requires HTTPS. Use `verify_ssl: false` only for certificates you trust on an internal service.
 

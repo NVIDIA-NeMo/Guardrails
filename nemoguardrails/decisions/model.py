@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from nemoguardrails.decisions.request import DecisionModelError, post_decision
 from nemoguardrails.decisions.types import Answer, ChoiceAnswer, ChoiceQuestion, NoulAnswer, Question
@@ -42,10 +42,11 @@ class DecisionModelConfigurationError(InvalidModelConfigurationError):
 class DecisionParameters(BaseModel):
     """Connection settings for one deployment. Extra provider options go in the request body."""
 
-    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     base_url: str = Field(min_length=1)
     timeout: float = Field(default=10.0, gt=0, allow_inf_nan=False)
     verify_ssl: bool = True
+    extra_body: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("base_url")
     @classmethod
@@ -69,10 +70,16 @@ class DecisionParameters(BaseModel):
             raise ValueError("base_url must be an absolute http(s) URL without credentials, query, or fragment")
         return value
 
-    @model_validator(mode="after")
-    def validate_body_options(self):
+    @field_validator("extra_body")
+    @classmethod
+    def _validate_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:
         reserved = {
             "api_key",
+            "api_key_env_var",
+            "base_url",
+            "timeout",
+            "verify_ssl",
+            "extra_body",
             "model",
             "model_name",
             "state",
@@ -84,9 +91,9 @@ class DecisionParameters(BaseModel):
             "timeout_connect",
             "input_format",
         }
-        if reserved.intersection(self.model_extra or {}):
+        if reserved.intersection(value):
             raise ValueError("Decision model parameters contain a reserved request or transport option.")
-        return self
+        return value
 
 
 class OpenAIDecisionParameters(DecisionParameters):
@@ -135,7 +142,7 @@ class DecisionModel(ABC):
                 raise DecisionModelConfigurationError(
                     "The configured decision model API-key environment variable is unset."
                 )
-        payload = {**(self.parameters.model_extra or {}), "model": self.model, **self._payload(name, question, state)}
+        payload = {**self.parameters.extra_body, "model": self.model, **self._payload(name, question, state)}
         body = await post_decision(
             self.url, payload, api_key, http_client, self.parameters.timeout, self.parameters.verify_ssl
         )
