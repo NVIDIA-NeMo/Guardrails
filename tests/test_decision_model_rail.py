@@ -850,7 +850,7 @@ async def test_colang_1_streaming_checks_each_window_with_configured_decision_mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("parallel", [False, True])
-async def test_streaming_decision_rail_runs_alongside_custom_action_with_explicit_parameters(parallel, monkeypatch):
+async def test_streaming_passes_registered_http_client_only_to_actions_that_accept_it(parallel, httpx_mock):
     data = _config(direction="output").model_dump(exclude_unset=True)
     output = data["rails"]["output"]
     output["flows"].insert(0, "capture output")
@@ -867,16 +867,19 @@ async def test_streaming_decision_rail_runs_alongside_custom_action_with_explici
         return RailOutcome.allow()
 
     app.register_action(capture_output, name="capture_output")
-    decide = AsyncMock(return_value=NoulAnswer(0.1))
-    monkeypatch.setattr(SystemOneModel, "decide", decide)
 
     async def reply():
         yield "Hello"
 
-    assert [chunk async for chunk in app.stream_async(generator=reply())] == ["Hello"]
+    with RecordedHTTPResponses() as http:
+        http.post(SYSTEMONE_ENDPOINT, payload=_answers(harmful_content=0.1))
+        app.register_action_param("http_client", http.client)
+        assert [chunk async for chunk in app.stream_async(generator=reply())] == ["Hello"]
+
     assert seen == ["Hello"]
-    decide.assert_awaited_once()
-    assert decide.await_args.kwargs["state"] == {"bot_message": "Hello"}
+    (request,) = http.client.requests
+    assert request.json["state"] == {"bot_message": "Hello"}
+    assert not httpx_mock.get_requests()
 
 
 @pytest.mark.asyncio

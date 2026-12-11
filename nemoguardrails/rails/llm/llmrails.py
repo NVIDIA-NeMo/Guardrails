@@ -1893,12 +1893,16 @@ class LLMRails(BaseGuardrails):
                     value = context_params.get(value[1:], value)
                 resolved_action_params[key] = value
 
-            if decision_models := self.runtime.registered_action_params.get("decision_models"):
+            decision_models = self.runtime.registered_action_params.get("decision_models")
+            http_client = self.runtime.registered_action_params.get("http_client")
+            if decision_models or http_client is not None:
                 fn = self.runtime.action_dispatcher.get_action(action_name)
-                if (inspect.isfunction(fn) or inspect.ismethod(fn)) and "decision_models" in inspect.signature(
-                    fn
-                ).parameters:
-                    resolved_action_params["decision_models"] = decision_models
+                if inspect.isfunction(fn) or inspect.ismethod(fn):
+                    parameters = inspect.signature(fn).parameters
+                    if decision_models and "decision_models" in parameters:
+                        resolved_action_params["decision_models"] = decision_models
+                    if http_client is not None and "http_client" in parameters:
+                        resolved_action_params["http_client"] = http_client
 
             return {
                 # TODO:: are there other context variables that need to be passed?
