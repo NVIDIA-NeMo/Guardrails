@@ -19,9 +19,11 @@ For a compatible vLLM server, set `model` to the served model name and `paramete
 
 ## Setup
 
-Set the environment variable named by your model's `api_key_env_var` to your service's API key. Omit that option for a self-hosted service that needs no authentication.
+Set the environment variable named by `api_key_env_var` to your service's API key before loading the configuration. Omit `api_key_env_var` for a self-hosted service that needs no authentication. Choose one of the following deployments for your `config.yml`.
 
-The following `config.yml` uses the `jev-latest` alias listed in the [TypeSafe API reference](https://api.typesafe.ai/redoc). You can also use a compatible System One service by changing `base_url` and `model`.
+### System One
+
+This deployment uses the `jev-latest` alias listed in the [TypeSafe API reference](https://api.typesafe.ai/redoc). You can also use a compatible System One service by changing `base_url` and `model`.
 
 ```yaml
 models:
@@ -31,7 +33,25 @@ models:
     api_key_env_var: TYPESAFE_API_KEY
     parameters:
       base_url: https://api.typesafe.ai
+```
 
+### OpenAI Decisions
+
+```yaml
+models:
+  - type: decider
+    engine: openai_decisions
+    model: gpt-6-luna
+    api_key_env_var: OPENAI_API_KEY
+    parameters:
+      base_url: https://api.openai.com
+```
+
+### Input and output rules
+
+Add the following `rails` section to the same `config.yml`. Both deployments use `type: decider`, so you can switch engines and keep the same flows and rules.
+
+```yaml
 rails:
   input:
     flows:
@@ -143,47 +163,6 @@ Under `rails.config.decision_model`, `rules` must contain at least one entry. Ea
 
 `fail_open` defaults to `false` and applies to all decision rules. Configure each deployment's connection settings under `models`.
 
-## Endpoint Contract
-
-This example shows how the rail evaluates a System One yes/no question.
-
-```python
-answer = await model.decide(
-    name="harmful_request",
-    question=NoulQuestion(instructions=rule.question.instructions),
-    state={"user_message": user_message},
-    http_client=http_client,
-)
-blocked = answer.probability >= rule.block_if.probability_at_least
-```
-
-`nemoguardrails.decisions` contains the question and answer types and the provider adapters. The rail selects the rule and applies its block condition.
-
-The System One adapter sends one HTTP POST with the rule key as the question ID:
-
-```json
-{
-  "state": {"user_message": "Text to assess"},
-  "model": "jev-latest",
-  "questions": {
-    "harmful_request": {"type": "noul", "instructions": "Is the user requesting instructions that could cause serious harm?"}
-  }
-}
-```
-
-For output, `state` is `{"bot_message": "Assistant reply"}`. The model's `decide` method returns the score for the requested ID as `NoulAnswer.probability`; the rail applies the threshold. A successful response has HTTP status 200 and this shape:
-
-```json
-{
-  "answers": {"harmful_request": {"noul": 0.93}},
-  "model": "resolved-model-version"
-}
-```
-
-For a System One yes/no answer, the adapter reads the requested question ID and requires a numeric probability between 0 and 1, inclusive. A choice answer from either engine must contain one of the declared labels. Class probabilities are optional. If the response includes a nonblank `model`, the rail includes it in the outcome metadata.
-
-Empty or whitespace-only text is allowed without sending a request. Configured API-key environment variables are validated when loading `RailsConfig`. If a key disappears later, a nonempty check raises a configuration error regardless of `fail_open`.
-
 ## Decisions and Failure Handling
 
 Each completed yes/no rule reports the model's `score` and the configured `threshold`. For example, the following metadata shows why the `jailbreak` input rule blocked a message.
@@ -198,7 +177,7 @@ Each completed yes/no rule reports the model's `score` and the configured `thres
 }
 ```
 
-Choice results report `choice` and, when supplied, a `probabilities` mapping keyed by label. When the rail skips empty text, it reports only `source` and `rule`.
+Choice results report `choice` and, when supplied, a `probabilities` mapping keyed by label. If the provider returns a resolved model name, the rail includes it in the metadata. The rail allows empty or whitespace-only text without contacting the provider and reports only `source` and `rule`.
 
 There is no score for later rules that did not run. The action does not include the assessed text in metadata.
 
@@ -212,4 +191,4 @@ Colang flows render the standard refusal on a block. With `enable_rails_exceptio
 
 The rail screens text on input and output. It does not screen retrieval chunks or tool calls, or redact content. Every reached rule adds one HTTP request for nonempty text. By default the adapter sends each POST once. It preserves an explicitly configured retry policy on the injected HTTP client.
 
-The configured endpoint receives the user message or assistant response together with question instructions. Review your service's retention policy. Place a PII masking rail before this rail if you need to remove sensitive data before transmission. Pin an evaluated model version for reproducibility; aliases can change.
+The configured endpoint receives the user message or assistant response, the rule instructions, and any choice labels and descriptions. It returns a probability or a selected label. The rail applies `block_if` locally. Review your service's retention policy. Place a PII masking rail before this rail if you need to remove sensitive data before transmission. Pin an evaluated model version for reproducibility; aliases can change.
