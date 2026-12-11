@@ -29,7 +29,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 
-from nemoguardrails.exceptions import StreamingCapacityExceededError
+from nemoguardrails.exceptions import LLMConnectionError, LLMServerError, StreamingCapacityExceededError
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.guardrails.guardrails_types import REQUEST_ID_HEX_CHARS, RailResult, get_request_id
 from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails
@@ -2457,3 +2457,139 @@ class TestStreamingContentCaptureJsonFormat:
         span = _main_llm_span(exporter.get_finished_spans())
         outputs = json.loads(span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
         assert outputs[0]["parts"][0]["content"] == delivered
+
+
+def _make_speculative_streaming_tracing_config():
+    """Input-only streaming + tracing + metrics, with speculation enabled."""
+    cfg = copy.deepcopy(_INPUT_ONLY_STREAMING_TRACING_CONFIG)
+    cfg["rails"]["input"] = {**cfg["rails"]["input"], "speculative_generation": True}
+    return cfg
+
+
+@pytest_asyncio.fixture
+async def iorails_speculative_streaming_tracing(tracer_from_provider):
+    """Speculative streaming (input rails only) + tracing + metrics enabled."""
+    with patch.object(telemetry, "_tracer", tracer_from_provider):
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
+            config = RailsConfig.from_content(config=_make_speculative_streaming_tracing_config())
+            iorails = IORails(config)
+        async with iorails:
+            yield iorails
+
+
+@pytest_asyncio.fixture
+async def iorails_speculative_streaming_small_buffer_tracing(tracer_from_provider):
+    """Speculative streaming with a 2-chunk release buffer + tracing + metrics enabled."""
+    cfg = _make_speculative_streaming_tracing_config()
+    cfg["rails"]["input"]["speculative_max_buffered_chunks"] = 2
+    with patch.object(telemetry, "_tracer", tracer_from_provider):
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
+            iorails = IORails(RailsConfig.from_content(config=cfg))
+        async with iorails:
+            yield iorails
+
+
+class TestSpeculativeStreamingRailErrorTelemetry:
+    """Speculative streaming counts rail failures as it does without speculation."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
+    async def test_rail_exception_emits_errors_counter_not_blocked(
+        self, iorails_speculative_streaming_tracing, metric_reader, failing_rail
+    ):
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        setattr(iorails.rails_manager, failing_rail, AsyncMock(side_effect=RuntimeError("rail down")))
+
+        chunks = [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+        assert any(json.loads(c)["error"]["type"] == "generation_error" for c in chunks if c.startswith('{"error"'))
+
+        points = collect_metric_points(metric_reader)
+        assert points["guardrails.requests.errors"][0].value == 1
+        assert points["guardrails.requests.errors"][0].attributes["error.type"] == "RuntimeError"
+        # The finding itself: a rail outage must never be counted as a block.
+        assert "guardrails.requests.blocked" not in points
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
+    async def test_rail_exception_marks_request_span_error(
+        self, iorails_speculative_streaming_tracing, exporter, failing_rail
+    ):
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        setattr(iorails.rails_manager, failing_rail, AsyncMock(side_effect=RuntimeError("rail down")))
+
+        [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        span = _request_span(exporter.get_finished_spans())
+        assert span.status.status_code == StatusCode.ERROR
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "make_exc, counted, not_counted",
+        [
+            (
+                lambda: LLMConnectionError(0, "Connection refused"),
+                "guardrails.requests.blocked",
+                "guardrails.requests.errors",
+            ),
+            (
+                lambda: LLMServerError(503, "upstream down"),
+                "guardrails.requests.errors",
+                "guardrails.requests.blocked",
+            ),
+        ],
+        ids=["fails-closed", "http-status"],
+    )
+    async def test_rail_model_failure_counts_as_without_speculation(
+        self, iorails_speculative_streaming_tracing, metric_reader, make_exc, counted, not_counted
+    ):
+        """A rail that fails closed counts as a block, and an HTTP error status from its model counts as an error."""
+        from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
+
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        for name, engine in iorails.engine_registry.llms.items():
+            if isinstance(engine, InstrumentedLLMModel) and name != "main":
+                engine.wrapped_model.generate_async = AsyncMock(side_effect=make_exc())
+
+        [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        points = collect_metric_points(metric_reader)
+        assert points[counted][0].value == 1
+        assert not_counted not in points
+
+    @pytest.mark.asyncio
+    async def test_buffer_overflow_counts_as_an_error(
+        self, iorails_speculative_streaming_small_buffer_tracing, metric_reader
+    ):
+        """A release-buffer overflow counts as an error of its own type, not a block."""
+        iorails = iorails_speculative_streaming_small_buffer_tracing
+        _stub_deep_streaming_pipeline(iorails)
+
+        async def _input_never_decides(messages, *, enabled=True):
+            await asyncio.Event().wait()
+
+        iorails.rails_manager.is_input_safe = _input_never_decides
+
+        async def _drain():
+            return [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        await asyncio.wait_for(_drain(), timeout=3.0)
+
+        points = collect_metric_points(metric_reader)
+        assert points["guardrails.requests.errors"][0].attributes["error.type"] == "SpeculationBufferOverflowError"
+        assert "guardrails.requests.blocked" not in points
+
+    @pytest.mark.asyncio
+    async def test_rail_block_still_counts_as_blocked(self, iorails_speculative_streaming_tracing, metric_reader):
+        """The complement: a genuine refusal keeps the blocked counter."""
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.block(reason="unsafe"))
+
+        [c async for c in iorails.stream_async([{"role": "user", "content": "bad"}])]
+
+        points = collect_metric_points(metric_reader)
+        assert points["guardrails.requests.blocked"][0].value == 1
+        assert "guardrails.requests.errors" not in points
