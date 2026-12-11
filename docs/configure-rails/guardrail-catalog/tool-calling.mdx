@@ -131,14 +131,12 @@ config = RailsConfig.from_path("./config")
 rails = Guardrails(config)
 ```
 
-If the configuration is not IORails-compatible, the `Guardrails` facade falls back to `LLMRails` and logs a warning.
-Pass `require_iorails=True` to raise instead of falling back.
-A configuration is IORails-compatible only when it uses Colang version `1.0`, declares no custom `llm` argument, and uses only IORails-supported rails and flows.
+Pass `require_iorails=True` to require IORails when constructing `Guardrails`. For the conditions that select the engine, see [Engine Feature Support](/reference/engine-feature-support).
 
 ## Configure the Rails
 
 Add the tool-calling flows to your `config.yml`.
-When you use IORails, each `tool_*` section accepts only its own built-in flow name:
+To run structural validation on every tool, select the built-in flow for each direction.
 
 ```yaml
 models:
@@ -158,22 +156,24 @@ rails:
 You can enable either rail independently.
 To validate only the model's tool calls, configure `rails.tool_call` and leave `rails.tool_result` empty.
 
+To restrict the arguments or results of one named tool, select custom rails under `tool_call.per_tool` or `tool_result.per_tool`. See [Check Tool Call Arguments and Tool Results](/configure-guardrails/custom-rails#check-tool-call-arguments-and-tool-results).
+
 <Note>
     `rails.tool_output` and `rails.tool_input` are deprecated aliases for
     `rails.tool_call` and `rails.tool_result`, respectively.
 </Note>
 
 <Warning>
-    The IORails flow names are fixed and direction-specific. `rails.tool_call`
-    accepts only `tool call validation`, and `rails.tool_result` accepts only
+    The global IORails flow names are fixed and direction-specific. `rails.tool_call.flows`
+    accepts only `tool call validation`, and `rails.tool_result.flows` accepts only
     `tool result validation`. A misdirected, unknown, or duplicated tool flow name
     makes the configuration ineligible for IORails: the `Guardrails` facade
     silently falls back to `LLMRails`, and none of the IORails tool rails run. A
     typo in a flow name disables the tool rails you configured, with only a log
     warning to signal it. Pass `require_iorails=True` to the `Guardrails`
     constructor to raise instead of falling back silently. A configuration
-    with `per_tool` rails always raises instead of falling back, and `LLMRails`
-    issues a `UserWarning` when it loads one, because it does not run them.
+    that selects a rail from a local manifest or configures `per_tool` rails raises instead of falling back, and `LLMRails`
+    issues a `UserWarning` when it loads `per_tool` rails, because it skips those checks.
 </Warning>
 
 <Note>

@@ -224,6 +224,9 @@ navigation:
               - page: Zscaler AI Guard
                 path: configure-rails/guardrail-catalog/community/zscaler-aiguard.mdx
                 slug: zscaler-aiguard
+      - page: Write a Custom Rail in Python
+        path: configure-rails/custom-rails.mdx
+        slug: custom-rails
       - section: Custom Actions
         path: configure-rails/actions/index.mdx
         slug: actions

@@ -1,13 +1,13 @@
 ---
 title: "Rail Manifest Reference"
 sidebar-title: "Rail Manifests"
-description: "Declare built-in rail metadata, configuration, actions, flows, surfaces, requirements, and privacy behavior."
+description: "Declare a rail’s configuration, actions, flows, surfaces, requirements, and privacy behavior."
 keywords: ["rail manifest", "RailManifest", "rail catalog", "rail surfaces", "action manifest"]
 content:
   type: "reference"
 ---
 
-A rail manifest is the versioned, declarative contract for a built-in rail under `nemoguardrails/library`. It identifies the rail, describes its configuration and dependencies, declares its actions and Colang flows, and exposes action-backed input, output, or retrieval surfaces.
+A rail manifest declares a rail's name, where it can run, and which Python action implements it. The NVIDIA NeMo Guardrails library ships manifests for its built-in rails. You can also declare a manifest in your application's configuration. For a runnable example, see [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
 
 The manifest keeps discovery separate from execution. Import references remain strings until the runtime needs the corresponding configuration factory or action. This lets the catalog inspect a rail without eagerly importing its optional integration dependencies.
 
@@ -25,7 +25,7 @@ nemoguardrails/library/example_rail/
 └── rail_config.py
 ```
 
-Only `rail.py` and `actions.py` are required. Add the other files when the rail provides Colang flows or typed configuration.
+For this library layout, `rail.py` and `actions.py` are required. Add the other files when the rail provides Colang flows or typed configuration.
 
 The `rail.py` module must:
 
@@ -33,7 +33,7 @@ The `rail.py` module must:
 - Define one module-level `RAIL` value containing a `RailManifest`.
 - Avoid importing the action implementation, configuration implementation, or optional provider packages.
 
-The built-in catalog discovers `rail.py` modules under `nemoguardrails/library`. It does not discover arbitrary application or third-party package paths.
+The built-in catalog discovers `rail.py` modules under `nemoguardrails/library`. For application rails, list the directories containing your manifests under `rail_manifest_dirs` in a trusted file configuration. Each instance uses the catalog for its configuration.
 
 ## Minimal Manifest
 
@@ -106,7 +106,7 @@ CHECK_CUSTOM_POLICY = ActionRef(
 )
 ```
 
-The `name` is the registered action name. It must agree with the action decorator. The `target` uses the `module:attribute` import-reference format.
+The `name` is the action registration key. If you decorate an imported action, use the same name in its decorator. The optional `target` uses the `module:attribute` format. An instance registration under the same name takes precedence on IORails. Omit `target` to require an application-supplied implementation. See [When to register an action](/configure-guardrails/custom-rails#when-to-register-an-action).
 
 List every action reference in `RailActions`, including actions used by surfaces:
 
@@ -145,7 +145,7 @@ The following table describes the surface fields:
 | Field | Purpose |
 | --- | --- |
 | `name` | Identifies the configured rail surface. |
-| `direction` | Selects `input`, `output`, or `retrieval`. |
+| `direction` | Selects `input`, `output`, `retrieval`, `tool_call`, or `tool_result`. IORails supports input, output, and per-tool surfaces. |
 | `action` | References an action declared in the same manifest. |
 | `bindings` | Maps runtime values and configured parameters to action parameters. |
 | `transform_target` | Declares the conversation value a transform surface rewrites. |

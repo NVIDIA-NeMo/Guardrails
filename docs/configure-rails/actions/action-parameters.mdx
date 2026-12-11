@@ -15,15 +15,7 @@ content:
     type: "reference"
 ---
 
-This section describes the special parameters automatically provided to actions by the NeMo Guardrails library.
-
-<Note>
-
-Custom actions and their special parameters run only on `LLMRails`.
-The IORails engine does not call custom actions.
-For the other parts of a configuration that the IORails engine ignores, refer to [Migrating to 0.25: What IORails Ignores in a Configuration](/reference/0-25#what-iorails-ignores-in-a-configuration).
-
-</Note>
+This page describes the parameters that LLMRails supplies to Colang actions. On IORails, bind request data such as `user_message` to a Python argument in the rail manifest. Both engines accept application values supplied with `register_action_param()`. See [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
 
 ## Special Parameters
 

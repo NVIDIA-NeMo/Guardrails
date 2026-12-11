@@ -76,7 +76,7 @@ The framework owns construction. It can cache and reuse expensive resources, suc
 
 ### `register_provider`
 
-Called by user code to add a custom class your framework should dispatch to. For both engines, register providers in application startup before constructing `Guardrails`. LLMRails can also run registration from `config.py`; IORails ignores that file. Implementations typically just record the class in an in-memory dict; `create_model` then checks that dict before falling back to its built-in dispatch.
+Called by user code to add a custom class your framework should dispatch to. For both engines, register providers in application startup before constructing `Guardrails`. LLMRails can also run registration from `config.py`. Implementations typically just record the class in an in-memory dict; `create_model` then checks that dict before falling back to its built-in dispatch.
 
 ### `get_provider_names`
 
@@ -98,6 +98,8 @@ Today `reset` is invoked only by the test suite; the runtime does not call it on
 Custom frameworks own their model clients. Document how the application should release those clients during shutdown. IORails manages the per-runtime HTTP pool for its built-in OpenAI-compatible models.
 
 ## Minimal Working Example
+
+Both engines support custom LLM frameworks. In this example, LLMRails imports `config.py` and runs its framework registration code. IORails does not automatically import `config.py` when the configuration declares only a model. To use the same framework on IORails, call `register_framework()` and `set_default_framework()` in your application before constructing `Guardrails`.
 
 The example below is fully self-contained and runs end-to-end without any
 external dependencies. The model is an "echo" implementation that returns a
@@ -222,7 +224,7 @@ After `register_framework("my", MyFramework())`, the framework is selectable in 
    ```
 
    The registry reads `NEMOGUARDRAILS_LLM_FRAMEWORK` at module load and uses it as the active framework name.
-2. Programmatic selection. Call `set_default_framework("my")` after registering in application startup. Subsequent constructions on both engines use it. LLMRails also supports this setup in `config.py`; IORails does not import that file.
+2. Programmatic selection. Call `set_default_framework("my")` after registering in application startup. Subsequent constructions on both engines use it. LLMRails also supports this setup in `config.py`.
 3. Targeted dispatch. If you want different frameworks for different model entries, route directly with `framework.create_model` in your own initialization code (advanced; not the standard path).
 
 `config.yml` entries do not name the framework; they name a provider. The framework is implicit in whichever one is active.
