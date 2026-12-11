@@ -15,16 +15,17 @@
 
 import asyncio
 import gzip
+from functools import partial
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError, create_http_client
+from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError, _aiohttp, create_http_client
 
 
 @pytest.mark.asyncio
-async def test_owned_client_preserves_request_and_response_on_the_wire(monkeypatch):
+async def test_default_transport_preserves_request_and_response_on_the_wire(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
     seen = []
 
@@ -52,12 +53,15 @@ async def test_owned_client_preserves_request_and_response_on_the_wire(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_owned_client_timeout_releases_connection(monkeypatch):
+async def test_timeout_releases_pool_slot(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setattr(_aiohttp, "BoundedTCPConnector", partial(_aiohttp.BoundedTCPConnector, limit=1))
+    slow_request_arrived = asyncio.Event()
     release = asyncio.Event()
 
     async def handle(request):
         if request.path == "/slow":
+            slow_request_arrived.set()
             await release.wait()
         return web.Response(text="ok")
 
@@ -67,8 +71,8 @@ async def test_owned_client_timeout_releases_connection(monkeypatch):
         client = create_http_client()
         try:
             with pytest.raises(HTTPTimeoutError):
-                await client.request("GET", str(server.make_url("/slow")), timeout=0.02)
-            release.set()
+                await client.request("GET", str(server.make_url("/slow")), timeout=0.5)
+            assert slow_request_arrived.is_set()
             assert (await client.request("GET", str(server.make_url("/check")), timeout=2)).text == "ok"
         finally:
             release.set()
@@ -76,7 +80,7 @@ async def test_owned_client_timeout_releases_connection(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_owned_pool_reuses_connections_across_concurrent_checks(monkeypatch):
+async def test_pool_reuses_connections_across_concurrent_checks(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
     width = 32
     peers = set()
@@ -139,7 +143,7 @@ async def test_redirect_uses_environment_proxy_and_bypasses_local_origin(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_disconnected_request_respects_action_retry_policy(monkeypatch):
+async def test_transport_does_not_retry_a_disconnected_request(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
     calls = 0
 
@@ -164,7 +168,7 @@ async def test_disconnected_request_respects_action_retry_policy(monkeypatch):
             await client.close()
 
 
-def test_owned_client_applies_mtls_with_custom_ca(monkeypatch):
+def test_custom_ca_and_client_certificate_configure_ssl_context(monkeypatch):
     from unittest.mock import MagicMock
 
     from nemoguardrails.http import HTTPTLSConfig
@@ -179,7 +183,7 @@ def test_owned_client_applies_mtls_with_custom_ca(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_owned_client_forwards_buffered_body_with_explicit_framing(monkeypatch):
+async def test_buffered_body_with_explicit_framing(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
     bodies = []
 
@@ -203,7 +207,7 @@ async def test_owned_client_forwards_buffered_body_with_explicit_framing(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_owned_pool_enforces_total_limit_across_warm_origins(monkeypatch):
+async def test_pool_enforces_total_limit_across_warm_origins(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
     full = asyncio.Event()
     release = asyncio.Event()
