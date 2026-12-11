@@ -28,6 +28,8 @@ from typing import Dict, Iterable, Mapping, Optional, Tuple, TypeVar
 
 from nemoguardrails.manifests.manifest import RailDirection, RailManifest, RailSurface
 
+BUILTIN_RAILS_PATH = Path(__file__).resolve().parents[1] / "library"
+
 
 @dataclass(frozen=True, slots=True)
 class RailManifestRecord:
@@ -118,7 +120,7 @@ class RailCatalog:
     def discover_built_ins(cls, library_path: Optional[Path] = None) -> "RailCatalog":
         """Discover built-in manifests from `rail.py` modules under the library."""
         if library_path is None:
-            library_path = Path(__file__).resolve().parents[1] / "library"
+            library_path = BUILTIN_RAILS_PATH
         records = []
         for manifest_file in sorted(library_path.rglob("rail.py")):
             relative_module = manifest_file.relative_to(library_path).with_suffix("")

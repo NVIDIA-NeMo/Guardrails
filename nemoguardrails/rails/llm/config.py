@@ -941,8 +941,10 @@ def _load_path(
     ignore_patterns = utils.get_railsignore_patterns(railsignore_path) if railsignore_path else set()
 
     if os.path.isdir(config_path):
+        root_directory = Path(config_path).resolve()
+        manifest_files = []
         if loader is not None:
-            loader.config_roots[Path(config_path).resolve()] = None
+            loader.config_roots[root_directory] = None
         for root, _, files in os.walk(config_path, followlinks=True):
             # Followlinks to traverse symlinks instead of ignoring them.
 
@@ -959,6 +961,11 @@ def _load_path(
                 # Extract the full path for the file and compute relative path
                 full_path = os.path.join(root, file)
                 rel_path = os.path.relpath(full_path, config_path)
+
+                if loader is not None and file == "rail.py":
+                    if not rel_path.startswith(f"kb{os.sep}"):
+                        manifest_files.append(Path(full_path))
+                    continue
 
                 # If it's a file in the `kb` folder we need to append it to the docs
                 if rel_path.startswith("kb"):
@@ -977,6 +984,10 @@ def _load_path(
                     colang_files.append((file, full_path))
 
                 _join_config(raw_config, _raw_config, source=full_path)
+
+        if loader is not None and "rail_manifest_dirs" not in raw_config:
+            for manifest_file in sorted(manifest_files):
+                loader.add_file(manifest_file, root_directory)
 
     # If it's just a .co file, we append it as is to the config.
     elif config_path.endswith(".co"):
@@ -1658,7 +1669,10 @@ class RailsConfig(BaseModel):
         raw_config["config_path"] = config_path
 
         records = loader.load()
-        config = cls.parse_object(raw_config, application=ApplicationRails(records) if records else None)
+        config = cls.parse_object(
+            raw_config,
+            application=ApplicationRails(records) if records or raw_config.get("rail_manifest_dirs") else None,
+        )
         roots = list(loader.config_roots)
         config._config_roots = tuple(roots[1:] + roots[:1])  # Imported hooks run before the root hook.
         return config
