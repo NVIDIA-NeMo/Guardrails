@@ -105,5 +105,7 @@ def build_config_spec() -> RailConfigSpec:
             "DecisionRule": DecisionRule,
             "ProbabilityBlockCondition": ProbabilityBlockCondition,
             "NoulQuestionConfig": NoulQuestionConfig,
+            "ChoiceQuestionConfig": ChoiceQuestionConfig,
+            "ChoiceBlockCondition": ChoiceBlockCondition,
         },
     )

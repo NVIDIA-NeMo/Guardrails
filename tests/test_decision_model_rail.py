@@ -32,6 +32,7 @@ from nemoguardrails.guardrails.model_runtime import ModelRuntime
 from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError
 from nemoguardrails.library.decision_model.actions import decision_model_check
 from nemoguardrails.library.decision_model.rail_config import (
+    ChoiceBlockCondition,
     ChoiceQuestionConfig,
     DecisionModelConfig,
     DecisionRule,
@@ -489,6 +490,8 @@ def test_config_exports_and_no_implicit_configuration():
         "DecisionRule": DecisionRule,
         "ProbabilityBlockCondition": ProbabilityBlockCondition,
         "NoulQuestionConfig": NoulQuestionConfig,
+        "ChoiceQuestionConfig": ChoiceQuestionConfig,
+        "ChoiceBlockCondition": ChoiceBlockCondition,
     }
     assert RailsConfig.from_content(config={"models": []}).rails.config.decision_model is None
     with pytest.raises(ValidationError):
