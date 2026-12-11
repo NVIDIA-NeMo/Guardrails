@@ -101,21 +101,23 @@ def resolve_model_resources(
 
     Embeddings are managed separately. Jailbreak detection can own a rail
     cache without using a generation model.
-    The first configured main wins, unless a caller supplies one.
+    The first configured main wins, unless a caller supplies one. Decision
+    deployment names must be unique across all configured models.
     """
     main: Model | LLMModel | None = main_model
     specialized_configs = []
     cache_configs = []
     decision_configs = []
-    first_engine: dict[str, str] = {}
+    seen_engines: dict[str, str] = {}
     for model in models:
-        previous = first_engine.setdefault(model.type, model.engine)
+        previous = seen_engines.get(model.type)
         is_decision = model.engine in DECISION_ADAPTERS
-        if (previous in DECISION_ADAPTERS) != is_decision:
+        if previous is not None and (is_decision or previous in DECISION_ADAPTERS):
             raise DecisionModelConfigurationError(
-                f"Deployment {model.type!r} is shared by engines {previous!r} and {model.engine!r}. "
-                "Give chat and decision deployments distinct names in models[].type."
+                f"Duplicate deployment name {model.type!r} (engines {previous!r} and {model.engine!r}). "
+                "Give each decision deployment a unique models[].type."
             )
+        seen_engines[model.type] = model.engine
         if is_decision:
             decision_configs.append(model)
             continue

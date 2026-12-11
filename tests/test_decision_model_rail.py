@@ -534,11 +534,13 @@ def test_chat_and_decision_deployments_cannot_share_a_name(decision_engine, deci
     assert "'openai'" in message
 
 
-def test_repeated_decision_deployment_keeps_last_entry():
+@pytest.mark.parametrize("engine", ["system_one", "openai_decisions"])
+def test_repeated_decision_deployment_name_is_rejected(engine):
     data = _config().model_dump()
-    data["models"] = [MODEL_CONFIG, {**MODEL_CONFIG, "engine": "openai_decisions", "model": "replacement"}]
+    data["models"] = [MODEL_CONFIG, {**MODEL_CONFIG, "engine": engine, "model": "replacement"}]
     config = RailsConfig.from_content(config=data)
-    assert ModelRuntime(config.models).decision_models["decider"].model == "replacement"
+    with pytest.raises(DecisionModelConfigurationError, match="Duplicate deployment name 'decider'"):
+        ModelRuntime(config.models)
 
 
 def test_colang_registers_decision_models_separately_from_llms():
