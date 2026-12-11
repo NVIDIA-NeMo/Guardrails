@@ -361,6 +361,100 @@ def test_trusted_discovery(tmp_path):
         RailsConfig.from_path(str(app_dir))
 
 
+def test_config_directory_discovers_nested_manifest_without_directory_setting(tmp_path):
+    manifest(tmp_path)
+    policy_dir = tmp_path / "kb_policies" / "support" / "messages"
+    policy_dir.parent.mkdir(parents=True)
+    (tmp_path / "rails" / "case_lookup").rename(policy_dir)
+    (tmp_path / "config.yml").write_text("models: []\nrails: {input: {flows: [case lookup]}}")
+    (tmp_path / "config.py").write_text(HOOK)
+    (tmp_path / "kb").mkdir()
+    (tmp_path / "kb" / "rail.py").write_text("raise AssertionError('knowledge base contents are data')")
+
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert app.check(message("CASE-17")).status == RailStatus.PASSED
+    blocked = app.check(message("CASE-99"))
+    assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "case lookup")
+    # Loading a single YAML file does not scan its siblings.
+    assert RailsConfig.from_path(str(tmp_path / "config.yml")).application_rails is None
+
+
+@pytest.mark.parametrize("single_file", [False, True])
+def test_explicit_manifest_dirs_load_only_listed_directories(tmp_path, single_file):
+    manifest(tmp_path)
+    (tmp_path / "rail.py").write_text("raise AssertionError('unlisted manifest was imported')")
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+
+    path = tmp_path / "config.yml" if single_file else tmp_path
+    app = Guardrails(RailsConfig.from_path(str(path)), require_iorails=True)
+    assert app.check(message("CASE-99")).rail == "case lookup"
+
+
+def test_import_paths_discovers_manifests_once_across_overlapping_directories(tmp_path):
+    config_dir = tmp_path / "app"
+    config_dir.mkdir()
+    policy_dir = tmp_path / "shared"
+    manifest(policy_dir)
+    rail = policy_dir / "rails" / "case_lookup" / "rail.py"
+    with rail.open("a") as module:
+        module.write(
+            dedent("""
+            from pathlib import Path
+            with Path(__file__).with_suffix(".log").open("a") as marker:
+                print("loaded", file=marker)
+        """)
+        )
+    (config_dir / "config.yml").write_text(
+        yaml.safe_dump(
+            {
+                "models": [],
+                "import_paths": [str(policy_dir), str(rail.parent)],
+                "rails": {"input": {"flows": ["case lookup"]}},
+            }
+        )
+    )
+    (config_dir / "config.py").write_text(HOOK)
+
+    app = Guardrails(RailsConfig.from_path(str(config_dir)), require_iorails=True)
+    assert app.check(message("CASE-99")).rail == "case lookup"
+    assert rail.with_suffix(".log").read_text().splitlines() == ["loaded"]
+
+
+def test_directory_discovery_respects_railsignore_and_rejects_outside_manifest(tmp_path):
+    config_dir = tmp_path / "app"
+    config_dir.mkdir()
+    (config_dir / "config.yml").write_text("models: []")
+    outside = tmp_path / "elsewhere.py"
+    outside.write_text("raise AssertionError('outside file executed')")
+    (config_dir / "rail.py").symlink_to(outside)
+    with pytest.raises(ValueError, match="outside"):
+        RailsConfig.from_path(str(config_dir))
+
+    (config_dir / ".railsignore").write_text("rail.py\n")
+    assert RailsConfig.from_path(str(config_dir)).application_rails is None
+
+
+def test_colang_import_of_builtin_rail_uses_only_the_builtin_manifest(tmp_path):
+    (tmp_path / "config.yml").write_text("models: []\ncolang_version: '2.x'")
+    (tmp_path / "flows.co").write_text("import nemoguardrails.library.ai_defense\n\nflow main\n  wait indefinitely\n")
+    config = RailsConfig.from_path(str(tmp_path))
+    assert "nemoguardrails/library/ai_defense" in config.imported_paths
+    assert config.application_rails is None
+
+
+def test_discovered_rail_py_must_export_a_manifest(tmp_path):
+    (tmp_path / "rail.py").write_text("RAIL = 'a rail name'")
+    with pytest.raises(ValueError, match=r"rail\.py must define RAIL as a RailManifest"):
+        RailsConfig.from_path(str(tmp_path))
+
+
+def test_empty_manifest_dirs_disables_automatic_discovery(tmp_path):
+    (tmp_path / "config.yml").write_text("models: []\nrail_manifest_dirs: []")
+    (tmp_path / "rail.py").write_text("raise AssertionError('manifest discovery is disabled')")
+    assert RailsConfig.from_path(str(tmp_path)).application_rails is None
+
+
 def test_unused_registration_and_unselected_hook(tmp_path):
     manifest(tmp_path)
     write_config(tmp_path, inputs=())

@@ -13,11 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Load application manifests from directories explicitly selected by a file configuration."""
+"""Load application manifests discovered in trusted configuration directories."""
 
 from pathlib import Path
 
-from nemoguardrails.manifests.catalog import RailCatalog, RailManifestRecord
+from nemoguardrails.manifests.catalog import BUILTIN_RAILS_PATH, RailCatalog, RailManifestRecord
 from nemoguardrails.manifests.manifest import RailDirection, RailManifest
 from nemoguardrails.manifests.registry import default_rail_catalog
 from nemoguardrails.utils import load_config_module
@@ -30,6 +30,14 @@ class LocalManifestLoader:
         self.files: dict[Path, None] = {}
         self.config_roots: dict[Path, None] = {}
 
+    def add_file(self, path: Path, directory: Path) -> None:
+        file = path.resolve()
+        if not file.is_relative_to(directory):
+            raise ValueError(f"Manifest {file} is outside {directory}")
+        # Colang can import a shipped rail directory. Its manifest is already in the built-in catalog.
+        if not file.is_relative_to(BUILTIN_RAILS_PATH):
+            self.files[file] = None
+
     def collect(self, raw: dict, source: Path, root: Path) -> None:
         directories = raw.get("rail_manifest_dirs", [])
         if not isinstance(directories, list):
@@ -41,13 +49,11 @@ class LocalManifestLoader:
             if not directory.is_relative_to(root.resolve()) or not directory.is_dir():
                 raise ValueError(f"{source}: manifest directory {entry!r} must exist inside {root}")
             candidates = [directory / "rail.py", *sorted(directory.glob("*/rail.py"))]
-            files = [file.resolve() for file in candidates if file.is_file()]
+            files = [file for file in candidates if file.is_file()]
             if not files:
                 raise ValueError(f"{source}: no rail.py manifests in {directory}")
             for file in files:
-                if not file.is_relative_to(directory):
-                    raise ValueError(f"Manifest {file} is outside {directory}")
-                self.files[file] = None
+                self.add_file(file, directory)
 
     def load(self) -> tuple[RailManifestRecord, ...]:
         records = []
