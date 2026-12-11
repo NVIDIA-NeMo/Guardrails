@@ -49,6 +49,8 @@ Use [`check_async()`](./docs/run-rails/using-python-apis/check-messages.mdx) in 
 Check tool calls before execution and tool results before returning them to the model. Refer to [tool calling](./docs/configure-rails/guardrail-catalog/tool-calling.mdx) for setup and examples.
 Your application handles check failures and enforces the result; support for modified content depends on the engine and integration.
 
+![Application checks content through NeMo Guardrails while retaining its model and tool calls and enforcing check results.](./docs/_static/images/readme/check-content.png)
+
 ### Generate Responses with Guardrails
 
 Route model requests through the library to apply the configured input and output rails.
@@ -61,6 +63,8 @@ Your application executes tools; supported integrations can check tool calls in 
 
 With output streaming enabled, `stream_async()` releases chunks before checking them by default. Set `rails.output.streaming.stream_first: false` to check each chunk before delivery; see [output rail streaming](./docs/configure-rails/yaml-schema/streaming/output-rail-streaming.mdx).
 
+![The application requests guarded generation through NeMo Guardrails and executes tools itself; configured checks can use optional checking services.](./docs/_static/images/readme/generate-responses.png)
+
 ### Apply Guardrails to Existing Model APIs
 
 Deploy [NeMo Guardrails Gateway](./docs/run-rails/using-gateway/quickstart.mdx) to apply configured input and output checks while keeping your existing inference infrastructure.
@@ -68,6 +72,10 @@ The gateway handles provider request and response parsing, invokes the library's
 It preserves supported provider formats; model generation remains with your upstream model service or inference gateway.
 
 The gateway supports selected OpenAI Chat Completions and Responses formats; its built-in profiles do not guard tool calls or tool results. See [provider coverage and streaming requirements](./docs/run-rails/using-gateway/providers-and-streaming.mdx) for supported payloads and limitations.
+
+![Existing gateway system context: application-owned access controls, NeMo Guardrails Gateway, upstream inference, and optional configured checking services.](./docs/_static/images/readme/gateway-system-context.png)
+
+The access-controls box represents an application or ingress responsibility, not a required extra service. See the [gateway architecture](./docs/run-rails/using-gateway/architecture/index.mdx) for system boundaries and inspection details.
 
 These approaches can be used within the same application. Choose the integration for each interaction based on its supported content and enforcement requirements.
 
