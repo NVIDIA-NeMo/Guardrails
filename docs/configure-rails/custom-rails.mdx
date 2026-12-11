@@ -58,7 +58,7 @@ RAIL = RailManifest(
 )
 ```
 
-Save the following as `check.py` next to the `config/` directory and run `python check.py`.
+Load the configuration with `RailsConfig.from_path()` so the library can find `rails/rail.py` relative to `config/config.yml`. Save the following as `check.py` next to the `config/` directory and run `python check.py`.
 
 ```python
 from nemoguardrails import Guardrails, RailsConfig

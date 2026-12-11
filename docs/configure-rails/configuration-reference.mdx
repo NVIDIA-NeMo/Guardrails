@@ -167,7 +167,9 @@ The `rails` key configures guardrails that control LLM behavior.
 
 ### Local Rail Manifests
 
-Set `rail_manifest_dirs` at the top level of a trusted YAML configuration to use custom rails on IORails. Each path is relative to the YAML file and must resolve inside the configuration root. The loader looks for `rail.py` in each directory you list and its immediate subdirectories. Select the rails to run under `rails`. See [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
+To load local Python manifests, set `rail_manifest_dirs` at the top level of your configuration and pass the trusted configuration file or directory to `RailsConfig.from_path()`. Each path is relative to the YAML file and must resolve inside the configuration root. The loader looks for `rail.py` in each directory you list and its immediate subdirectories. Select the rails to run under `rails`.
+
+For built-in rails, you can also supply a YAML string or Python dictionary to `RailsConfig.from_content()`. That method rejects a nonempty `rail_manifest_dirs` because it does not load local manifests. See [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
 
 ```yaml
 rail_manifest_dirs: [rails]
