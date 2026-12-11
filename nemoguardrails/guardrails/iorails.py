@@ -23,6 +23,7 @@ outside this supported set, the standard LLMRails engine should be used instead.
 import asyncio
 import json
 import logging
+import os
 import time
 import warnings
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 from nemoguardrails.actions.rail_outcome import TransformTarget
 from nemoguardrails.base_guardrails import BaseGuardrails
 from nemoguardrails.exceptions import (
+    ConfigurationError,
     InvalidCheckRequestError,
     NonStreamingWorkQueueFullError,
     RailTypeNotConfiguredError,
@@ -123,16 +125,44 @@ REFUSAL_MESSAGE = "I'm sorry, I can't respond to that."
 # again. See the "inform internal error occurred" intent in the two Colang runtimes.
 INTERNAL_ERROR_MESSAGE = "I'm sorry, an internal error has occurred."
 
-# Concurrency budgets for the non-streaming AsyncWorkQueue:
-# NONSTREAM_QUEUE_DEPTH      — max pending items before submit raises QueueFull
-# NONSTREAM_MAX_CONCURRENCY  — max concurrent worker tasks draining the queue
-NONSTREAM_QUEUE_DEPTH = 256
-NONSTREAM_MAX_CONCURRENCY = 256
+DEFAULT_MAX_QUEUE = 256
+DEFAULT_MAX_WORKERS = 256
+DEFAULT_MAX_STREAMS = 256
 
-# Concurrency budget for streaming requests (separate from the non-streaming
-# AsyncWorkQueue — streams have no admission buffer, just fail-fast on the
-# semaphore).
-STREAM_MAX_CONCURRENCY = 256
+
+@dataclass(frozen=True)
+class AdmissionLimits:
+    """The request limits one IORails instance enforces, each overridable by an IORAILS_MAX_* environment variable."""
+
+    max_queue: int  # non-streaming requests waiting for a busy worker; 0 rejects once every worker is busy
+    max_workers: int  # worker tasks running non-streaming requests concurrently
+    max_streams: int  # concurrent streams; streams have no queue and fail fast at this limit
+
+    @classmethod
+    def from_env(cls) -> "AdmissionLimits":
+        """Read each limit from its environment variable, keeping the default when it is unset or empty."""
+        return cls(
+            max_queue=_limit_from_env("IORAILS_MAX_QUEUE", DEFAULT_MAX_QUEUE, minimum=0),
+            max_workers=_limit_from_env("IORAILS_MAX_WORKERS", DEFAULT_MAX_WORKERS, minimum=1),
+            max_streams=_limit_from_env("IORAILS_MAX_STREAMS", DEFAULT_MAX_STREAMS, minimum=1),
+        )
+
+
+def _limit_from_env(env_var: str, default: int, *, minimum: int) -> int:
+    """Return *env_var* as an integer of at least *minimum*, or *default* when it is unset or empty."""
+    raw_value = os.environ.get(env_var)
+    if raw_value is None:
+        return default
+    if not raw_value.strip():
+        log.warning("%s is set but empty, so IORails uses the default of %d", env_var, default)
+        return default
+    try:
+        value = int(raw_value)
+    except ValueError:
+        raise ConfigurationError(f"{env_var} must be an integer of at least {minimum}, got {raw_value!r}") from None
+    if value < minimum:
+        raise ConfigurationError(f"{env_var} must be an integer of at least {minimum}, got {raw_value!r}")
+    return value
 
 
 def _is_stream_error_chunk(chunk: Union[str, dict]) -> bool:
@@ -845,6 +875,7 @@ class IORails(BaseGuardrails):
 
     def __init__(self, config: RailsConfig, llm: Optional[LLMModel] = None, *, _report_usage: bool = True) -> None:
         """Build the engine registry and rails manager from the given config."""
+        self._admission_limits = AdmissionLimits.from_env()
         self._running = False
         self._owned_components: set[str] = set()
         self._lifecycle_lock = asyncio.Lock()
@@ -892,13 +923,13 @@ class IORails(BaseGuardrails):
         # starts it explicitly alongside the engine registry.
         self._generate_async_queue = AsyncWorkQueue(
             name="iorails_generate_queue",
-            max_queue_size=NONSTREAM_QUEUE_DEPTH,
-            max_concurrency=NONSTREAM_MAX_CONCURRENCY,
+            max_queue_size=self._admission_limits.max_queue,
+            max_concurrency=self._admission_limits.max_workers,
             reject_on_full=True,
         )
 
         # Semaphore for streaming concurrency control / load shedding
-        self._stream_semaphore = asyncio.Semaphore(STREAM_MAX_CONCURRENCY)
+        self._stream_semaphore = asyncio.Semaphore(self._admission_limits.max_streams)
 
         # ObservableGauges are created lazily on first ``start()`` because
         # they need a reference to an AsyncWorkQueue which has been started.
@@ -986,6 +1017,13 @@ class IORails(BaseGuardrails):
 
         self._owned_components.add("rails")
         self._running = True
+        limits = self._admission_limits
+        log.info(
+            "IORails started with admission limits IORAILS_MAX_QUEUE=%d IORAILS_MAX_WORKERS=%d IORAILS_MAX_STREAMS=%d",
+            limits.max_queue,
+            limits.max_workers,
+            limits.max_streams,
+        )
 
     async def stop(self) -> None:
         """Stop owned components, retaining failed or interrupted ones for retry.
@@ -1091,8 +1129,8 @@ class IORails(BaseGuardrails):
         """Public entry: submit the request to the internal work queue.
 
         The queue enforces non-streaming concurrency limits
-        (``NONSTREAM_MAX_CONCURRENCY`` workers draining up to
-        ``NONSTREAM_QUEUE_DEPTH`` pending items).  Callers receive
+        (``IORAILS_MAX_WORKERS`` workers draining up to
+        ``IORAILS_MAX_QUEUE`` pending items).  Callers receive
         ``NonStreamingWorkQueueFullError`` when the admission buffer is
         full and ``guardrails.nonstream.rejections`` increments if metrics
         are enabled.
@@ -1996,7 +2034,7 @@ class IORails(BaseGuardrails):
                     if self._metrics_enabled:
                         record_stream_rejected()
                     raise StreamingCapacityExceededError(
-                        f"Streaming concurrency limit of {STREAM_MAX_CONCURRENCY} reached"
+                        f"Streaming concurrency limit of {self._admission_limits.max_streams} reached"
                     )
                 await self._stream_semaphore.acquire()
 

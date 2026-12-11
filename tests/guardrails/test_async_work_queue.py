@@ -201,6 +201,82 @@ class TestQueueFull:
             await asyncio.gather(task1, task2, task3, return_exceptions=True)
 
     @pytest.mark.asyncio
+    async def test_burst_up_to_workers_plus_queue_size_is_admitted(self):
+        """A burst submitted in one event-loop turn fills idle workers before the queue, so only the request past workers plus queue size is rejected."""
+        release = asyncio.Event()
+
+        async def gated_task(value):
+            await release.wait()
+            return value
+
+        async with AsyncWorkQueue[int](
+            name="test_queue", max_queue_size=1, max_concurrency=4, reject_on_full=True
+        ) as queue:
+            tasks = [asyncio.create_task(queue.submit(gated_task, i)) for i in range(6)]
+            try:
+                with pytest.raises(asyncio.QueueFull):
+                    await tasks[5]
+                assert [task.done() for task in tasks[:5]] == [False] * 5
+            finally:
+                release.set()
+            assert await asyncio.gather(*tasks[:5]) == [0, 1, 2, 3, 4]
+
+    @pytest.mark.asyncio
+    async def test_finished_requests_free_their_admission_slots(self):
+        """Once a full burst finishes, the same burst is admitted again."""
+
+        async def gated_task(gate, value):
+            await gate.wait()
+            return value
+
+        async with AsyncWorkQueue[int](
+            name="test_queue", max_queue_size=1, max_concurrency=2, reject_on_full=True
+        ) as queue:
+            for _ in range(2):
+                release = asyncio.Event()
+                tasks = [asyncio.create_task(queue.submit(gated_task, release, i)) for i in range(4)]
+                try:
+                    with pytest.raises(asyncio.QueueFull):
+                        await tasks[3]
+                finally:
+                    release.set()
+                assert await asyncio.gather(*tasks[:3]) == [0, 1, 2]
+
+    @pytest.mark.asyncio
+    async def test_cancelled_waiting_request_frees_its_admission_slot(self):
+        """A request cancelled while it waits for a worker gives its admission slot back when the worker skips it."""
+
+        async def gated_task(gate, value):
+            await gate.wait()
+            return value
+
+        async with AsyncWorkQueue[int](
+            name="test_queue", max_queue_size=1, max_concurrency=1, reject_on_full=True
+        ) as queue:
+            first_release = asyncio.Event()
+            running = asyncio.create_task(queue.submit(gated_task, first_release, 1))
+            waiting = asyncio.create_task(queue.submit(gated_task, first_release, 2))
+            rejected = asyncio.create_task(queue.submit(gated_task, first_release, 3))
+            try:
+                with pytest.raises(asyncio.QueueFull):
+                    await rejected
+                waiting.cancel()
+            finally:
+                first_release.set()
+            assert await running == 1
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+
+            second_release = asyncio.Event()
+            tasks = [asyncio.create_task(queue.submit(gated_task, second_release, i)) for i in range(3)]
+            try:
+                with pytest.raises(asyncio.QueueFull):
+                    await tasks[2]
+            finally:
+                second_release.set()
+            assert await asyncio.gather(*tasks[:2]) == [0, 1]
+
+    @pytest.mark.asyncio
     async def test_reject_on_full_false_blocks_until_space(self):
         """Test that reject_on_full=False blocks until queue space is available."""
         results = []
