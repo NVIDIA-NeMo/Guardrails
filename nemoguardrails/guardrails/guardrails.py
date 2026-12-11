@@ -38,6 +38,7 @@ from nemoguardrails.guardrails import configure_logging
 from nemoguardrails.guardrails.guardrails_types import LLMMessages
 from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
 from nemoguardrails.logging.explain import ExplainInfo
+from nemoguardrails.manifests.local import ApplicationRails
 from nemoguardrails.rails.llm.config import ADDED_BY_LLMRAILS, RailsConfig, _iorails_only_tool_settings
 from nemoguardrails.rails.llm.config_hooks import config_py_files
 from nemoguardrails.rails.llm.options import GenerationOptions, GenerationResponse, RailsResult, RailType
@@ -530,11 +531,23 @@ class Guardrails(BaseGuardrails):
 
     def __getstate__(self):
         """Pickle support: preserve config, verbose, and use_iorails so the rebuilt
-        instance lands on the same engine. File-backed application manifests and their
-        config hooks are reloaded. Embedded registrations and the injected llm are instance-local.
+        instance lands on the same engine. Purely file-backed application configs are
+        reloaded from disk. Embedded registrations and the injected llm are instance-local.
         """
         state = {"verbose": self.verbose, "use_iorails": self.use_iorails_engine}
-        if self.config.application_rails and self.config.config_path:
+        application = self.config.application_rails
+        if application and application.rail_manifests:
+            # Local settings classes are generated from the manifests and cannot be pickled by name.
+            config_data = self.config.model_dump(exclude_unset=True, exclude={"flows"})
+            config_data["flows"] = self.config.flows
+            return {
+                **state,
+                "config_data": config_data,
+                "file_records": application.file_records,
+                "rail_manifests": application.rail_manifests,
+                "config_roots": self.config._config_roots,
+            }
+        if application and self.config.config_path:
             return {**state, "config_paths": self.config.config_path.split(",")}
         return {**state, "config": self.config}
 
@@ -543,7 +556,11 @@ class Guardrails(BaseGuardrails):
         pickles missing these keys default to False/True respectively for
         backwards compatibility.
         """
-        if "config_paths" in state:
+        if "config_data" in state:
+            application = ApplicationRails(state["file_records"], state["rail_manifests"])
+            config = RailsConfig.parse_object(state["config_data"], application=application)
+            config._config_roots = state["config_roots"]
+        elif "config_paths" in state:
             first, *others = state["config_paths"]
             config = RailsConfig.from_path(first)
             for path in others:
