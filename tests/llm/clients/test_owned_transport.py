@@ -72,6 +72,37 @@ async def test_owned_client_read_timeout(timeout):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slow_party", ["caller", "provider"])
+async def test_stream_read_timeout_after_first_event(slow_party):
+    release = asyncio.Event()
+
+    async def reply(request):
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(b'data: {"token":1}\n\n')
+        await release.wait()
+        if slow_party == "caller":
+            await response.write(b'data: {"token":2}\n\ndata: [DONE]\n\n')
+        return response
+
+    async with model_server(reply, timeout=0.1, max_retries=0) as client:
+        stream = client.stream_chat_completion("test", [])
+        try:
+            assert (await anext(stream)).body == {"token": 1}
+            if slow_party == "caller":
+                await asyncio.sleep(0.25)
+                release.set()
+                assert (await anext(stream)).body == {"token": 2}
+            else:
+                async with asyncio.timeout(2):
+                    with pytest.raises(LLMTimeoutError):
+                        await anext(stream)
+        finally:
+            release.set()
+            await stream.aclose()
+
+
+@pytest.mark.asyncio
 async def test_stream_disconnect_after_first_event_is_never_retried():
     calls = 0
 

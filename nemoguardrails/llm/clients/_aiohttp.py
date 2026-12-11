@@ -65,8 +65,13 @@ def model_proxy(base_url: str) -> str | None:
 
 
 class _ResponseBody(httpx.AsyncByteStream):
-    def __init__(self, response: aiohttp.ClientResponse):
+    def __init__(self, response: aiohttp.ClientResponse, read_timeout: float | None):
         self.response = response
+        self.read_timeout = read_timeout
+        # Headers have arrived. Only time body reads requested by the consumer.
+        if response.connection is not None and (protocol := response.connection.protocol) is not None:
+            protocol.read_timeout = None
+            protocol.start_timeout()
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
         content = self.response.content
@@ -75,7 +80,11 @@ class _ResponseBody(httpx.AsyncByteStream):
             if body := await self.response.read():
                 yield body
             return
-        async for chunk in content.iter_chunked(65536):
+        while True:
+            async with asyncio.timeout(self.read_timeout):
+                chunk = await content.read(65536)
+            if not chunk:
+                return
             yield chunk
 
 
@@ -152,7 +161,11 @@ class AiohttpModelClient:
         self, method: str, url: str, *, json: Any, headers: dict[str, str], params: Any
     ) -> AsyncIterator[httpx.Response]:
         async with self._request(method, url, json, headers, params) as raw:
-            response = httpx.Response(raw.status, headers=list(raw.headers.items()), stream=_ResponseBody(raw))
+            response = httpx.Response(
+                raw.status,
+                headers=list(raw.headers.items()),
+                stream=_ResponseBody(raw, self._session_timeout.sock_read),
+            )
             try:
                 yield response
             finally:
