@@ -76,7 +76,7 @@ RAIL = RailManifest(
 )
 ```
 
-To limit discovery to specific directories, set `rail_manifest_dirs` in `config.yml`. Each path is relative to the file that declares it. The loader looks for `rail.py` in each listed directory and its immediate subdirectories. An empty list turns off automatic discovery for that configuration directory.
+To limit discovery to specific directories, set `rail_manifest_dirs` in `config.yml`. Each path is relative to the file that declares it. The loader looks for `rail.py` in each listed directory and its immediate subdirectories. It skips filenames matching a pattern in `.railsignore` during both automatic and explicit discovery. An empty list turns off automatic discovery for that configuration directory.
 
 ```yaml
 rail_manifest_dirs: [policies/messages]

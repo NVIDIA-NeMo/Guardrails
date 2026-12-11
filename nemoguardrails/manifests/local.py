@@ -21,7 +21,7 @@ from pathlib import Path
 from nemoguardrails.manifests.catalog import BUILTIN_RAILS_PATH, RailCatalog, RailManifestRecord
 from nemoguardrails.manifests.manifest import RailDirection, RailManifest
 from nemoguardrails.manifests.registry import default_rail_catalog
-from nemoguardrails.utils import load_config_module
+from nemoguardrails.utils import is_ignored_by_railsignore, load_config_module
 
 
 class LocalManifestLoader:
@@ -39,7 +39,7 @@ class LocalManifestLoader:
         if not file.is_relative_to(BUILTIN_RAILS_PATH):
             self.files[file] = None
 
-    def collect(self, raw: dict, source: Path, root: Path) -> None:
+    def collect(self, raw: dict, source: Path, root: Path, ignore_patterns: set[str]) -> None:
         directories = raw.get("rail_manifest_dirs", [])
         if not isinstance(directories, list):
             raise ValueError(f"{source}: rail_manifest_dirs must be a list of relative directories")
@@ -54,7 +54,8 @@ class LocalManifestLoader:
             if not files:
                 raise ValueError(f"{source}: no rail.py manifests in {directory}")
             for file in files:
-                self.add_file(file, directory)
+                if not is_ignored_by_railsignore(file.name, ignore_patterns):
+                    self.add_file(file, directory)
 
     def load(self) -> tuple[RailManifestRecord, ...]:
         records = []

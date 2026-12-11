@@ -437,6 +437,41 @@ def test_directory_discovery_respects_railsignore_and_rejects_outside_manifest(t
     assert RailsConfig.from_path(str(config_dir)).application_rails is None
 
 
+@pytest.mark.parametrize(
+    ("path", "explicit_dirs"),
+    [
+        pytest.param(".", False, id="automatic-discovery"),
+        pytest.param(".", True, id="explicit-dirs"),
+        pytest.param("config.yml", True, id="explicit-dirs-from-single-file"),
+    ],
+)
+def test_railsignore_controls_whether_a_manifest_is_executed(tmp_path, path, explicit_dirs):
+    policies = tmp_path / "policies"
+    policies.mkdir()
+    (policies / "rail.py").write_text(
+        dedent("""
+            from pathlib import Path
+            from nemoguardrails.manifests import RailManifest
+
+            Path(__file__).with_suffix(".loaded").touch()
+            RAIL = RailManifest(name="message_policy")
+        """)
+    )
+    config = {"models": []}
+    if explicit_dirs:
+        config["rail_manifest_dirs"] = ["policies"]
+    (tmp_path / "config.yml").write_text(yaml.safe_dump(config))
+
+    railsignore = tmp_path / ".railsignore"
+    railsignore.write_text("*.py\n")
+    RailsConfig.from_path(str(tmp_path / path))
+    assert not (policies / "rail.loaded").exists()
+
+    railsignore.write_text("other.py\n")
+    RailsConfig.from_path(str(tmp_path / path))
+    assert (policies / "rail.loaded").is_file()
+
+
 def test_colang_import_of_builtin_rail_uses_only_the_builtin_manifest(tmp_path):
     (tmp_path / "config.yml").write_text("models: []\ncolang_version: '2.x'")
     (tmp_path / "flows.co").write_text("import nemoguardrails.library.ai_defense\n\nflow main\n  wait indefinitely\n")

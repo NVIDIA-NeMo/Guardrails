@@ -920,6 +920,11 @@ def _join_config(dest_config: dict, additional_config: dict, source: Optional[st
     merge_two_dicts(dest_config.get("custom_data", {}), additional_config, ignore_fields)
 
 
+def _load_railsignore_patterns(config_path: str) -> set[str]:
+    railsignore_path = utils.get_railsignore_path(config_path)
+    return utils.get_railsignore_patterns(railsignore_path) if railsignore_path else set()
+
+
 def _load_path(
     config_path: str,
     loader: Optional[LocalManifestLoader] = None,
@@ -940,9 +945,7 @@ def _load_path(
     if not os.path.exists(config_path):
         raise ValueError(f"Could not find config path: {config_path}")
 
-    # the first .railsignore file found from cwd down to its subdirectories
-    railsignore_path = utils.get_railsignore_path(config_path)
-    ignore_patterns = utils.get_railsignore_patterns(railsignore_path) if railsignore_path else set()
+    ignore_patterns = _load_railsignore_patterns(config_path)
 
     if os.path.isdir(config_path):
         root_directory = Path(config_path).resolve()
@@ -982,7 +985,7 @@ def _load_path(
                     with open(full_path, "r", encoding="utf-8") as f:
                         _raw_config = yaml.safe_load(f.read())
                     if loader is not None and _raw_config:
-                        loader.collect(_raw_config, Path(full_path), Path(config_path))
+                        loader.collect(_raw_config, Path(full_path), root_directory, ignore_patterns)
 
                 elif file.endswith(".co"):
                     colang_files.append((file, full_path))
@@ -1651,9 +1654,11 @@ class RailsConfig(BaseModel):
         if os.path.isfile(config_path) and config_path.endswith((".yaml", ".yml")):
             with open(config_path) as f:
                 raw_config = yaml.safe_load(f.read())
-            parent = Path(config_path).resolve().parent
+            source = Path(config_path)
+            parent = source.resolve().parent
             loader.config_roots[parent] = None
-            loader.collect(raw_config, Path(config_path), parent)
+            if "rail_manifest_dirs" in raw_config:
+                loader.collect(raw_config, source, parent, _load_railsignore_patterns(str(source.parent)))
 
         elif os.path.isdir(config_path):
             raw_config, colang_files = _load_path(config_path, loader)
