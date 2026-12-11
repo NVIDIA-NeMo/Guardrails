@@ -1,13 +1,13 @@
 ---
 title: "Rail Manifest Reference"
 sidebar-title: "Rail Manifests"
-description: "Declare built-in rail metadata, configuration, actions, flows, surfaces, requirements, and privacy behavior."
+description: "Declare rail metadata, configuration, actions, flows, surfaces, requirements, and privacy behavior."
 keywords: ["rail manifest", "RailManifest", "rail catalog", "rail surfaces", "action manifest"]
 content:
   type: "reference"
 ---
 
-A rail manifest is the versioned, declarative contract for a built-in rail under `nemoguardrails/library`. It identifies the rail, describes its configuration and dependencies, declares its actions and Colang flows, and exposes action-backed input, output, or retrieval surfaces.
+A rail manifest is a versioned description of a rail. It identifies the rail and can declare its configuration, dependencies, Python actions, Colang flows, and the surfaces where its actions run.
 
 The manifest keeps discovery separate from execution. Import references remain strings until the runtime needs the corresponding configuration factory or action. This lets the catalog inspect a rail without eagerly importing its optional integration dependencies.
 
@@ -33,7 +33,88 @@ The `rail.py` module must:
 - Define one module-level `RAIL` value containing a `RailManifest`.
 - Avoid importing the action implementation, configuration implementation, or optional provider packages.
 
-The built-in catalog discovers `rail.py` modules under `nemoguardrails/library`. It does not discover arbitrary application or third-party package paths.
+The built-in catalog discovers `rail.py` modules under `nemoguardrails/library`.
+
+## Discover Rails in an Application Configuration
+
+When you call `RailsConfig.from_path("config/")`, the loader discovers files named `rail.py` in the configuration directory and its subdirectories. Each file must define a `RailManifest` named `RAIL`. The directory name is up to you. Select the rails to run in your guardrails configuration file (`config.yml`).
+
+```text
+config/
+├── config.yml
+└── policies/
+    └── messages/
+        └── rail.py
+```
+
+```yaml
+# config/config.yml
+models: []
+rails:
+  input:
+    flows: [check message length]
+```
+
+```python
+# config/policies/messages/rail.py
+from nemoguardrails.manifests import ActionRef, Binding, RailActions, RailManifest, RailSpec, RailSurface
+
+check = ActionRef(name="check_message_length")
+RAIL = RailManifest(
+    name="message_length",
+    spec=RailSpec(
+        actions=RailActions(refs=(check,)),
+        surfaces=(
+            RailSurface(
+                name="check message length",
+                direction="input",
+                action=check,
+                bindings=(Binding.context("text", "user_message"),),
+            ),
+        ),
+    ),
+)
+```
+
+To limit discovery to specific directories, set `rail_manifest_dirs` in `config.yml`. Each path is relative to the file that declares it. The loader looks for `rail.py` in each listed directory and its immediate subdirectories. It skips filenames matching a pattern in `.railsignore` during both automatic and explicit discovery. An empty list turns off automatic discovery for that configuration directory.
+
+```yaml
+rail_manifest_dirs: [policies/messages]
+```
+
+If the manifest belongs to a separate configuration directory, include that directory using the existing `import_paths` setting. This also loads its configuration files and Colang flows. For example, when starting the application from the project root:
+
+```yaml
+# config/config.yml
+import_paths: [shared_policies]
+```
+
+Passing a single file to `RailsConfig.from_path("config/config.yml")` loads only the manifest directories explicitly listed in that file. Load only trusted directories because Python executes the top-level code in each discovered `rail.py` when loading the configuration.
+
+## Supply a Manifest From Python
+
+If your application already has one or more `RailManifest` objects, pass them directly to `from_content()` or `from_path()`. This example uses the manifest above and supplies the guardrails configuration as a string.
+
+```python
+from nemoguardrails import Guardrails, RailsConfig
+from nemoguardrails.actions.rail_outcome import RailOutcome
+from config.policies.messages.rail import RAIL
+
+config = RailsConfig.from_content(
+    yaml_content="models: []\nrails: {input: {flows: [check message length]}}",
+    rail_manifests=[RAIL],
+)
+app = Guardrails(config, require_iorails=True)
+
+def check_message_length(text):
+    return RailOutcome.allow() if len(text) <= 500 else RailOutcome.block()
+
+app.register_action(check_message_length)
+result = app.check([{"role": "user", "content": "Hello"}])
+assert result.status.value == "passed"
+```
+
+Here the manifest declares `ActionRef(name="check_message_length")` and binds `text` to `user_message`. Register the function before the first request. If the manifest supplies an importable `target`, IORails can use that function directly. An application rail needs a separate configuration schema only when it defines typed settings. LLMRails still uses a Colang flow to run an application rail.
 
 ## Minimal Manifest
 
@@ -106,7 +187,7 @@ CHECK_CUSTOM_POLICY = ActionRef(
 )
 ```
 
-The `name` is the registered action name. It must agree with the action decorator. The `target` uses the `module:attribute` import-reference format.
+The `name` is the registered action name. The optional `target` supplies a default implementation using the `module:attribute` import-reference format.
 
 List every action reference in `RailActions`, including actions used by surfaces:
 
@@ -145,7 +226,7 @@ The following table describes the surface fields:
 | Field | Purpose |
 | --- | --- |
 | `name` | Identifies the configured rail surface. |
-| `direction` | Selects `input`, `output`, or `retrieval`. |
+| `direction` | Selects `input`, `output`, `retrieval`, `tool_call`, or `tool_result`. Application manifests support input, output, and per-tool call and result rails. |
 | `action` | References an action declared in the same manifest. |
 | `bindings` | Maps runtime values and configured parameters to action parameters. |
 | `transform_target` | Declares the conversation value a transform surface rewrites. |

@@ -250,16 +250,16 @@ class TestRailsManagerInit:
 
     def test_rails_compiled_for_flows(self, content_safety_rails_manager):
         assert set(content_safety_rails_manager._rails) == {
-            (RailDirection.INPUT, "content safety check input $model=content_safety"),
-            (RailDirection.OUTPUT, "content safety check output $model=content_safety"),
+            (SurfaceDirection.INPUT, "content safety check input $model=content_safety"),
+            (SurfaceDirection.OUTPUT, "content safety check output $model=content_safety"),
         }
 
     def test_nemoguards_rails_compiled(self, nemoguards_rails_manager):
         assert set(nemoguards_rails_manager._rails) == {
-            (RailDirection.INPUT, "content safety check input $model=content_safety"),
-            (RailDirection.INPUT, "topic safety check input $model=topic_control"),
-            (RailDirection.INPUT, "jailbreak detection model"),
-            (RailDirection.OUTPUT, "content safety check output $model=content_safety"),
+            (SurfaceDirection.INPUT, "content safety check input $model=content_safety"),
+            (SurfaceDirection.INPUT, "topic safety check input $model=topic_control"),
+            (SurfaceDirection.INPUT, "jailbreak detection model"),
+            (SurfaceDirection.OUTPUT, "content safety check output $model=content_safety"),
         }
 
     @pytest.mark.asyncio
@@ -268,8 +268,8 @@ class TestRailsManagerInit:
         # No catalog surface is offered in both directions today, so this pins the lookup
         # rather than a reachable collision.
         flow = "content safety check input $model=content_safety"
-        content_safety_rails_manager._rails[(RailDirection.INPUT, flow)] = StubRail(RailOutcome.allow())
-        content_safety_rails_manager._rails[(RailDirection.OUTPUT, flow)] = StubRail(RailOutcome.block())
+        content_safety_rails_manager._rails[(SurfaceDirection.INPUT, flow)] = StubRail(RailOutcome.allow())
+        content_safety_rails_manager._rails[(SurfaceDirection.OUTPUT, flow)] = StubRail(RailOutcome.block())
 
         allowed = await content_safety_rails_manager._run_rail(flow, RailDirection.INPUT, MESSAGES)
         blocked = await content_safety_rails_manager._run_rail(flow, RailDirection.OUTPUT, MESSAGES)
@@ -1839,7 +1839,7 @@ class TestRailsThatRewrite:
         rails = {CONTENT_SAFETY_INPUT_FLOW: first}
         if second is not None:
             rails[TOPIC_SAFETY_INPUT_FLOW] = second
-        self._install(manager, RailDirection.INPUT, rails)
+        self._install(manager, SurfaceDirection.INPUT, rails)
 
     async def test_a_rewrite_reaches_the_next_rail(self, nemoguards_rails_manager):
         """The rail behind a masking rail checks the masked text, which is the point of rewriting."""
@@ -1911,7 +1911,7 @@ class TestRailsThatRewrite:
         second_flow = "mask pii on output"
         self._install(
             nemoguards_rails_manager,
-            RailDirection.OUTPUT,
+            SurfaceDirection.OUTPUT,
             {
                 CONTENT_SAFETY_OUTPUT_FLOW: StubRail(_mask_bot_message("call me on <PHONE>")),
                 second_flow: StubRail(RailOutcome.block(reason="unsafe")),
@@ -1954,7 +1954,7 @@ class TestRailsThatRewrite:
         second_flow = "mask pii on output"
         self._install(
             nemoguards_rails_manager,
-            RailDirection.OUTPUT,
+            SurfaceDirection.OUTPUT,
             {CONTENT_SAFETY_OUTPUT_FLOW: StubRail(_mask_bot_message("call me on <PHONE>")), second_flow: recorder},
         )
 
@@ -2003,7 +2003,7 @@ class TestARewriteThatNeverLanded:
 
     async def test_a_failing_masking_rail_leaves_its_rewrite_pending(self, nemoguards_rails_manager):
         """The mask raised rather than deciding, so the text it guards is still as the caller sent it."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = _failing_mask(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = _failing_mask(
             SurfaceDirection.INPUT
         )
 
@@ -2014,7 +2014,7 @@ class TestARewriteThatNeverLanded:
 
     async def test_a_masking_rail_that_blocks_leaves_its_rewrite_pending(self, nemoguards_rails_manager):
         """A block from the mask itself rewrites nothing either, whatever its reason."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
             RailOutcome.block(reason="refused"), transform_target=TransformTarget.USER_MESSAGE
         )
 
@@ -2024,10 +2024,10 @@ class TestARewriteThatNeverLanded:
 
     async def test_a_block_behind_every_mask_leaves_nothing_pending(self, nemoguards_rails_manager):
         """Every mask ran before the judge refused, so a record can carry the masked text."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
             MASKED, SurfaceDirection.INPUT
         )
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW)] = StubRail(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW)] = StubRail(
             RailOutcome.block(reason="off topic")
         )
 
@@ -2038,7 +2038,7 @@ class TestARewriteThatNeverLanded:
 
     async def test_a_mask_that_found_nothing_to_rewrite_leaves_nothing_pending(self, nemoguards_rails_manager):
         """A mask allowing the text as it was still decided, so nothing it guards went unchecked."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = declared_rewriter(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = declared_rewriter(
             SurfaceDirection.INPUT
         )
 
@@ -2049,10 +2049,10 @@ class TestARewriteThatNeverLanded:
 
     async def test_a_mask_the_request_turned_off_leaves_its_rewrite_pending(self, nemoguards_rails_manager):
         """A caller can switch a masking rail off for one request, and the text then goes unmasked."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
             MASKED, SurfaceDirection.INPUT
         )
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW)] = StubRail()
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW)] = StubRail()
 
         result = await nemoguards_rails_manager.is_input_safe(SSN_MESSAGES, enabled=["topic safety check input"])
 
@@ -2061,7 +2061,7 @@ class TestARewriteThatNeverLanded:
 
     async def test_turning_every_rail_off_leaves_a_configured_mask_pending(self, nemoguards_rails_manager):
         """With the direction's rails all off, a configured mask has still not seen the text."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
             MASKED, SurfaceDirection.INPUT
         )
 
@@ -2071,7 +2071,7 @@ class TestARewriteThatNeverLanded:
 
     async def test_a_failing_output_mask_leaves_its_rewrite_pending(self, nemoguards_rails_manager):
         """The output direction reports a mask that never reached the response the same way."""
-        nemoguards_rails_manager._rails[(RailDirection.OUTPUT, CONTENT_SAFETY_OUTPUT_FLOW)] = _failing_mask(
+        nemoguards_rails_manager._rails[(SurfaceDirection.OUTPUT, CONTENT_SAFETY_OUTPUT_FLOW)] = _failing_mask(
             SurfaceDirection.OUTPUT
         )
 
@@ -2083,7 +2083,7 @@ class TestARewriteThatNeverLanded:
 
     async def test_without_a_mask_a_failing_rail_leaves_nothing_pending(self, nemoguards_rails_manager):
         """With no rail free to rewrite, there is no mask a record of the request could be missing."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
             RailOutcome.failure(reason="content safety error")
         )
 
@@ -2099,19 +2099,21 @@ class TestRewritingFlows:
     def test_only_rails_declaring_a_target_are_named(self):
         """What the surface declares decides scheduling, not what a given request produced."""
         rails = {
-            (RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW): StubRail(),
-            (RailDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW): declared_rewriter(SurfaceDirection.INPUT),
+            (SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW): StubRail(),
+            (SurfaceDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW): declared_rewriter(SurfaceDirection.INPUT),
         }
 
-        rewriting = _rewriting_flows(rails, RailDirection.INPUT, [CONTENT_SAFETY_INPUT_FLOW, TOPIC_SAFETY_INPUT_FLOW])
+        rewriting = _rewriting_flows(
+            rails, SurfaceDirection.INPUT, [CONTENT_SAFETY_INPUT_FLOW, TOPIC_SAFETY_INPUT_FLOW]
+        )
 
         assert rewriting == (TOPIC_SAFETY_INPUT_FLOW,)
 
     def test_a_direction_with_no_rewriting_rail_names_nothing(self):
         """The common config, which must keep running exactly as it did."""
-        rails = {(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW): StubRail()}
+        rails = {(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW): StubRail()}
 
-        assert _rewriting_flows(rails, RailDirection.INPUT, [CONTENT_SAFETY_INPUT_FLOW]) == ()
+        assert _rewriting_flows(rails, SurfaceDirection.INPUT, [CONTENT_SAFETY_INPUT_FLOW]) == ()
 
 
 class TestTransformsFirst:
@@ -2382,28 +2384,23 @@ class TestRailCallRecordNaming:
 
 
 class TestRailCallRecordMultipleCalls:
-    """A rail's sink is a list but `RailCallRecord` holds one call, so extras are reported, not dropped."""
+    """A rail record retains its ordered calls and last-call summary."""
 
     @staticmethod
     def _call(model: str, tokens: int) -> LLMCallInfo:
         return LLMCallInfo(llm_model_name=model, prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens)
 
-    def test_the_last_call_wins_and_the_rest_are_logged(self, caplog):
-        """No in-scope rail makes two model calls; if one ever does, that shows up as a warning."""
+    def test_record_retains_both_calls(self):
         calls = [self._call("first-model", 10), self._call("second-model", 20)]
-
-        with caplog.at_level(logging.WARNING, logger="nemoguardrails.guardrails.rails_manager"):
-            record = _rail_call_record(
-                flow="content safety check input $model=content_safety",
-                rail_type="input",
-                result=RailResult.allow(),
-                calls=calls,
-            )
-
+        record = _rail_call_record(
+            flow="content safety check input $model=content_safety",
+            rail_type="input",
+            result=RailResult.allow(),
+            calls=calls,
+        )
         assert record.made_call is True
         assert record.llm_model_name == "second-model"
-        assert record.usage.total_tokens == 20
-        assert "made 2 model calls" in caplog.text
+        assert record.llm_calls == tuple(calls)
 
     def test_one_call_records_it_without_a_warning(self, caplog):
         """The single-call case is the expected one, so it passes through quietly."""
@@ -2632,7 +2629,7 @@ class TestARewriteWithNoTurnToLandOn:
         Raising would surface a rail's fault as a server error; blocking keeps it where every
         other rail failure already lands.
         """
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
             _mask_user_message(MASKED)
         )
 
@@ -2645,7 +2642,7 @@ class TestARewriteWithNoTurnToLandOn:
 
     async def test_the_rails_that_ran_are_still_recorded(self, nemoguards_rails_manager):
         """The generation log covers the whole check, including the rail that misbehaved."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
             _mask_user_message(MASKED)
         )
 
@@ -2657,10 +2654,10 @@ class TestARewriteWithNoTurnToLandOn:
 
     async def test_the_rewrite_already_applied_is_kept_for_the_record(self, nemoguards_rails_manager):
         """The block keeps the text the rails ahead of it left, so the record of the request keeps their mask."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = StubRail(
             _mask_user_message("")
         )
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW)] = StubRail(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, TOPIC_SAFETY_INPUT_FLOW)] = StubRail(
             _mask_user_message(MASKED)
         )
 
@@ -2671,7 +2668,7 @@ class TestARewriteWithNoTurnToLandOn:
 
     async def test_the_rewrite_that_missed_stays_pending(self, nemoguards_rails_manager):
         """The mask landed on no turn, so a record of the request has no mask to rely on."""
-        nemoguards_rails_manager._rails[(RailDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
+        nemoguards_rails_manager._rails[(SurfaceDirection.INPUT, CONTENT_SAFETY_INPUT_FLOW)] = rewriting_stub(
             MASKED, SurfaceDirection.INPUT
         )
 

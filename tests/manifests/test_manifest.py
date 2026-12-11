@@ -56,6 +56,22 @@ def test_manifest_round_trips_with_typed_refs():
     )
 
 
+def test_name_only_action_round_trips_without_an_import_target():
+    action = ActionRef(name="check")
+    manifest = RailManifest(
+        name="cases",
+        spec=RailSpec(
+            actions=RailActions(refs=(action,)),
+            surfaces=(RailSurface(name="case lookup", direction="input", action=action),),
+        ),
+    )
+
+    assert RailManifest.model_validate(manifest.model_dump()) == manifest
+    assert iter_manifest_import_refs(manifest) == ()
+    with pytest.raises(ValueError, match="check.*registered"):
+        import_ref_target(action)
+
+
 def test_metadata_retains_unknown_keys():
     metadata = RailMetadata.model_validate({"display_name": "Acme", "catalog_id": "acme-42"})
 

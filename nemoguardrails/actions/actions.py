@@ -26,6 +26,17 @@ from typing import (
 )
 
 
+def registered_action_name(action: object, name: Optional[str]) -> str:
+    """Use the explicit name, decorator name, or Python callable name in that order."""
+    if name is not None:
+        return name
+    meta = getattr(action, "action_meta", None)
+    inferred = meta["name"] if meta else getattr(action, "__name__", None)
+    if not isinstance(inferred, str) or not inferred:
+        raise ValueError("An explicit name is required for actions without __name__.")
+    return inferred
+
+
 class ActionMeta(TypedDict):
     name: str
     is_system_action: bool

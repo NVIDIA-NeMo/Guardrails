@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tuple, Type, TypeAlias, Union, cast
 
 from nemoguardrails import utils
+from nemoguardrails.actions.actions import registered_action_name
 from nemoguardrails.exceptions import LLMCallException, ToolConversationTooLongError
 from nemoguardrails.manifests import ActionRef, RailCatalog, default_rail_catalog, resolve_import_ref
 
@@ -191,13 +192,7 @@ class ActionDispatcher:
             name (Optional[str]): The name of the action. Defaults to None.
             override (bool): If an action already exists, whether it should be overridden or not.
         """
-        if name is None:
-            action_meta = getattr(action, "action_meta", None)
-            action_name = action_meta["name"] if action_meta else getattr(action, "__name__", None)
-            if not isinstance(action_name, str) or not action_name:
-                raise ValueError("An explicit name is required for actions without __name__.")
-        else:
-            action_name = name
+        action_name = registered_action_name(action, name)
 
         # If we're not allowed to override, we stop.
         if action_name in self._registered_actions or action_name in self._lazy_action_refs:
@@ -246,7 +241,8 @@ class ActionDispatcher:
             if manifest.actions is None:
                 continue
             for action_ref in manifest.actions.refs:
-                self._register_action_ref(action_ref)
+                if action_ref.target is not None:
+                    self._register_action_ref(action_ref)
 
     def _load_unmanifested_library_actions(self, library_path: Path) -> None:
         """Load pre-manifest library packages that register actions directly.

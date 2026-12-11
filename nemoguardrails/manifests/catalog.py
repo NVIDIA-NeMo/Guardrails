@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, Mapping, Optional, Tuple, TypeVar
 
-from nemoguardrails.manifests.manifest import ActionRef, RailDirection, RailManifest, RailSurface
+from nemoguardrails.manifests.manifest import RailDirection, RailManifest, RailSurface
+
+BUILTIN_RAILS_PATH = Path(__file__).resolve().parents[1] / "library"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +65,7 @@ class RailCatalog:
         surface_owners: Dict[Tuple[RailDirection, str], str] = {}
         config_owners: Dict[str, str] = {}
         flow_owners: Dict[str, str] = {}
-        action_owners: Dict[str, Tuple[str, ActionRef]] = {}
+        action_owners: Dict[str, str] = {}
         for record in records:
             manifest = record.manifest
             declared_actions = set(manifest.actions.refs if manifest.actions is not None else ())
@@ -84,10 +86,10 @@ class RailCatalog:
                     existing_action = action_owners.get(action_ref.name)
                     if existing_action is not None:
                         raise ValueError(
-                            f"Rail action {action_ref.name!r} is already provided by {existing_action[0]!r}; "
+                            f"Rail action {action_ref.name!r} is already provided by {existing_action!r}; "
                             f"cannot also provide it from {manifest.name!r}."
                         )
-                    action_owners[action_ref.name] = (manifest.name, action_ref)
+                    action_owners[action_ref.name] = manifest.name
             for surface in manifest.surfaces:
                 if surface.action not in declared_actions:
                     raise ValueError(
@@ -118,7 +120,7 @@ class RailCatalog:
     def discover_built_ins(cls, library_path: Optional[Path] = None) -> "RailCatalog":
         """Discover built-in manifests from `rail.py` modules under the library."""
         if library_path is None:
-            library_path = Path(__file__).resolve().parents[1] / "library"
+            library_path = BUILTIN_RAILS_PATH
         records = []
         for manifest_file in sorted(library_path.rglob("rail.py")):
             relative_module = manifest_file.relative_to(library_path).with_suffix("")

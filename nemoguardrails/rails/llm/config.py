@@ -19,10 +19,11 @@ import importlib.metadata
 import logging
 import os
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
 from enum import Enum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Literal, Optional, Set, Tuple, Union
 
 import yaml
@@ -31,6 +32,9 @@ from pydantic import (
     ConfigDict,
     Field,
     ModelWrapValidatorHandler,
+    PrivateAttr,
+    SerializeAsAny,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -41,6 +45,8 @@ from nemoguardrails.exceptions import (
     InvalidRailsConfigurationError,
 )
 from nemoguardrails.library.self_check.utils import get_self_check_prompt_task
+from nemoguardrails.manifests import RailDirection, RailManifest, normalize_configured_surface_name
+from nemoguardrails.manifests.local import ApplicationRails, LocalManifestLoader
 from nemoguardrails.rails.llm.options import DEPRECATED_TOOL_RAIL_FIELDS
 from nemoguardrails.rails.llm.rails_config_fields import (
     build_rails_config_data,
@@ -54,6 +60,12 @@ if TYPE_CHECKING:
     from nemoguardrails.manifests import RailSurface
 
 log = logging.getLogger(__name__)
+
+ADDED_BY_LLMRAILS = "_added_by_llmrails"
+_MANIFEST_DIRS_REQUIRE_PATH = (
+    "rail_manifest_dirs requires RailsConfig.from_path(...) to resolve directories. "
+    "For RailsConfig.from_content(...), remove rail_manifest_dirs and pass rail_manifests=[RAIL] in Python."
+)
 
 # Load the default config values from the file
 with open(os.path.join(os.path.dirname(__file__), "default_config.yml")) as _fc:
@@ -514,6 +526,13 @@ class HooksServerConfig(BaseModel):
         return any(isinstance(entry, ToolEntry) for entry in self.allowed_tools)
 
 
+# Global validators use their own dispatch path. Per-tool flows resolve through the manifest catalog.
+IORAILS_GLOBAL_TOOL_FLOWS = {
+    RailDirection.TOOL_CALL: frozenset({"tool call validation"}),
+    RailDirection.TOOL_RESULT: frozenset({"tool result validation"}),
+}
+
+
 class ToolCallRails(BaseModel):
     """Configuration of tool call rails.
 
@@ -647,10 +666,12 @@ def __dir__():
 class Rails(BaseModel):
     """Configuration of specific rails."""
 
-    config: RailsConfigData = Field(  # pyright: ignore[reportInvalidTypeForm]
-        default_factory=RailsConfigData,
+    config: SerializeAsAny[RailsConfigData] = Field(  # pyright: ignore[reportInvalidTypeForm]
+        default_factory=dict,
+        validate_default=True,
         description="Configuration data for specific rails that are supported out-of-the-box.",
     )
+
     input: InputRails = Field(default_factory=InputRails, description="Configuration of the input rails.")
     output: OutputRails = Field(default_factory=OutputRails, description="Configuration of the output rails.")
     retrieval: RetrievalRails = Field(
@@ -679,6 +700,19 @@ class Rails(BaseModel):
         description="DEPRECATED: Use tool_result instead.",
         exclude=True,
     )
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _local_settings(cls, value, info: ValidationInfo):
+        application = info.context
+        if isinstance(application, ApplicationRails):
+            manifests = {r.manifest.name: r.manifest for r in application.records if r.manifest.config_schema}
+            if manifests:
+                model = build_rails_config_data(
+                    base=RailsConfigData, manifests=manifests, model_name="LocalRailsConfigData"
+                )
+                return model.model_validate(value)
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -825,6 +859,12 @@ def _join_config(dest_config: dict, additional_config: dict, source: Optional[st
             dest_config.get("embedding_search_provider", {}) or additional_config["embedding_search_provider"]
         )
 
+    if "rail_manifest_dirs" in additional_config:
+        directories = additional_config["rail_manifest_dirs"]
+        if not isinstance(directories, list):
+            raise ValueError("rail_manifest_dirs must be a list of relative directories")
+        dest_config.setdefault("rail_manifest_dirs", []).extend(directories)
+
     # We join the arrays and keep only unique elements for import paths.
     dest_config["import_paths"] = dest_config.get("import_paths", [])
     for import_path in additional_config.get("import_paths", []):
@@ -867,6 +907,7 @@ def _join_config(dest_config: dict, additional_config: dict, source: Optional[st
             "actions_server_url",
             "sensitive_data_detection",
             "embedding_search_provider",
+            "rail_manifest_dirs",
             "import_paths",
             "hooks_server",
         }
@@ -879,8 +920,14 @@ def _join_config(dest_config: dict, additional_config: dict, source: Optional[st
     merge_two_dicts(dest_config.get("custom_data", {}), additional_config, ignore_fields)
 
 
+def _load_railsignore_patterns(config_path: str) -> set[str]:
+    railsignore_path = utils.get_railsignore_path(config_path)
+    return utils.get_railsignore_patterns(railsignore_path) if railsignore_path else set()
+
+
 def _load_path(
     config_path: str,
+    loader: Optional[LocalManifestLoader] = None,
 ) -> Tuple[dict, List[Tuple[str, str]]]:
     """Load a configuration object from the specified path.
 
@@ -898,11 +945,13 @@ def _load_path(
     if not os.path.exists(config_path):
         raise ValueError(f"Could not find config path: {config_path}")
 
-    # the first .railsignore file found from cwd down to its subdirectories
-    railsignore_path = utils.get_railsignore_path(config_path)
-    ignore_patterns = utils.get_railsignore_patterns(railsignore_path) if railsignore_path else set()
+    ignore_patterns = _load_railsignore_patterns(config_path)
 
     if os.path.isdir(config_path):
+        root_directory = Path(config_path).resolve()
+        manifest_files = []
+        if loader is not None:
+            loader.config_roots[root_directory] = None
         for root, _, files in os.walk(config_path, followlinks=True):
             # Followlinks to traverse symlinks instead of ignoring them.
 
@@ -920,6 +969,11 @@ def _load_path(
                 full_path = os.path.join(root, file)
                 rel_path = os.path.relpath(full_path, config_path)
 
+                if loader is not None and file == "rail.py":
+                    if not rel_path.startswith(f"kb{os.sep}"):
+                        manifest_files.append(Path(full_path))
+                    continue
+
                 # If it's a file in the `kb` folder we need to append it to the docs
                 if rel_path.startswith("kb"):
                     _raw_config = {"docs": []}
@@ -930,11 +984,17 @@ def _load_path(
                 elif file.endswith(".yml") or file.endswith(".yaml"):
                     with open(full_path, "r", encoding="utf-8") as f:
                         _raw_config = yaml.safe_load(f.read())
+                    if loader is not None and _raw_config:
+                        loader.collect(_raw_config, Path(full_path), root_directory, ignore_patterns)
 
                 elif file.endswith(".co"):
                     colang_files.append((file, full_path))
 
                 _join_config(raw_config, _raw_config, source=full_path)
+
+        if loader is not None and "rail_manifest_dirs" not in raw_config:
+            for manifest_file in sorted(manifest_files):
+                loader.add_file(manifest_file, root_directory)
 
     # If it's just a .co file, we append it as is to the config.
     elif config_path.endswith(".co"):
@@ -943,7 +1003,9 @@ def _load_path(
     return raw_config, colang_files
 
 
-def _load_imported_paths(raw_config: dict, colang_files: List[Tuple[str, str]]):
+def _load_imported_paths(
+    raw_config: dict, colang_files: List[Tuple[str, str]], loader: Optional[LocalManifestLoader] = None
+):
     """Load recursively all the imported path in the specified raw_config.
 
     Args:
@@ -983,7 +1045,7 @@ def _load_imported_paths(raw_config: dict, colang_files: List[Tuple[str, str]]):
                     f"Import path '{formated_import_path}' could not be resolved.",
                 )
 
-            _raw_config, _colang_files = _load_path(actual_path)
+            _raw_config, _colang_files = _load_path(actual_path, loader)
 
             # Join them.
             _join_config(raw_config, _raw_config, source=actual_path)
@@ -997,6 +1059,7 @@ def _parse_colang_files_recursively(
     raw_config: dict,
     colang_files: List[Tuple[str, str]],
     parsed_colang_files: List[dict],
+    loader: Optional[LocalManifestLoader] = None,
 ):
     """Helper function to parse all the Colang files.
 
@@ -1036,7 +1099,7 @@ def _parse_colang_files_recursively(
 
         # If there are any new imports, we load them
         if raw_config.get("import_paths"):
-            _load_imported_paths(raw_config, colang_files)
+            _load_imported_paths(raw_config, colang_files, loader)
 
     if colang_version == "2.x" and _has_input_output_config_rails(raw_config):
         rails_flows = _get_rails_flows(raw_config)
@@ -1113,6 +1176,10 @@ class RailsConfig(BaseModel):
         default_factory=list,
         description="A list of additional paths from which configuration elements (colang flows, .yml files, actions)"
         " should be loaded.",
+    )
+    rail_manifest_dirs: List[str] = Field(
+        default_factory=list,
+        description="Trusted config-relative directories containing application rail.py manifests.",
     )
     imported_paths: Optional[Dict[str, str]] = Field(
         default_factory=dict,
@@ -1192,6 +1259,60 @@ class RailsConfig(BaseModel):
         description="Configuration for OTEL metrics emission (independent of tracing).",
     )
 
+    _application_rails: Optional[ApplicationRails] = PrivateAttr(default=None)
+    _config_roots: Tuple[Path, ...] = PrivateAttr(default=())
+
+    @property
+    def application_rails(self) -> Optional[ApplicationRails]:
+        return self._application_rails
+
+    def application_hook_files(self) -> list[str]:
+        """Use only directories actually read by the trusted config loader."""
+        return [str(root / "config.py") for root in self._config_roots if (root / "config.py").is_file()]
+
+    def iorails_hook_files(self) -> list[str]:
+        """Run trusted init hooks when an input, output or per-tool surface can consume registrations."""
+        if (
+            self.rails.input.flows
+            or self.rails.output.flows
+            or any(self.rails.tool_call.per_tool.values())
+            or any(self.rails.tool_result.per_tool.values())
+        ):
+            return self.application_hook_files()
+        return []
+
+    def selects_application_rail(self) -> bool:
+        """Identify a selected local surface, including a local name misplaced in YAML."""
+        app = self.application_rails
+        if app is None:
+            return False
+        local_names = {name for _, name in app.surfaces}
+        surfaces = app.catalog.surfaces()
+
+        def selects_local(direction, flow):
+            name = normalize_configured_surface_name(flow)
+            key = (direction, name)
+            return key in app.surfaces or (name in local_names and key not in surfaces)
+
+        if any(selects_local(RailDirection.INPUT, flow) for flow in self.rails.input.flows):
+            return True
+        if any(selects_local(RailDirection.OUTPUT, flow) for flow in self.rails.output.flows):
+            return True
+        for item in _tool_rail_flows(self.rails):
+            direction = RailDirection(item.direction)
+            if item.tool_name is None and _get_flow_name(item.flow) in IORAILS_GLOBAL_TOOL_FLOWS[direction]:
+                continue
+            if selects_local(direction, item.flow):
+                return True
+        return False
+
+    @field_validator("rail_manifest_dirs")
+    @classmethod
+    def _require_file_config(cls, value, info: ValidationInfo):
+        if value and not isinstance(info.context, ApplicationRails):
+            raise ValueError(_MANIFEST_DIRS_REQUIRE_PATH)
+        return value
+
     @model_validator(mode="wrap")
     @classmethod
     def warn_unknown_keys(cls, values: Any, handler: ModelWrapValidatorHandler["RailsConfig"]) -> "RailsConfig":
@@ -1259,7 +1380,7 @@ class RailsConfig(BaseModel):
     @model_validator(mode="after")
     def check_model_exists_for_tool_rails(self) -> "RailsConfig":
         """Make sure we have every model a tool rail's manifest binds, such as the judge named by `$model=`"""
-        from nemoguardrails.manifests import RailDirection, default_rail_catalog, parse_configured_surface
+        from nemoguardrails.manifests import default_rail_catalog, parse_configured_surface
 
         tool_rail_flows = list(_tool_rail_flows(self.rails))
         if not tool_rail_flows:
@@ -1370,9 +1491,9 @@ class RailsConfig(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def check_streaming_can_apply_output_rewrites(cls, values):
+    def check_streaming_can_apply_output_rewrites(cls, values, info: ValidationInfo | None):
         """Reject configs whose output rails transform response with `stream_first` == True"""
-        from nemoguardrails.manifests import RailDirection, default_rail_catalog, parse_configured_surface
+        from nemoguardrails.manifests import default_rail_catalog, parse_configured_surface
 
         rails = values.get("rails") or {}
         output = rails.get("output") or {}
@@ -1380,7 +1501,10 @@ class RailsConfig(BaseModel):
         if not streaming.get("enabled", False):
             return values
 
-        surfaces = default_rail_catalog().surfaces()
+        catalog = (
+            info.context.catalog if info and isinstance(info.context, ApplicationRails) else default_rail_catalog()
+        )
+        surfaces = catalog.surfaces()
         rewriting = []
         for flow in output.get("flows") or []:
             try:
@@ -1512,31 +1636,39 @@ class RailsConfig(BaseModel):
     def from_path(
         cls,
         config_path: str,
+        *,
+        rail_manifests: Sequence[RailManifest] = (),
     ):
-        """Loads a configuration from a given path.
+        """Load a configuration from a YAML file or a directory.
 
-        Supports loading a from a single file, or from a directory.
+        Directories discover rail.py manifests. Pass rail_manifests to add declarations from Python.
         """
         if "," in config_path or config_path != config_path.strip():
             raise ValueError(
                 f"Invalid config path {config_path!r}. Paths cannot contain commas or begin or end with whitespace."
             )
 
+        loader = LocalManifestLoader()
         # If the config path is a file, we load the YAML content.
         # Otherwise, if it's a folder, we iterate through all files.
         if os.path.isfile(config_path) and config_path.endswith((".yaml", ".yml")):
             with open(config_path) as f:
                 raw_config = yaml.safe_load(f.read())
+            source = Path(config_path)
+            parent = source.resolve().parent
+            loader.config_roots[parent] = None
+            if "rail_manifest_dirs" in raw_config:
+                loader.collect(raw_config, source, parent, _load_railsignore_patterns(str(source.parent)))
 
         elif os.path.isdir(config_path):
-            raw_config, colang_files = _load_path(config_path)
+            raw_config, colang_files = _load_path(config_path, loader)
 
             # If we have import paths, we also need to load them.
             if raw_config.get("import_paths"):
-                _load_imported_paths(raw_config, colang_files)
+                _load_imported_paths(raw_config, colang_files, loader)
 
             # Parse the colang files after we know the colang version
-            _parse_colang_files_recursively(raw_config, colang_files, parsed_colang_files=[])
+            _parse_colang_files_recursively(raw_config, colang_files, parsed_colang_files=[], loader=loader)
 
         else:
             raise ValueError(f"Invalid config path {config_path}.")
@@ -1547,7 +1679,16 @@ class RailsConfig(BaseModel):
 
         raw_config["config_path"] = config_path
 
-        return cls.parse_object(raw_config)
+        records = loader.load()
+        application = (
+            ApplicationRails(records, rail_manifests)
+            if records or rail_manifests or raw_config.get("rail_manifest_dirs")
+            else None
+        )
+        config = cls.parse_object(raw_config, application=application)
+        roots = list(loader.config_roots)
+        config._config_roots = tuple(roots[1:] + roots[:1])  # Imported hooks run before the root hook.
+        return config
 
     @classmethod
     def from_content(
@@ -1555,8 +1696,10 @@ class RailsConfig(BaseModel):
         colang_content: Optional[str] = None,
         yaml_content: Optional[str] = None,
         config: Optional[dict] = None,
+        *,
+        rail_manifests: Sequence[RailManifest] = (),
     ):
-        """Loads a configuration from the provided colang/YAML content/config dict."""
+        """Load Colang, YAML, or a configuration dict, optionally with RailManifest objects."""
         from nemoguardrails.colang import parse_colang_file
 
         raw_config = {}
@@ -1604,10 +1747,13 @@ class RailsConfig(BaseModel):
         if len(raw_config.get("instructions", [])) == 0:
             raw_config["instructions"] = _default_config["instructions"]
 
-        return cls.parse_object(raw_config)
+        if raw_config.get("rail_manifest_dirs"):
+            raise ValueError(_MANIFEST_DIRS_REQUIRE_PATH)
+        application = ApplicationRails((), rail_manifests) if rail_manifests else None
+        return cls.parse_object(raw_config, application=application)
 
     @classmethod
-    def parse_object(cls, obj):
+    def parse_object(cls, obj, *, application: Optional[ApplicationRails] = None):
         """Parses a configuration object from a given dictionary."""
         from nemoguardrails.colang import parse_flow_elements
 
@@ -1620,7 +1766,9 @@ class RailsConfig(BaseModel):
                 if flow_data.get("elements") and not flow_data["elements"][0].get("_type"):
                     flow_data["elements"] = parse_flow_elements(flow_data["elements"])
 
-        return cls.model_validate(obj)
+        config = cls.model_validate(obj, context=application)
+        config._application_rails = application
+        return config
 
     def __add__(self, other):
         """Adds two RailsConfig objects."""
@@ -1700,8 +1848,36 @@ def _join_rails_configs(base_rails_config: RailsConfig, updated_rails_config: Ra
         updated_rails_config.model_dump()["config_path"] or "",
     ]
     combined_rails_config_dict["config_path"] = ",".join(filter(None, config_paths))
-    combined_rails_config = RailsConfig.parse_object(combined_rails_config_dict)
+    applications = [
+        config.application_rails for config in (base_rails_config, updated_rails_config) if config.application_rails
+    ]
+    records = {r.source: r for app in applications for r in app.file_records}
+    rail_manifests = []
+    for app in applications:
+        for manifest in app.rail_manifests:
+            if manifest not in rail_manifests:
+                rail_manifests.append(manifest)
+    application = ApplicationRails(tuple(records.values()), rail_manifests) if applications else None
+    if application:
+        selected = base_rails_config.rails.model_fields_set | updated_rails_config.rails.model_fields_set
+        combined_rails_config_dict["rails"] = {
+            k: v for k, v in combined_rails_config_dict["rails"].items() if k in selected
+        }
+    combined_rails_config = RailsConfig.parse_object(combined_rails_config_dict, application=application)
+    combined_rails_config._config_roots = tuple(
+        dict.fromkeys((*base_rails_config._config_roots, *updated_rails_config._config_roots))
+    )
     return combined_rails_config
+
+
+def _iorails_only_tool_settings(config: RailsConfig) -> List[str]:
+    """The tool rail settings *config* sets that only the IORails engine runs."""
+    settings = []
+    if any(config.rails.tool_call.per_tool.values()):
+        settings.append("rails.tool_call.per_tool")
+    if any(config.rails.tool_result.per_tool.values()):
+        settings.append("rails.tool_result.per_tool")
+    return settings
 
 
 def _has_input_output_config_rails(raw_config):

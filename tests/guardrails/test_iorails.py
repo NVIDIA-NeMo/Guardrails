@@ -1069,7 +1069,7 @@ class TestGenerate:
             iorails.generate(messages=messages)
 
         mock_iorails.assert_called_once()
-        assert mock_iorails.call_args.kwargs == {"llm": None, "_report_usage": False}
+        assert mock_iorails.call_args.kwargs == {"llm": None, "_report_usage": False, "_registrations": ({}, {})}
 
     def test_generate_raises_when_called_from_async_loop(self, iorails_sync):
         """generate() raises RuntimeError when called inside a running event loop."""

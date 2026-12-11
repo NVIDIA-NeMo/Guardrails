@@ -226,7 +226,7 @@ def test_streaming_ignores_a_flow_the_surface_parser_rejects():
         }
     }
 
-    assert RailsConfig.check_streaming_can_apply_output_rewrites(values) is values
+    assert RailsConfig.check_streaming_can_apply_output_rewrites(values, None) is values
 
 
 def test_streaming_ignores_a_flow_the_catalog_does_not_describe():
@@ -240,4 +240,4 @@ def test_streaming_ignores_a_flow_the_catalog_does_not_describe():
         }
     }
 
-    assert RailsConfig.check_streaming_can_apply_output_rewrites(values) is values
+    assert RailsConfig.check_streaming_can_apply_output_rewrites(values, None) is values

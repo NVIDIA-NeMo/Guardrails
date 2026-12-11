@@ -1,0 +1,935 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Exercise application rail discovery, registration, and execution through the public facade."""
+
+import asyncio
+import pickle
+from importlib import import_module
+from textwrap import dedent
+
+import pytest
+import yaml
+
+from nemoguardrails import Guardrails, RailsConfig
+from nemoguardrails.actions import action
+from nemoguardrails.actions.rail_outcome import RailOutcome
+from nemoguardrails.exceptions import InvalidRailsConfigurationError
+from nemoguardrails.guardrails.compiled_rail import RailCompilationError
+from nemoguardrails.guardrails.iorails import IORails
+from nemoguardrails.manifests import ActionRef, Binding, RailActions, RailManifest, RailSpec, RailSurface
+from nemoguardrails.rails.llm.options import RailStatus, RailType, ToolViolationType
+from nemoguardrails.testing.fake_model import FakeLLMModel
+from nemoguardrails.types import LLMResponse, ToolCall, ToolCallFunction
+from tests.guardrails.tool_helpers import make_tool_conversation, tool_call_turn, wire_tool_call
+
+
+def manifest(
+    root,
+    surface="case lookup",
+    action_name="check_case_reference",
+    direction="input",
+    *,
+    target=None,
+    bindings=None,
+    import_target=None,
+):
+    folder = root / "rails" / surface.replace(" ", "_")
+    folder.mkdir(parents=True)
+    if bindings is None:
+        bindings = {"text": "user_message" if direction == "input" else "bot_message"}
+    (folder / "rail.py").write_text(
+        dedent(f"""
+        from nemoguardrails.manifests import Binding, RailActions, RailManifest, RailSpec, RailSurface, ActionRef
+        ref = ActionRef(name={action_name!r}, target={import_target!r})
+        RAIL = RailManifest(name={folder.name!r}, spec=RailSpec(
+            actions=RailActions(refs=(ref,)),
+            surfaces=(RailSurface(name={surface!r}, direction={direction!r}, action=ref, transform_target={target!r},
+                                  bindings=tuple(Binding.context(param, key) for param, key in {bindings!r}.items())),),
+        ))
+    """)
+    )
+
+
+def write_config(root, *, inputs=("case lookup",), outputs=(), extra=None):
+    (root / "config.yml").write_text(
+        yaml.safe_dump(
+            {
+                "models": [],
+                "rail_manifest_dirs": ["rails"],
+                "rails": {"input": {"flows": list(inputs)}, "output": {"flows": list(outputs)}},
+                **(extra or {}),
+            }
+        )
+    )
+
+
+def message(text):
+    return [{"role": "user", "content": text}]
+
+
+HOOK = """
+from nemoguardrails.actions.rail_outcome import RailOutcome
+
+def check_case_reference(text, case_directory):
+    if text in case_directory:
+        return RailOutcome.allow()
+    return RailOutcome.block(metadata={"refusal_message": "Unknown case."})
+
+def init(app):
+    app.register_action(check_case_reference)
+    app.register_action_param("case_directory", {"CASE-17"})
+"""
+
+
+@pytest.mark.asyncio
+async def test_hook_and_execution_log(tmp_path):
+    manifest(tmp_path)
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+    llm = FakeLLMModel(responses=[])
+    config = RailsConfig.from_path(str(tmp_path))
+    async with Guardrails(config, llm=llm, require_iorails=True) as app:
+        assert isinstance(app.rails_engine, IORails)
+        assert (await app.check_async(message("CASE-17"))).status.value == "passed"
+        denied = await app.check_async(message("CASE-99"))
+        assert (denied.status.value, denied.rail, denied.content) == ("blocked", "case lookup", "Unknown case.")
+        response = await app.generate_async(messages=message("CASE-99"), options={"log": {"activated_rails": True}})
+        (rail,) = response.log.activated_rails
+        (executed,) = rail.executed_actions
+        assert (rail.name, rail.stop, executed.action_name, executed.llm_calls) == (
+            "case lookup",
+            True,
+            "check_case_reference",
+            [],
+        )
+        assert llm.inference_count == 0
+
+
+@pytest.mark.asyncio
+async def test_embedded_registration_retry_and_isolation(tmp_path):
+    manifest(tmp_path)
+    write_config(tmp_path)
+    config = RailsConfig.from_path(str(tmp_path))
+    app, other = (Guardrails(config, require_iorails=True) for _ in range(2))
+
+    @action(name="check_case_reference")
+    async def check(text, allowed):
+        return RailOutcome.allow() if text in allowed else RailOutcome.block()
+
+    try:
+        with pytest.raises(RailCompilationError, match="case lookup.*check_case_reference"):
+            await app.startup()
+        assert app.register_action(check) is app
+        with pytest.raises(RailCompilationError, match="check_case_reference.*allowed"):
+            await app.startup()
+        app.register_action_param("allowed", {"A"})
+        other.register_action(check).register_action_param("allowed", {"B"})
+        assert (await app.check_async(message("A"))).status.value == "passed"
+        assert (await other.check_async(message("A"))).status.value == "blocked"
+        with pytest.raises(RailCompilationError, match="text"):
+            app.register_action(lambda: False, "check_case_reference")
+        assert (await app.check_async(message("A"))).status.value == "passed"
+        app.register_action_param("allowed", {"B"})
+        assert (await app.check_async(message("A"))).status.value == "blocked"
+    finally:
+        await app.shutdown()
+        await other.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_inflight_override_and_multiple_rails(tmp_path):
+    manifest(tmp_path, "wait", "pause")
+    manifest(tmp_path)
+    write_config(tmp_path, inputs=("wait", "case lookup"))
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause(text):
+        entered.set()
+        await resume.wait()
+        return RailOutcome.allow()
+
+    app.register_action(pause).register_action(lambda text: RailOutcome.allow(), "check_case_reference")
+    async with app:
+        pending = asyncio.create_task(app.check_async(message("A")))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            app.register_action(lambda text: RailOutcome.block(), "check_case_reference")
+        finally:
+            resume.set()
+        assert (await pending).status.value == "passed"
+        assert (await app.check_async(message("A"))).status.value == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_per_tool_hook_checks_calls_and_linked_results(tmp_path):
+    manifest(
+        tmp_path, "allowed city", "check_city", "tool_call", bindings={"call": "tool_call", "tool": "tool_definition"}
+    )
+    manifest(
+        tmp_path,
+        "public forecast",
+        "check_forecast",
+        "tool_result",
+        bindings={"call": "tool_call", "result": "tool_result"},
+    )
+    write_config(
+        tmp_path,
+        extra={
+            "rails": {
+                "tool_call": {"per_tool": {"get_weather": ["allowed city"]}},
+                "tool_result": {"per_tool": {"get_weather": ["public forecast"]}},
+            }
+        },
+    )
+    (tmp_path / "config.py").write_text(
+        dedent("""
+        from nemoguardrails.actions.rail_outcome import RailOutcome
+
+        def check_city(call, tool, city):
+            if tool and tool.key == call.function.name and call.function.arguments.get("city") == city:
+                return RailOutcome.allow()
+            return RailOutcome.block()
+
+        async def check_forecast(call, result):
+            if result.call_id == call.id and result.content == "18C":
+                return RailOutcome.allow()
+            return RailOutcome.block()
+
+        def init(app):
+            app.register_action(check_city)
+            app.register_action(check_forecast)
+            app.register_action_param("city", "Paris")
+    """)
+    )
+    tools = [{"type": "function", "function": {"name": "get_weather"}}]
+    history = make_tool_conversation(result_name=None)
+    denied_result = [*history[:-1], {**history[-1], "content": "private"}]
+    model = FakeLLMModel(responses=[])
+    async with Guardrails(RailsConfig.from_path(str(tmp_path)), llm=model, require_iorails=True) as app:
+
+        async def check_call(messages):
+            return await app.check_async(messages, rail_types=[RailType.TOOL_CALL], tools=tools)
+
+        assert (await check_call(history[:-1])).status == RailStatus.PASSED
+        assert (await check_call(tool_call_turn(wire_tool_call("other_tool")))).status == RailStatus.PASSED
+        assert (await app.check_async(history, rail_types=[RailType.TOOL_RESULT])).status == RailStatus.PASSED
+        app.register_action_param("city", "London")
+        call = await check_call(history[:-1])
+        result = await app.check_async(denied_result, rail_types=[RailType.TOOL_RESULT])
+        for checked, direction, rail, index in (
+            (call, "tool_call", "allowed city", 0),
+            (result, "tool_result", "public forecast", 2),
+        ):
+            assert (checked.status, checked.rail) == (RailStatus.BLOCKED, rail)
+            (violation,) = checked.tool_violations
+            assert (
+                violation.kind,
+                violation.violation_type,
+                violation.tool_name,
+                violation.tool_call_id,
+                violation.index,
+            ) == (
+                direction,
+                ToolViolationType.PER_TOOL_RAIL,
+                "get_weather",
+                "call_1",
+                index,
+            )
+        response = await app.generate_async(messages=denied_result, options={"log": {"activated_rails": True}})
+        (activated,) = response.log.activated_rails
+        assert (activated.name, activated.type, activated.executed_actions[0].action_name) == (
+            "public forecast",
+            "tool_result",
+            "check_forecast",
+        )
+        assert model.inference_count == 0
+
+
+@pytest.mark.asyncio
+async def test_inflight_generation_preserves_tool_call_and_registered_action(tmp_path):
+    manifest(tmp_path, "wait", "pause")
+    manifest(tmp_path, "city policy", "check_city", "tool_call", bindings={"call": "tool_call"})
+    write_config(
+        tmp_path,
+        extra={"rails": {"input": {"flows": ["wait"]}, "tool_call": {"per_tool": {"get_weather": ["city policy"]}}}},
+    )
+    call = ToolCall(id="call_1", function=ToolCallFunction(name="get_weather", arguments={"city": "Paris"}))
+    answer = LLMResponse(content="", tool_calls=[call], finish_reason="tool_calls")
+    model = FakeLLMModel(llm_responses=[answer, answer])
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), llm=model, require_iorails=True)
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause(text):
+        entered.set()
+        await resume.wait()
+        return RailOutcome.allow()
+
+    def check_city(call):
+        call.function.arguments["city"] = "London"
+        return RailOutcome.allow()
+
+    app.register_action(pause).register_action(check_city)
+    async with app:
+        pending = asyncio.create_task(
+            app.generate_async(messages=message("Weather?"), options={"log": {"activated_rails": True}})
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            app.register_action(lambda call: RailOutcome.block(), "check_city")
+        finally:
+            resume.set()
+        first = await pending
+        assert first.tool_calls[0]["function"]["arguments"] == {"city": "Paris"}
+        rail = first.log.activated_rails[-1]
+        assert (rail.type, rail.name, rail.executed_actions[0].action_name) == (
+            "tool_call",
+            "city policy",
+            "check_city",
+        )
+        streamed = [chunk async for chunk in app.stream_async(messages=message("Weather?"))]
+        assert any(isinstance(chunk, str) and "tool_call_rails" in chunk for chunk in streamed)
+        assert all(isinstance(chunk, str) for chunk in streamed)
+
+
+def test_per_tool_registration_binding_and_placement_errors(tmp_path):
+    manifest(tmp_path, "city policy", "check_city", "tool_call", bindings={"result": "tool_result"})
+
+    def configure(section, routes):
+        write_config(tmp_path, extra={"rails": {section: routes}})
+        return Guardrails(RailsConfig.from_path(str(tmp_path)))
+
+    with pytest.raises(ValueError, match="city policy"):
+        configure("tool_call", {"flows": ["city policy"]})
+    with pytest.raises(ValueError, match="city policy.*direction TOOL_RESULT.*TOOL_CALL"):
+        configure("tool_result", {"per_tool": {"get_weather": ["city policy"]}})
+    app = configure("tool_call", {"per_tool": {"get_weather": ["city policy"]}})
+    with pytest.raises(RailCompilationError, match="city policy.*check_city"):
+        app.check(tool_call_turn(wire_tool_call()), rail_types=[RailType.TOOL_CALL])
+    app.register_action(lambda result: RailOutcome.allow(), "check_city")
+    with pytest.raises(RailCompilationError, match="city policy.*tool_result.*tool_call"):
+        app.check(tool_call_turn(wire_tool_call()), rail_types=[RailType.TOOL_CALL])
+
+
+def test_global_validator_does_not_select_local_surface_of_the_same_name(tmp_path):
+    manifest(tmp_path, "tool call validation", "check_city", "tool_call", bindings={"call": "tool_call"})
+    write_config(tmp_path, extra={"rails": {"tool_call": {"flows": ["tool call validation"]}}})
+    (tmp_path / "config.py").write_text("raise AssertionError('unselected application hook')")
+    with pytest.warns(UserWarning, match="config.py"):
+        Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+
+
+@pytest.mark.parametrize("direction", [RailType.TOOL_CALL, RailType.TOOL_RESULT])
+def test_per_tool_actions_cannot_rewrite(tmp_path, direction):
+    manifest(tmp_path, "custom policy", "check_policy", direction.value, bindings={"value": direction.value})
+    write_config(tmp_path, extra={"rails": {direction.value: {"per_tool": {"get_weather": ["custom policy"]}}}})
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    app.register_action(lambda value: RailOutcome.transform([("bot_message", "replacement")]), "check_policy")
+    history = make_tool_conversation()
+    checked = app.check(history[:-1] if direction == RailType.TOOL_CALL else history, rail_types=[direction])
+    assert checked.status == RailStatus.BLOCKED
+    assert checked.tool_violations[0].violation_type == ToolViolationType.RAIL_FAILED
+
+
+def test_wrong_direction_without_fallback(tmp_path):
+    manifest(tmp_path)
+    write_config(tmp_path, inputs=(), outputs=("case lookup",))
+    with pytest.raises(ValueError, match="case lookup.*direction OUTPUT.*INPUT"):
+        Guardrails(RailsConfig.from_path(str(tmp_path)))
+
+
+def test_trusted_discovery(tmp_path):
+    with pytest.raises(ValueError, match="requires RailsConfig.from_path"):
+        RailsConfig.from_content(config={"models": [], "rail_manifest_dirs": ["rails"]})
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    manifest(tmp_path)
+    (app_dir / "rails").symlink_to(tmp_path / "rails", target_is_directory=True)
+    write_config(app_dir)
+    with pytest.raises(ValueError, match="must exist inside"):
+        RailsConfig.from_path(str(app_dir))
+
+
+def test_config_directory_discovers_nested_manifest_without_directory_setting(tmp_path):
+    manifest(tmp_path)
+    policy_dir = tmp_path / "kb_policies" / "support" / "messages"
+    policy_dir.parent.mkdir(parents=True)
+    (tmp_path / "rails" / "case_lookup").rename(policy_dir)
+    (tmp_path / "config.yml").write_text("models: []\nrails: {input: {flows: [case lookup]}}")
+    (tmp_path / "config.py").write_text(HOOK)
+    (tmp_path / "kb").mkdir()
+    (tmp_path / "kb" / "rail.py").write_text("raise AssertionError('knowledge base contents are data')")
+
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert app.check(message("CASE-17")).status == RailStatus.PASSED
+    blocked = app.check(message("CASE-99"))
+    assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "case lookup")
+    # Loading a single YAML file does not scan its siblings.
+    assert RailsConfig.from_path(str(tmp_path / "config.yml")).application_rails is None
+
+
+@pytest.mark.parametrize("single_file", [False, True])
+def test_explicit_manifest_dirs_load_only_listed_directories(tmp_path, single_file):
+    manifest(tmp_path)
+    (tmp_path / "rail.py").write_text("raise AssertionError('unlisted manifest was imported')")
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+
+    path = tmp_path / "config.yml" if single_file else tmp_path
+    app = Guardrails(RailsConfig.from_path(str(path)), require_iorails=True)
+    assert app.check(message("CASE-99")).rail == "case lookup"
+
+
+def test_import_paths_discovers_manifests_once_across_overlapping_directories(tmp_path):
+    config_dir = tmp_path / "app"
+    config_dir.mkdir()
+    policy_dir = tmp_path / "shared"
+    manifest(policy_dir)
+    rail = policy_dir / "rails" / "case_lookup" / "rail.py"
+    with rail.open("a") as module:
+        module.write(
+            dedent("""
+            from pathlib import Path
+            with Path(__file__).with_suffix(".log").open("a") as marker:
+                print("loaded", file=marker)
+        """)
+        )
+    (config_dir / "config.yml").write_text(
+        yaml.safe_dump(
+            {
+                "models": [],
+                "import_paths": [str(policy_dir), str(rail.parent)],
+                "rails": {"input": {"flows": ["case lookup"]}},
+            }
+        )
+    )
+    (config_dir / "config.py").write_text(HOOK)
+
+    app = Guardrails(RailsConfig.from_path(str(config_dir)), require_iorails=True)
+    assert app.check(message("CASE-99")).rail == "case lookup"
+    assert rail.with_suffix(".log").read_text().splitlines() == ["loaded"]
+
+
+def test_directory_discovery_respects_railsignore_and_rejects_outside_manifest(tmp_path):
+    config_dir = tmp_path / "app"
+    config_dir.mkdir()
+    (config_dir / "config.yml").write_text("models: []")
+    outside = tmp_path / "elsewhere.py"
+    outside.write_text("raise AssertionError('outside file executed')")
+    (config_dir / "rail.py").symlink_to(outside)
+    with pytest.raises(ValueError, match="outside"):
+        RailsConfig.from_path(str(config_dir))
+
+    (config_dir / ".railsignore").write_text("rail.py\n")
+    assert RailsConfig.from_path(str(config_dir)).application_rails is None
+
+
+@pytest.mark.parametrize(
+    ("path", "explicit_dirs"),
+    [
+        pytest.param(".", False, id="automatic-discovery"),
+        pytest.param(".", True, id="explicit-dirs"),
+        pytest.param("config.yml", True, id="explicit-dirs-from-single-file"),
+    ],
+)
+def test_railsignore_controls_whether_a_manifest_is_executed(tmp_path, path, explicit_dirs):
+    policies = tmp_path / "policies"
+    policies.mkdir()
+    (policies / "rail.py").write_text(
+        dedent("""
+            from pathlib import Path
+            from nemoguardrails.manifests import RailManifest
+
+            Path(__file__).with_suffix(".loaded").touch()
+            RAIL = RailManifest(name="message_policy")
+        """)
+    )
+    config = {"models": []}
+    if explicit_dirs:
+        config["rail_manifest_dirs"] = ["policies"]
+    (tmp_path / "config.yml").write_text(yaml.safe_dump(config))
+
+    railsignore = tmp_path / ".railsignore"
+    railsignore.write_text("*.py\n")
+    RailsConfig.from_path(str(tmp_path / path))
+    assert not (policies / "rail.loaded").exists()
+
+    railsignore.write_text("other.py\n")
+    RailsConfig.from_path(str(tmp_path / path))
+    assert (policies / "rail.loaded").is_file()
+
+
+def test_colang_import_of_builtin_rail_uses_only_the_builtin_manifest(tmp_path):
+    (tmp_path / "config.yml").write_text("models: []\ncolang_version: '2.x'")
+    (tmp_path / "flows.co").write_text("import nemoguardrails.library.ai_defense\n\nflow main\n  wait indefinitely\n")
+    config = RailsConfig.from_path(str(tmp_path))
+    assert "nemoguardrails/library/ai_defense" in config.imported_paths
+    assert config.application_rails is None
+
+
+def test_discovered_rail_py_must_export_a_manifest(tmp_path):
+    (tmp_path / "rail.py").write_text("RAIL = 'a rail name'")
+    with pytest.raises(ValueError, match=r"rail\.py must define RAIL as a RailManifest"):
+        RailsConfig.from_path(str(tmp_path))
+
+
+def test_empty_manifest_dirs_disables_automatic_discovery(tmp_path):
+    (tmp_path / "config.yml").write_text("models: []\nrail_manifest_dirs: []")
+    (tmp_path / "rail.py").write_text("raise AssertionError('manifest discovery is disabled')")
+    assert RailsConfig.from_path(str(tmp_path)).application_rails is None
+
+
+@pytest.fixture
+def message_length_manifest():
+    action_ref = ActionRef(name="check_message_length")
+    return RailManifest(
+        name="message_length",
+        spec=RailSpec(
+            actions=RailActions(refs=(action_ref,)),
+            surfaces=(
+                RailSurface(
+                    name="check message length",
+                    direction="input",
+                    action=action_ref,
+                    bindings=(Binding.context("text", "user_message"),),
+                ),
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("source", ["content", "file"])
+def test_python_manifest_runs_the_registered_action(tmp_path, monkeypatch, message_length_manifest, source):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "rail.py").write_text("raise AssertionError('unexpected directory scan')")
+    yaml_content = "models: []\nrails: {input: {flows: [check message length]}}"
+    if source == "content":
+        config = RailsConfig.from_content(yaml_content=yaml_content, rail_manifests=[message_length_manifest])
+    else:
+        config_file = tmp_path / "config.yml"
+        config_file.write_text(yaml_content)
+        config = RailsConfig.from_path(str(config_file), rail_manifests=[message_length_manifest])
+
+    app = Guardrails(config, require_iorails=True)
+    app.register_action(
+        lambda text: RailOutcome.allow() if len(text) <= 5 else RailOutcome.block(), "check_message_length"
+    )
+    assert app.check(message("Hello")).status == RailStatus.PASSED
+    blocked = app.check(message("A longer message"))
+    assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "check message length")
+
+
+def test_from_content_explains_how_to_supply_a_manifest_even_if_one_was_passed(message_length_manifest):
+    with pytest.raises(ValueError, match=r"RailsConfig.from_path.*rail_manifests=\[RAIL\]"):
+        RailsConfig.from_content(
+            yaml_content="models: []\nrail_manifest_dirs: [policies]", rail_manifests=[message_length_manifest]
+        )
+    with pytest.raises(TypeError, match=r"rail_manifests\[0\] must be a RailManifest"):
+        RailsConfig.from_content(config={"models": []}, rail_manifests=["policies"])
+
+
+def test_python_manifests_validate_duplicates_and_survive_config_composition(message_length_manifest):
+    def from_python(*manifests):
+        return RailsConfig.from_content(config={"models": []}, rail_manifests=manifests)
+
+    with pytest.raises(ValueError, match="message_length.*already provided"):
+        from_python(message_length_manifest, message_length_manifest)
+    config = from_python(message_length_manifest)
+    assert (config + config).application_rails.rail_manifests == (message_length_manifest,)
+    different = message_length_manifest.model_copy(update={"spec": RailSpec()})
+    with pytest.raises(ValueError, match="message_length.*already provided"):
+        config + from_python(different)
+
+
+def test_unused_registration_and_unselected_hook(tmp_path):
+    manifest(tmp_path)
+    write_config(tmp_path, inputs=())
+    (tmp_path / "config.py").write_text("raise AssertionError('unexpected hook import')")
+    with pytest.warns(UserWarning, match="config.py"):
+        app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    app.register_action(lambda: pytest.fail("unselected action ran"), "check_case_reference")
+    assert app.check(message("hi")).status.value == "passed"
+
+
+def test_sync_calls_reuse_hook_and_embedded_overrides(tmp_path):
+    manifest(tmp_path)
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text(
+        HOOK
+        + dedent("""
+        from pathlib import Path
+        with Path(__file__).with_name("loaded").open("a") as f:
+            f.write("x")
+    """)
+    )
+    app = Guardrails(RailsConfig.from_path(str(tmp_path / "config.yml")), require_iorails=True)
+    app.register_action_param("case_directory", {"CASE-99"})
+    assert app.check(message("CASE-99")).status.value == "passed"
+    with pytest.raises(RailCompilationError, match="check_case_reference"):
+        app.register_action(lambda: False, "check_case_reference")
+    assert app.generate(messages=message("CASE-17"))["content"] == "Unknown case."
+    assert (tmp_path / "loaded").read_text() == "x"
+
+
+@pytest.mark.asyncio
+async def test_registered_action_model_calls_and_totals(tmp_path):
+    from nemoguardrails.llm.call import llm_call
+
+    manifest(tmp_path)
+    write_config(tmp_path)
+    model = FakeLLMModel(
+        responses=["first", "second"],
+        should_return_token_usage=True,
+        token_usage=[{"total_tokens": 2}, {"total_tokens": 7}],
+    )
+
+    async def judge(text, llm):
+        await llm_call(llm, text)
+        await llm_call(llm, text)
+        return RailOutcome.block()
+
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    app.register_action(judge, "check_case_reference").register_action_param("check_case_reference_llm", model)
+    async with app:
+        response = await app.generate_async(
+            messages=message("A"), options={"log": {"llm_calls": True, "activated_rails": True}}
+        )
+    log = response.log
+    nested = log.activated_rails[0].executed_actions[0].llm_calls
+    assert [call.completion for call in nested] == ["first", "second"]
+    assert log.llm_calls == nested
+    assert (log.stats.llm_calls_count, log.stats.llm_calls_total_tokens) == (2, 9)
+
+
+@pytest.mark.parametrize("direction", ["input", "output"])
+def test_declared_rewrite_and_bad_returns(tmp_path, direction):
+    key = "user_message" if direction == "input" else "bot_message"
+    role = "user" if direction == "input" else "assistant"
+    manifest(tmp_path, direction=direction, target=key)
+    write_config(
+        tmp_path,
+        inputs=("case lookup",) if direction == "input" else (),
+        outputs=("case lookup",) if direction == "output" else (),
+    )
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    app.register_action(lambda text: RailOutcome.transform([(key, "redacted")]), "check_case_reference")
+    result = app.check([{"role": role, "content": "private"}])
+    assert (result.status.value, result.content) == ("modified", "redacted")
+    other = "bot_message" if direction == "input" else "user_message"
+    app.register_action(lambda text: RailOutcome.transform([(other, "oops")]), "check_case_reference")
+    assert app.check([{"role": role, "content": "private"}]).status.value == "blocked"
+    app.register_action(lambda text: True, "check_case_reference")
+    assert app.check([{"role": role, "content": "private"}]).status.value == "blocked"
+
+
+def test_custom_output_rewriter_obeys_streaming_config(tmp_path):
+    manifest(tmp_path, direction="output", target="bot_message")
+    write_config(
+        tmp_path,
+        extra={"rails": {"output": {"flows": ["case lookup"], "streaming": {"enabled": True, "stream_first": True}}}},
+    )
+    with pytest.raises(ValueError, match="case lookup"):
+        RailsConfig.from_path(str(tmp_path))
+
+
+def test_custom_hook_without_legacy_engine_modules(tmp_path):
+    import subprocess
+    import sys
+
+    manifest(tmp_path)
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+    script = dedent("""
+        import importlib.abc
+        import os
+        import sys
+
+        class BlockLegacy(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname in {"nemoguardrails.rails.llm.llmrails", "nemoguardrails.actions.action_dispatcher",
+                                "nemoguardrails.colang.runtime", "nemoguardrails.colang.v1_0.runtime.runtime",
+                                "nemoguardrails.colang.v2_x.runtime.runtime"}:
+                    raise AssertionError(f"Unexpected legacy engine import: {fullname}")
+
+        sys.meta_path.insert(0, BlockLegacy())
+        os.environ["DO_NOT_TRACK"] = "1"
+        from nemoguardrails import Guardrails, RailsConfig
+        app = Guardrails(RailsConfig.from_path(sys.argv[1]), require_iorails=True)
+        assert app.check([{"role": "user", "content": "CASE-99"}]).rail == "case lookup"
+    """)
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=60)
+
+
+def test_local_settings_and_composed_configs(tmp_path, monkeypatch, message_length_manifest):
+    folder = tmp_path / "app"
+    folder.mkdir()
+    manifest(folder)
+    path = folder / "rails/case_lookup/rail.py"
+    code = path.read_text().replace(
+        "spec=RailSpec(",
+        """spec=RailSpec(
+            config_schema=RailConfigSchema(key="case_policy", spec=ConfigSpecRef(target="demo_case_schema:settings")),""",
+    )
+    path.write_text("from nemoguardrails.manifests import ConfigSpecRef, RailConfigSchema\n" + code)
+    (tmp_path / "demo_case_schema.py").write_text(
+        dedent("""
+        from pydantic import BaseModel, Field
+        from nemoguardrails.manifests.config_schema import RailConfigSpec
+        class Settings(BaseModel):
+            minimum: int = 1
+        def settings():
+            return RailConfigSpec(Settings, Field(default_factory=Settings))
+    """)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    rails = {"input": {"flows": ["case lookup"]}, "config": {"case_policy": {"minimum": 3}}}
+    write_config(folder, extra={"rails": rails})
+    config = RailsConfig.from_path(str(folder))
+    # A configuration-local settings class is rebuilt from disk on a facade pickle round trip.
+    restored = pickle.loads(pickle.dumps(Guardrails(config, require_iorails=True)))
+    assert restored.config.rails.config.case_policy.minimum == 3
+    mixed = config + RailsConfig.from_content(config={"models": []}, rail_manifests=[message_length_manifest])
+    restored_mixed = pickle.loads(pickle.dumps(Guardrails(mixed, require_iorails=True)))
+    assert restored_mixed.config.rails.config.case_policy.minimum == 3
+    assert restored_mixed.config.application_rails.rail_manifests == (message_length_manifest,)
+    assert config.rails.config.case_policy.minimum == 3
+    merged = config + RailsConfig(models=[])
+    assert merged.model_dump()["rails"]["config"]["case_policy"]["minimum"] == 3
+    app = Guardrails(merged, require_iorails=True)
+    app.register_action(
+        lambda text, config: (
+            RailOutcome.allow() if len(text) >= config.rails.config.case_policy.minimum else RailOutcome.block()
+        ),
+        "check_case_reference",
+    )
+    assert app.check(message("ok")).status.value == "blocked"
+    assert "case_policy" not in RailsConfig(models=[]).rails.config.model_dump()
+    rails["config"]["case_policy"]["minimum"] = "invalid"
+    write_config(folder, extra={"rails": rails})
+    with pytest.raises(ValueError, match="minimum"):
+        RailsConfig.from_path(str(folder))
+
+
+def write_case_flow(root):
+    (root / "rails" / "flows.co").write_text(
+        dedent("""
+        define subflow case lookup
+          $outcome = execute check_case_reference(text=$user_message)
+          if $outcome.is_blocked
+            $refusal = $outcome.metadata["refusal_message"]
+            bot $refusal
+            stop
+    """)
+    )
+
+
+@pytest.mark.parametrize("use_iorails", [True, False], ids=["IORails", "LLMRails"])
+def test_shared_hook_registers_action_and_parameter_for_both_engines(tmp_path, use_iorails):
+    manifest(tmp_path)
+    write_config(tmp_path)
+    write_case_flow(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+    app = Guardrails(
+        RailsConfig.from_path(str(tmp_path)),
+        llm=FakeLLMModel(responses=[]),
+        use_iorails=use_iorails,
+        require_iorails=use_iorails,
+    )
+    assert app.check(message("CASE-17")).status == RailStatus.PASSED
+    denied = app.check(message("CASE-99"))
+    assert (denied.status, denied.content) == (RailStatus.BLOCKED, "Unknown case.")
+
+
+def test_local_manifest_target_supplies_the_action_only_on_iorails(tmp_path, monkeypatch):
+    manifest(tmp_path, import_target="case_manifest_policy:check")
+    write_config(tmp_path)
+    (tmp_path / "case_manifest_policy.py").write_text(
+        dedent("""
+        from nemoguardrails.actions.rail_outcome import RailOutcome
+
+        def check(text):
+            return RailOutcome.block(metadata={"refusal_message": "From the manifest."})
+    """)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    io = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert io.check(message("CASE-99")).content == "From the manifest."
+
+    def llmrails():
+        return Guardrails(RailsConfig.from_path(str(tmp_path)), llm=FakeLLMModel(responses=[]), use_iorails=False)
+
+    with pytest.raises(InvalidRailsConfigurationError, match="input rail flow `case lookup` does not exist"):
+        llmrails()
+    write_case_flow(tmp_path)
+    legacy = llmrails()
+    assert "check_case_reference" not in legacy.runtime.registered_actions
+    legacy.register_action(lambda text: RailOutcome.allow(), name="check_case_reference")
+    assert legacy.check(message("CASE-99")).status == RailStatus.PASSED
+
+
+def test_llmrails_flow_can_interpret_a_discovered_boolean_action_without_a_manifest(tmp_path):
+    (tmp_path / "config.yml").write_text("models: []\nrails:\n  input:\n    flows: [case lookup]\n")
+    (tmp_path / "actions.py").write_text(
+        dedent("""
+        from nemoguardrails.actions import action
+
+        @action()
+        def case_exists(text):
+            return text == "CASE-17"
+    """)
+    )
+    (tmp_path / "flows.co").write_text(
+        dedent("""
+        define subflow case lookup
+          $known = execute case_exists(text=$user_message)
+          if not $known
+            bot refuse to respond
+            stop
+    """)
+    )
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), llm=FakeLLMModel(responses=[]), use_iorails=False)
+    assert app.check(message("CASE-17")).status == RailStatus.PASSED
+    assert app.check(message("CASE-99")).status == RailStatus.BLOCKED
+
+
+@pytest.fixture(params=[True, False], ids=["IORails", "LLMRails"])
+def app_from_directory(request, tmp_path):
+    def build():
+        return Guardrails(
+            RailsConfig.from_path(str(tmp_path)),
+            llm=FakeLLMModel(responses=[]),
+            use_iorails=request.param,
+            require_iorails=request.param,
+        )
+
+    return build
+
+
+def write_builtin_config(root):
+    (root / "config.yml").write_text(
+        dedent("""
+        models: []
+        rails:
+          input:
+            flows: [regex check input]
+          config:
+            regex_detection:
+              input:
+                patterns: [original]
+    """)
+    )
+
+
+def test_builtin_needs_only_yaml(tmp_path, app_from_directory):
+    write_builtin_config(tmp_path)
+    app = app_from_directory()
+    assert app.check(message("original")).status == RailStatus.BLOCKED
+    assert app.check(message("replacement")).status == RailStatus.PASSED
+
+
+@pytest.mark.parametrize("registration", ["embedded", "config.py"])
+def test_builtin_override_reuses_shipped_manifest_and_yaml(tmp_path, app_from_directory, registration, monkeypatch):
+    write_builtin_config(tmp_path)
+    (tmp_path / "replacement_policy.py").write_text(
+        dedent("""
+        from nemoguardrails.actions.rail_outcome import RailOutcome
+
+        def replacement(source, text, denied):
+            if source == "input" and text == denied:
+                return RailOutcome.block()
+            return RailOutcome.allow()
+    """)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    other = app_from_directory()
+    if registration == "config.py":
+        (tmp_path / "config.py").write_text(
+            dedent("""
+            from pathlib import Path
+            from replacement_policy import replacement
+
+            def init(app):
+                with Path(__file__).with_name("hook-calls").open("a") as log:
+                    log.write("x")
+                app.register_action(replacement, name="detect_regex_pattern")
+                app.register_action_param("denied", "replacement")
+        """)
+        )
+        app = app_from_directory()
+    else:
+        app = app_from_directory()
+        app.register_action(import_module("replacement_policy").replacement, name="detect_regex_pattern")
+        app.register_action_param("denied", "replacement")
+    assert app.check(message("original")).status == RailStatus.PASSED
+    assert app.check(message("replacement")).status == RailStatus.BLOCKED
+    assert other.check(message("original")).status == RailStatus.BLOCKED
+    if registration == "config.py":
+        assert (tmp_path / "hook-calls").read_text() == "x"
+
+
+def test_imported_action_and_config_relative_to_declaring_yaml(tmp_path, monkeypatch):
+    folder = tmp_path / "service"
+    folder.mkdir()
+    manifest(folder, import_target="case_package:check")
+    (tmp_path / "case_package.py").write_text(
+        dedent("""
+        from nemoguardrails.actions.rail_outcome import RailOutcome
+
+        def check(text, known):
+            return RailOutcome.allow() if text in known else RailOutcome.block()
+    """)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    write_config(folder)
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    app.register_action_param("known", ["A"])
+    assert app.check(message("A")).status.value == "passed"
+    assert app.check(message("B")).status.value == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_stream_keeps_its_output_action_bindings(tmp_path):
+    manifest(tmp_path, direction="output", target="bot_message")
+    write_config(
+        tmp_path,
+        extra={
+            "rails": {
+                "output": {
+                    "flows": ["case lookup"],
+                    "streaming": {
+                        "enabled": True,
+                        "stream_first": False,
+                        "context_size": 0,
+                        "chunk_size": 1,
+                    },
+                }
+            },
+        },
+    )
+    app = Guardrails(
+        RailsConfig.from_path(str(tmp_path)), llm=FakeLLMModel(responses=["one two", "three"]), require_iorails=True
+    )
+
+    def rewrite(text, substitute):
+        return RailOutcome.transform([("bot_message", substitute)])
+
+    app.register_action(rewrite, "check_case_reference").register_action_param("substitute", "original")
+    async with app:
+        stream = app.stream_async(messages=message("A"))
+        assert await anext(stream) == "original"
+        app.register_action_param("substitute", "replacement")
+        assert {chunk async for chunk in stream} == {"original"}
+        assert {chunk async for chunk in app.stream_async(messages=message("B"))} == {"replacement"}
