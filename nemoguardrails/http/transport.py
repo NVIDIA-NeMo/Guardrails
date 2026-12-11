@@ -82,7 +82,7 @@ class HttpxHTTPClient:
             cert = (tls_config.client_certificate, tls_config.client_key)
         self._owns_client = client is None
         self._timeout = timeout if self._owns_client else None
-        self._client = client or self._new_owned_client(
+        self._client = client or self._build_httpx_client(
             limits=limits or httpx.Limits(max_connections=100, max_keepalive_connections=20),
             follow_redirects=follow_redirects,
             verify=verify,
@@ -92,7 +92,7 @@ class HttpxHTTPClient:
         self._close_task: asyncio.Task[None] | None = None
 
     @staticmethod
-    def _new_owned_client(
+    def _build_httpx_client(
         *, limits: httpx.Limits, follow_redirects: bool, verify: bool | str, cert: tuple[str, str] | None
     ) -> httpx.AsyncClient:
         return httpx.AsyncClient(
