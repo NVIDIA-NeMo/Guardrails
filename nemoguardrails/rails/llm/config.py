@@ -19,7 +19,7 @@ import importlib.metadata
 import logging
 import os
 import warnings
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from difflib import get_close_matches
 from enum import Enum
@@ -45,7 +45,7 @@ from nemoguardrails.exceptions import (
     InvalidRailsConfigurationError,
 )
 from nemoguardrails.library.self_check.utils import get_self_check_prompt_task
-from nemoguardrails.manifests import RailDirection, normalize_configured_surface_name
+from nemoguardrails.manifests import RailDirection, RailManifest, normalize_configured_surface_name
 from nemoguardrails.manifests.local import ApplicationRails, LocalManifestLoader
 from nemoguardrails.rails.llm.options import DEPRECATED_TOOL_RAIL_FIELDS
 from nemoguardrails.rails.llm.rails_config_fields import (
@@ -62,6 +62,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 ADDED_BY_LLMRAILS = "_added_by_llmrails"
+_MANIFEST_DIRS_REQUIRE_PATH = (
+    "rail_manifest_dirs requires RailsConfig.from_path(...) to resolve directories. "
+    "For RailsConfig.from_content(...), remove rail_manifest_dirs and pass rail_manifests=[RAIL] in Python."
+)
 
 # Load the default config values from the file
 with open(os.path.join(os.path.dirname(__file__), "default_config.yml")) as _fc:
@@ -1303,7 +1307,7 @@ class RailsConfig(BaseModel):
     @classmethod
     def _require_file_config(cls, value, info: ValidationInfo):
         if value and not isinstance(info.context, ApplicationRails):
-            raise ValueError("rail_manifest_dirs requires RailsConfig.from_path with a trusted configuration")
+            raise ValueError(_MANIFEST_DIRS_REQUIRE_PATH)
         return value
 
     @model_validator(mode="wrap")
@@ -1629,10 +1633,12 @@ class RailsConfig(BaseModel):
     def from_path(
         cls,
         config_path: str,
+        *,
+        rail_manifests: Sequence[RailManifest] = (),
     ):
-        """Loads a configuration from a given path.
+        """Load a configuration from a YAML file or a directory.
 
-        Supports loading a from a single file, or from a directory.
+        Directories discover rail.py manifests. Pass rail_manifests to add declarations from Python.
         """
         if "," in config_path or config_path != config_path.strip():
             raise ValueError(
@@ -1669,10 +1675,12 @@ class RailsConfig(BaseModel):
         raw_config["config_path"] = config_path
 
         records = loader.load()
-        config = cls.parse_object(
-            raw_config,
-            application=ApplicationRails(records) if records or raw_config.get("rail_manifest_dirs") else None,
+        application = (
+            ApplicationRails(records, rail_manifests)
+            if records or rail_manifests or raw_config.get("rail_manifest_dirs")
+            else None
         )
+        config = cls.parse_object(raw_config, application=application)
         roots = list(loader.config_roots)
         config._config_roots = tuple(roots[1:] + roots[:1])  # Imported hooks run before the root hook.
         return config
@@ -1683,8 +1691,10 @@ class RailsConfig(BaseModel):
         colang_content: Optional[str] = None,
         yaml_content: Optional[str] = None,
         config: Optional[dict] = None,
+        *,
+        rail_manifests: Sequence[RailManifest] = (),
     ):
-        """Loads a configuration from the provided colang/YAML content/config dict."""
+        """Load Colang, YAML, or a configuration dict, optionally with RailManifest objects."""
         from nemoguardrails.colang import parse_colang_file
 
         raw_config = {}
@@ -1732,7 +1742,10 @@ class RailsConfig(BaseModel):
         if len(raw_config.get("instructions", [])) == 0:
             raw_config["instructions"] = _default_config["instructions"]
 
-        return cls.parse_object(raw_config)
+        if raw_config.get("rail_manifest_dirs"):
+            raise ValueError(_MANIFEST_DIRS_REQUIRE_PATH)
+        application = ApplicationRails((), rail_manifests) if rail_manifests else None
+        return cls.parse_object(raw_config, application=application)
 
     @classmethod
     def parse_object(cls, obj, *, application: Optional[ApplicationRails] = None):
@@ -1830,13 +1843,16 @@ def _join_rails_configs(base_rails_config: RailsConfig, updated_rails_config: Ra
         updated_rails_config.model_dump()["config_path"] or "",
     ]
     combined_rails_config_dict["config_path"] = ",".join(filter(None, config_paths))
-    records = {
-        r.source: r
-        for config in (base_rails_config, updated_rails_config)
-        if config.application_rails
-        for r in config.application_rails.records
-    }
-    application = ApplicationRails(tuple(records.values())) if records else None
+    applications = [
+        config.application_rails for config in (base_rails_config, updated_rails_config) if config.application_rails
+    ]
+    records = {r.source: r for app in applications for r in app.file_records}
+    rail_manifests = []
+    for app in applications:
+        for manifest in app.rail_manifests:
+            if manifest not in rail_manifests:
+                rail_manifests.append(manifest)
+    application = ApplicationRails(tuple(records.values()), rail_manifests) if applications else None
     if application:
         selected = base_rails_config.rails.model_fields_set | updated_rails_config.rails.model_fields_set
         combined_rails_config_dict["rails"] = {

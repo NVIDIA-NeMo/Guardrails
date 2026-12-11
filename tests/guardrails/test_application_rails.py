@@ -13,9 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exercise file-backed application rails through the public facade."""
+"""Exercise application rail discovery, registration, and execution through the public facade."""
 
 import asyncio
+import pickle
 from importlib import import_module
 from textwrap import dedent
 
@@ -28,6 +29,7 @@ from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.exceptions import InvalidRailsConfigurationError
 from nemoguardrails.guardrails.compiled_rail import RailCompilationError
 from nemoguardrails.guardrails.iorails import IORails
+from nemoguardrails.manifests import ActionRef, Binding, RailActions, RailManifest, RailSpec, RailSurface
 from nemoguardrails.rails.llm.options import RailStatus, RailType, ToolViolationType
 from nemoguardrails.testing.fake_model import FakeLLMModel
 from nemoguardrails.types import LLMResponse, ToolCall, ToolCallFunction
@@ -455,6 +457,68 @@ def test_empty_manifest_dirs_disables_automatic_discovery(tmp_path):
     assert RailsConfig.from_path(str(tmp_path)).application_rails is None
 
 
+@pytest.fixture
+def message_length_manifest():
+    action_ref = ActionRef(name="check_message_length")
+    return RailManifest(
+        name="message_length",
+        spec=RailSpec(
+            actions=RailActions(refs=(action_ref,)),
+            surfaces=(
+                RailSurface(
+                    name="check message length",
+                    direction="input",
+                    action=action_ref,
+                    bindings=(Binding.context("text", "user_message"),),
+                ),
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("source", ["content", "file"])
+def test_python_manifest_runs_the_registered_action(tmp_path, monkeypatch, message_length_manifest, source):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "rail.py").write_text("raise AssertionError('unexpected directory scan')")
+    yaml_content = "models: []\nrails: {input: {flows: [check message length]}}"
+    if source == "content":
+        config = RailsConfig.from_content(yaml_content=yaml_content, rail_manifests=[message_length_manifest])
+    else:
+        config_file = tmp_path / "config.yml"
+        config_file.write_text(yaml_content)
+        config = RailsConfig.from_path(str(config_file), rail_manifests=[message_length_manifest])
+
+    app = Guardrails(config, require_iorails=True)
+    app.register_action(
+        lambda text: RailOutcome.allow() if len(text) <= 5 else RailOutcome.block(), "check_message_length"
+    )
+    assert app.check(message("Hello")).status == RailStatus.PASSED
+    blocked = app.check(message("A longer message"))
+    assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "check message length")
+
+
+def test_from_content_explains_how_to_supply_a_manifest_even_if_one_was_passed(message_length_manifest):
+    with pytest.raises(ValueError, match=r"RailsConfig.from_path.*rail_manifests=\[RAIL\]"):
+        RailsConfig.from_content(
+            yaml_content="models: []\nrail_manifest_dirs: [policies]", rail_manifests=[message_length_manifest]
+        )
+    with pytest.raises(TypeError, match=r"rail_manifests\[0\] must be a RailManifest"):
+        RailsConfig.from_content(config={"models": []}, rail_manifests=["policies"])
+
+
+def test_python_manifests_validate_duplicates_and_survive_config_composition(message_length_manifest):
+    def from_python(*manifests):
+        return RailsConfig.from_content(config={"models": []}, rail_manifests=manifests)
+
+    with pytest.raises(ValueError, match="message_length.*already provided"):
+        from_python(message_length_manifest, message_length_manifest)
+    config = from_python(message_length_manifest)
+    assert (config + config).application_rails.rail_manifests == (message_length_manifest,)
+    different = message_length_manifest.model_copy(update={"spec": RailSpec()})
+    with pytest.raises(ValueError, match="message_length.*already provided"):
+        config + from_python(different)
+
+
 def test_unused_registration_and_unselected_hook(tmp_path):
     manifest(tmp_path)
     write_config(tmp_path, inputs=())
@@ -574,7 +638,7 @@ def test_custom_hook_without_legacy_engine_modules(tmp_path):
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=60)
 
 
-def test_local_settings_and_composed_configs(tmp_path, monkeypatch):
+def test_local_settings_and_composed_configs(tmp_path, monkeypatch, message_length_manifest):
     folder = tmp_path / "app"
     folder.mkdir()
     manifest(folder)
@@ -600,10 +664,12 @@ def test_local_settings_and_composed_configs(tmp_path, monkeypatch):
     write_config(folder, extra={"rails": rails})
     config = RailsConfig.from_path(str(folder))
     # A configuration-local settings class is rebuilt from disk on a facade pickle round trip.
-    import pickle
-
     restored = pickle.loads(pickle.dumps(Guardrails(config, require_iorails=True)))
     assert restored.config.rails.config.case_policy.minimum == 3
+    mixed = config + RailsConfig.from_content(config={"models": []}, rail_manifests=[message_length_manifest])
+    restored_mixed = pickle.loads(pickle.dumps(Guardrails(mixed, require_iorails=True)))
+    assert restored_mixed.config.rails.config.case_policy.minimum == 3
+    assert restored_mixed.config.application_rails.rail_manifests == (message_length_manifest,)
     assert config.rails.config.case_policy.minimum == 3
     merged = config + RailsConfig(models=[])
     assert merged.model_dump()["rails"]["config"]["case_policy"]["minimum"] == 3
