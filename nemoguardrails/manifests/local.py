@@ -15,6 +15,7 @@
 
 """Load application manifests discovered in trusted configuration directories."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from nemoguardrails.manifests.catalog import BUILTIN_RAILS_PATH, RailCatalog, RailManifestRecord
@@ -64,14 +65,6 @@ class LocalManifestLoader:
                 raise ValueError(f"Failed to load rail manifest {path}") from exc
             if not isinstance(manifest, RailManifest):
                 raise ValueError(f"{path} must define RAIL as a RailManifest")
-            for surface in manifest.surfaces:
-                if surface.direction not in (
-                    RailDirection.INPUT,
-                    RailDirection.OUTPUT,
-                    RailDirection.TOOL_CALL,
-                    RailDirection.TOOL_RESULT,
-                ):
-                    raise ValueError(f"{path}: unsupported local rail direction {surface.direction.value!r}")
             records.append(RailManifestRecord(manifest.model_copy(update={"origin": str(path)}), str(path)))
         return tuple(records)
 
@@ -79,9 +72,27 @@ class LocalManifestLoader:
 class ApplicationRails:
     """Validated manifest metadata shared by engines using this configuration."""
 
-    def __init__(self, records: tuple[RailManifestRecord, ...]) -> None:
-        self.records = records
-        self.catalog = RailCatalog((*default_rail_catalog().records.values(), *records))
+    def __init__(
+        self, file_records: tuple[RailManifestRecord, ...], rail_manifests: Sequence[RailManifest] = ()
+    ) -> None:
+        self.file_records = file_records
+        self.rail_manifests = tuple(rail_manifests)
+        records = list(file_records)
+        for index, manifest in enumerate(self.rail_manifests):
+            if not isinstance(manifest, RailManifest):
+                raise TypeError(f"rail_manifests[{index}] must be a RailManifest, got {type(manifest).__name__}")
+            records.append(RailManifestRecord(manifest, f"rail_manifests[{index}]"))
+        for record in records:
+            for surface in record.manifest.surfaces:
+                if surface.direction not in (
+                    RailDirection.INPUT,
+                    RailDirection.OUTPUT,
+                    RailDirection.TOOL_CALL,
+                    RailDirection.TOOL_RESULT,
+                ):
+                    raise ValueError(f"{record.source}: unsupported local rail direction {surface.direction.value!r}")
+        self.records = tuple(records)
+        self.catalog = RailCatalog((*default_rail_catalog().records.values(), *self.records))
         self.surfaces = {
             (surface.direction, surface.name): surface for record in records for surface in record.manifest.surfaces
         }
