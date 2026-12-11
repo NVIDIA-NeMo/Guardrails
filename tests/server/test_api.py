@@ -746,6 +746,41 @@ def test_request_body_messages_with_tool_calls():
     assert request_body.messages[2]["role"] == "tool"
 
 
+def test_request_body_messages_with_tool_name():
+    """Test GuardrailsChatCompletionRequest accepts optional name on tool messages."""
+    data = {
+        "model": "gpt-4o",
+        "messages": [
+            {"role": "user", "content": "What's the weather in Boston?"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_abc",
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": '{"city": "Boston"}',
+                        },
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_abc",
+                "name": "get_weather",
+                "content": '{"temp_f": 72}',
+            },
+        ],
+        "guardrails": {"config_id": "test_config"},
+    }
+    request_body = GuardrailsChatCompletionRequest.model_validate(data)
+    assert len(request_body.messages) == 3
+    assert request_body.messages[2]["role"] == "tool"
+    assert request_body.messages[2]["name"] == "get_weather"
+
+
 def test_chat_completion_passes_tools_to_llm_params():
     """Test that tools and tool_choice from the request are forwarded to llm_params in passthrough mode."""
     from nemoguardrails.rails.llm.options import GenerationResponse
