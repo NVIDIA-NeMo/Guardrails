@@ -224,8 +224,13 @@ actions_server_url: http://actions-server:8001
 ### Start the Actions Server
 
 ```bash
-nemoguardrails actions-server --config config/
+nemoguardrails actions-server --host 0.0.0.0 --actions-path config/
 ```
+
+`--actions-path config/` serves the actions in `config/actions.py` and the `config/actions/` folder.
+The server listens only on `127.0.0.1` unless you pass `--host`.
+This example uses `--host 0.0.0.0` because the guardrails server reaches it on another host, `actions-server`.
+The actions server does not authenticate requests, so restrict which callers can reach it.
 
 ### Actions Server Benefits
 
