@@ -40,7 +40,7 @@ def init(app):
     app.register_action_param("max_chars", 2000)
 ```
 
-In `config/rails/rail.py`, set `RailSurface.name` to the name selected in YAML (`limit message length`) and `ActionRef.name` to the registered action name (`check_message_length`). `RailManifest.name` identifies the manifest. The binding passes the current user message as `text`. IORails gets `max_chars` from the registration above.
+In `config/rails/rail.py`, set `RailSurface.name` to the name you listed under `rails.input.flows` (`limit message length`) and `ActionRef.name` to the registered action name (`check_message_length`). `RailManifest.name` identifies the manifest. The binding passes the current user message as `text`. IORails gets `max_chars` from the registration above.
 
 ```python
 from nemoguardrails.manifests import ActionRef, Binding, RailActions, RailManifest, RailSpec, RailSurface
@@ -82,12 +82,12 @@ For an output policy, select the rail under `rails.output.flows`, set its direct
 
 ## When to Register an Action
 
-YAML selects what runs. The manifest tells IORails which action to call. Each action must accept the arguments the manifest binds and return a `RailOutcome`. If your existing check returns a boolean, convert its decision to `RailOutcome.allow()` or `RailOutcome.block()`. Load manifests and `config.py` only from configurations you trust, because both execute Python.
+In your guardrails configuration, list each rail you want to run. Its manifest tells IORails which Python action to call. Each action must accept the arguments the manifest binds and return a `RailOutcome`. If your existing check returns a boolean, convert its decision to `RailOutcome.allow()` or `RailOutcome.block()`. Load manifests and `config.py` only from configurations you trust, because both execute Python.
 
 | What you want to do | Manifest | Python registration |
 | --- | --- | --- |
 | Use a built-in rail | Use the shipped manifest. | None. |
-| Replace a built-in rail's action | Use the shipped manifest. Keep the same rail name in YAML. | Register your function under the original **action name**. |
+| Replace a built-in rail's action | Use the shipped manifest. Keep the same configured rail name. | Register your function under the original **action name**. |
 | Add a rail whose function lives in an importable module | Set `ActionRef(name="check_message_length", target="policy:check_message_length")` if the function lives in `policy.py`. | The import supplies the function. You can still register parameters or override the function. |
 | Add a rail whose function your app supplies | Set `ActionRef(name="check_message_length")`. | Register the function in `init(app)` or on the `Guardrails` instance. |
 
@@ -95,7 +95,7 @@ In embedded Python, call `app.register_action(...)` and `app.register_action_par
 
 ## Use the Same Policy on LLMRails
 
-LLMRails uses the rail name in YAML to find a Colang flow. Keep the same `config.py` and add `config/flows.co`. This Colang 1.0 flow reads the Python decision, sends the refusal to the user, and stops the request when the action blocks.
+LLMRails looks for a Colang flow with the name you listed under `rails.input.flows`. Keep the same `config.py` and add `config/flows.co`. This Colang 1.0 flow reads the Python decision, sends the refusal to the user, and stops the request when the action blocks.
 
 ```colang
 define subflow limit message length
