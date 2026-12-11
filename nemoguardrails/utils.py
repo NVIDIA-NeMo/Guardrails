@@ -515,14 +515,7 @@ def _normalize_flow_id(flow_id: str) -> str:
         _normalize_flow_id(flow_id) -> "flow_id_v1"
 
     """
-    flow_id = flow_id.strip()
-    if "(" in flow_id:
-        flow_id = flow_id.split("(")[0]
-
-    elif "$" in flow_id:
-        flow_id = flow_id.split("$")[0]
-
-    return flow_id.strip()
+    return flow_id.partition("$")[0].partition("(")[0].strip()
 
 
 def _get_flow_params(flow_id: str) -> dict:
@@ -537,16 +530,20 @@ def _get_flow_params(flow_id: str) -> dict:
     flow_id = flow_id.strip()
     params = {}
 
+    # A parenthesis inside a quoted surface value belongs to the value.
+    value = flow_id.partition("$")[2].partition("=")[2]
+    if "$" in flow_id.partition("(")[0] and (flow_id.count("$") > 1 or value.startswith(('"', "'"))):
+        from nemoguardrails.manifests.surface_reference import parse_configured_surface
+
+        try:
+            return parse_configured_surface(flow_id)[1]
+        except ValueError:
+            if flow_id.count("$") > 1:
+                raise
+            # A legacy reference can also start with a quoted value followed by a comma.
     if "(" in flow_id and ")" in flow_id:
         arg_string = flow_id.split("(")[1].split(")")[0]
     elif "$" in flow_id:
-        if flow_id.count("$") > 1:
-            from nemoguardrails.manifests.surface_reference import parse_configured_surface
-
-            # Configured rails can select both a rule and a model. Keep the legacy
-            # single-$ / comma syntax below, but parse multi-parameter references
-            # exactly as the manifest engine does instead of dropping later values.
-            return parse_configured_surface(flow_id)[1]
         arg_string = flow_id.split("$")[1]
     else:
         return params

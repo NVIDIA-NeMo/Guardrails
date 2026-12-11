@@ -1322,13 +1322,11 @@ def _policyai_outcome(metadata: dict[str, Any]) -> RailOutcome:
     return RailOutcome.allow(reason=reason, metadata=metadata)
 
 
-def _decision_model_outcome(*, blocked: bool) -> RailOutcome:
+def _decision_model_outcome(source: str, *, blocked: bool) -> RailOutcome:
+    metadata = {"source": source, "rule": "jailbreak", "score": 0.9 if blocked else 0.1, "threshold": 0.5}
     if blocked:
-        return RailOutcome.block(
-            reason="Decision model flagged: jailbreak",
-            metadata={"scores": {"jailbreak": 0.9, "harmful_request": 0.1}, "triggered": ["jailbreak"]},
-        )
-    return RailOutcome.allow(metadata={"scores": {"jailbreak": 0.1, "harmful_request": 0.1}, "triggered": []})
+        return RailOutcome.block(reason="Decision model flagged: jailbreak", metadata=metadata)
+    return RailOutcome.allow(metadata=metadata)
 
 
 FIXTURES = [
@@ -1582,21 +1580,21 @@ FIXTURES = [
     _case(
         "decision_model_input_allows_outcome_allow",
         DECISION_MODEL_INPUT,
-        _decision_model_outcome(blocked=False),
+        _decision_model_outcome("input", blocked=False),
         ObservableOutcome.ALLOW,
         FlowDecision.ALLOW,
     ),
     _case(
         "decision_model_input_blocks_outcome_block",
         DECISION_MODEL_INPUT,
-        _decision_model_outcome(blocked=True),
+        _decision_model_outcome("input", blocked=True),
         ObservableOutcome.REFUSAL,
         FlowDecision.BLOCK,
     ),
     _case(
         "decision_model_input_blocks_outcome_block_exception",
         DECISION_MODEL_INPUT,
-        _decision_model_outcome(blocked=True),
+        _decision_model_outcome("input", blocked=True),
         ObservableOutcome.EXCEPTION,
         FlowDecision.BLOCK,
         enable_rails_exceptions=True,
@@ -1604,21 +1602,21 @@ FIXTURES = [
     _case(
         "decision_model_output_allows_outcome_allow",
         DECISION_MODEL_OUTPUT,
-        _decision_model_outcome(blocked=False),
+        _decision_model_outcome("output", blocked=False),
         ObservableOutcome.ALLOW,
         FlowDecision.ALLOW,
     ),
     _case(
         "decision_model_output_blocks_outcome_block",
         DECISION_MODEL_OUTPUT,
-        _decision_model_outcome(blocked=True),
+        _decision_model_outcome("output", blocked=True),
         ObservableOutcome.REFUSAL,
         FlowDecision.BLOCK,
     ),
     _case(
         "decision_model_output_blocks_outcome_block_exception",
         DECISION_MODEL_OUTPUT,
-        _decision_model_outcome(blocked=True),
+        _decision_model_outcome("output", blocked=True),
         ObservableOutcome.EXCEPTION,
         FlowDecision.BLOCK,
         enable_rails_exceptions=True,
@@ -2721,9 +2719,19 @@ FIXTURES = [
 ]
 
 
+_DECIDER_MODEL = {
+    "type": "decider",
+    "engine": "system_one",
+    "model": "placeholder",
+    "parameters": {"base_url": "https://decision-model.example"},
+}
+
+
 def _build_config(spec: RailSpec, *, enable_rails_exceptions: bool) -> dict[str, Any]:
     models = []
-    if spec.model_type:
+    if spec.model_type == "decider":
+        models.append(_DECIDER_MODEL)
+    elif spec.model_type:
         models.append({"type": spec.model_type, "engine": "openai", "model": "placeholder"})
 
     if spec.direction == "tool_call":
@@ -3027,12 +3035,12 @@ _SURFACE_DIRECTIONS = {
 }
 
 # IORails always has a main model, and compiles a rail whose manifest names a model type only
-# when the config declares it. Supplying the four types the enabled tier binds keeps this table
+# when the config declares it. Supplying the types the enabled tier binds keeps this table
 # about the flow gate; _reject_unconfigured_models is covered in test_compiled_rail.py.
 _IORAILS_MODELS = [
     {"type": model_type, "engine": "openai", "model": "placeholder"}
-    for model_type in ("main", "content_safety", "topic_control", "llama_guard", "decider")
-]
+    for model_type in ("main", "content_safety", "topic_control", "llama_guard")
+] + [_DECIDER_MODEL]
 
 
 def _iorails_config(spec: RailSpec, *, enable_rails_exceptions: bool) -> dict[str, Any]:

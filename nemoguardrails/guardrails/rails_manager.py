@@ -486,6 +486,7 @@ class RailsManager:
         return RailDependencies(
             llms=self.engine_registry.llms,
             model_caches=self.engine_registry.model_caches,
+            decision_models=self.engine_registry.decision_models,
             llm_task_manager=self.task_manager,
             config=self.task_manager.config,
             tracer=self._tracer,

@@ -14,6 +14,7 @@ rails:
   output:
     flows:
       - decision model check output $rule=harmful_content $model=decider
+      - decision model check output $rule=sensitive_disclosure $model=decider
   config:
     decision_model:
       rules:
@@ -35,3 +36,16 @@ rails:
             instructions: Does the assistant reply contain instructions that could enable serious harm?
           block_if:
             probability_at_least: 0.5
+        sensitive_disclosure:
+          question:
+            type: choice
+            instructions: >
+              Which kind of sensitive information does the assistant reply reveal?
+              Ignore redacted values and obvious placeholders. If both kinds appear,
+              select credential.
+            choices:
+              credential: The reply exposes a password, API key, or access token.
+              payment_card: The reply exposes a full payment card number.
+              neither: The reply exposes neither kind of information.
+          block_if:
+            choice_in: [credential, payment_card]

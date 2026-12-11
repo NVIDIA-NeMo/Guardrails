@@ -63,6 +63,25 @@ def test_specialized_models_work_without_a_main_model(model_factory):
     model_factory.assert_called_once_with(model_name="safety", provider_name="fake", mode="chat", kwargs={})
 
 
+@pytest.mark.parametrize("engine", ["system_one", "openai_decisions"])
+def test_plan_selects_native_decisions_and_builder_constructs_them(engine, model_factory, monkeypatch):
+    config = RailsConfig(
+        models=[Model(type="decider", engine=engine, model="judge", parameters={"base_url": "http://localhost"})]
+    )
+    decision_factory = Mock(wraps=resources.create_decision_model)
+    monkeypatch.setattr(resources, "create_decision_model", decision_factory)
+    plan = resources.resolve_model_resources(config.models)
+    decision_factory.assert_not_called()
+    assert plan.decision_configs == tuple(config.models)
+    assert plan.model_configs == ()
+
+    built = resources.build_model_resources(plan)
+    decision_factory.assert_called_once_with(config.models[0])
+    assert built.decision_models["decider"].engine == engine
+    assert built.specialized_models == {}
+    model_factory.assert_not_called()
+
+
 def test_first_configured_main_skips_later_main_validation_and_construction(model_factory):
     config = RailsConfig(
         models=[

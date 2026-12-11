@@ -25,6 +25,12 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, Literal, Optional, Sequence, Tuple
 
+from nemoguardrails.decisions.model import (
+    DECISION_ADAPTERS,
+    DecisionModel,
+    DecisionModelConfigurationError,
+    create_decision_model,
+)
 from nemoguardrails.exceptions import InvalidModelConfigurationError
 from nemoguardrails.llm.cache import CacheInterface, LFUCache
 from nemoguardrails.llm.frameworks import get_default_framework, get_framework
@@ -33,7 +39,6 @@ from nemoguardrails.rails.llm.config import Model
 from nemoguardrails.types import LLMModel
 
 if TYPE_CHECKING:
-    from nemoguardrails.library.decision_model.model import SystemOneModel
     from nemoguardrails.llm.frameworks.default import _ClientPool
 
 log = logging.getLogger(__name__)
@@ -46,6 +51,7 @@ class ModelResourcePlan:
     main: Model | LLMModel | None
     specialized_configs: Tuple[Model, ...]
     cache_configs: Tuple[Model, ...]
+    decision_configs: Tuple[Model, ...] = ()
 
     @property
     def main_config(self) -> Optional[Model]:
@@ -57,7 +63,7 @@ class ModelResourcePlan:
 
     @property
     def model_configs(self) -> Tuple[Model, ...]:
-        """Configured models in construction order, excluding an injected main."""
+        """Configured chat or text-completion models in construction order, excluding an injected main."""
         main_config = self.main_config
         return ((main_config,) if main_config is not None else ()) + self.specialized_configs
 
@@ -70,6 +76,7 @@ class ModelResources:
     specialized_models: Dict[str, LLMModel]
     caches: Dict[str, CacheInterface]
     _owned_clients: Optional["_ClientPool"] = field(default=None, repr=False)
+    decision_models: Dict[str, DecisionModel] = field(default_factory=dict)
     _cleanup_pending: bool = field(default=False, init=False, repr=False)
 
     async def start(self) -> None:
@@ -85,27 +92,6 @@ class ModelResources:
             self._cleanup_pending = False
 
 
-def split_decision_models(models: Sequence[Model]) -> tuple[list[Model], dict[str, "SystemOneModel"]]:
-    """Build action-only decision adapters and retain chat configurations for resource selection."""
-    chat_configs = []
-    decision_models = {}
-    for model in models:
-        if model.engine == "system_one":
-            from nemoguardrails.library.decision_model.model import SystemOneModel
-
-            if model.type in {"main", "embeddings", "jailbreak_detection"}:
-                raise InvalidModelConfigurationError("System One requires a dedicated decision model type.")
-            if not model.model or not model.model.strip():
-                raise InvalidModelConfigurationError(f"`model` field must be set for model type '{model.type}'.")
-            decision_models[model.type] = SystemOneModel(model)
-        else:
-            chat_configs.append(model)
-            # When types overlap, the last configuration supplies the action binding.
-            if model.type in decision_models:
-                del decision_models[model.type]
-    return chat_configs, decision_models
-
-
 def resolve_model_resources(
     models: Sequence[Model],
     *,
@@ -115,12 +101,26 @@ def resolve_model_resources(
 
     Embeddings are managed separately. Jailbreak detection can own a rail
     cache without using a generation model.
-    The first configured main wins, unless a caller supplies one.
+    The first configured main wins, unless a caller supplies one. Decision
+    deployment names must be unique across all configured models.
     """
     main: Model | LLMModel | None = main_model
     specialized_configs = []
     cache_configs = []
+    decision_configs = []
+    seen_engines: dict[str, str] = {}
     for model in models:
+        previous = seen_engines.get(model.type)
+        is_decision = model.engine in DECISION_ADAPTERS
+        if previous is not None and (is_decision or previous in DECISION_ADAPTERS):
+            raise DecisionModelConfigurationError(
+                f"Duplicate deployment name {model.type!r} (engines {previous!r} and {model.engine!r}). "
+                "Give each decision deployment a unique models[].type."
+            )
+        seen_engines[model.type] = model.engine
+        if is_decision:
+            decision_configs.append(model)
+            continue
         if model.type == "main":
             if main is None:
                 main = model
@@ -134,6 +134,7 @@ def resolve_model_resources(
         main=main,
         specialized_configs=tuple(specialized_configs),
         cache_configs=tuple(cache_configs),
+        decision_configs=tuple(decision_configs),
     )
     for model in plan.model_configs:
         if not model.model or not model.model.strip():
@@ -188,6 +189,7 @@ def build_model_resources(
     Specialized models keep the first binding; caches keep the last enabled
     binding. Adapters may override the configured main mode for compatibility.
     """
+    decision_models = {config.type: create_decision_model(config) for config in plan.decision_configs}
     owned_clients = None
     initialize_model = init_llm_model
     if managed:
@@ -224,5 +226,9 @@ def build_model_resources(
 
     caches: Dict[str, CacheInterface] = {config.type: _create_model_cache(config) for config in plan.cache_configs}
     return ModelResources(
-        main_model=main_model, specialized_models=specialized_models, caches=caches, _owned_clients=owned_clients
+        main_model=main_model,
+        specialized_models=specialized_models,
+        caches=caches,
+        decision_models=decision_models,
+        _owned_clients=owned_clients,
     )

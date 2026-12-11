@@ -97,6 +97,57 @@
       "title": "CelOptions",
       "type": "object"
     },
+    "ChoiceBlockCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "choice_in": {
+          "description": "Block when the selected label is in this list.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Choice In",
+          "type": "array"
+        }
+      },
+      "required": [
+        "choice_in"
+      ],
+      "title": "ChoiceBlockCondition",
+      "type": "object"
+    },
+    "ChoiceQuestionConfig": {
+      "additionalProperties": false,
+      "description": "A question answered by selecting one of the declared labels.",
+      "properties": {
+        "choices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 2,
+          "title": "Choices",
+          "type": "object"
+        },
+        "instructions": {
+          "description": "Instructions for the decision model.",
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "type": {
+          "const": "choice",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instructions",
+        "type",
+        "choices"
+      ],
+      "title": "ChoiceQuestionConfig",
+      "type": "object"
+    },
     "ClavataRailConfig": {
       "description": "Configuration data for the Clavata API",
       "properties": {
@@ -264,23 +315,6 @@
       "title": "CrowdStrikeAIDRRailConfig",
       "type": "object"
     },
-    "DecisionModelBlockCondition": {
-      "additionalProperties": false,
-      "properties": {
-        "probability_at_least": {
-          "description": "Block at or above this probability.",
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "Probability At Least",
-          "type": "number"
-        }
-      },
-      "required": [
-        "probability_at_least"
-      ],
-      "title": "DecisionModelBlockCondition",
-      "type": "object"
-    },
     "DecisionModelConfig": {
       "additionalProperties": false,
       "description": "Rules selected by each flow's $rule parameter.",
@@ -293,7 +327,7 @@
         },
         "rules": {
           "additionalProperties": {
-            "$ref": "#/$defs/DecisionModelRule"
+            "$ref": "#/$defs/DecisionRule"
           },
           "description": "Named decision rules.",
           "minProperties": 1,
@@ -307,21 +341,44 @@
       "title": "DecisionModelConfig",
       "type": "object"
     },
-    "DecisionModelRule": {
+    "DecisionRule": {
       "additionalProperties": false,
       "properties": {
         "block_if": {
-          "$ref": "#/$defs/DecisionModelBlockCondition"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProbabilityBlockCondition"
+            },
+            {
+              "$ref": "#/$defs/ChoiceBlockCondition"
+            }
+          ],
+          "title": "Block If"
         },
         "question": {
-          "$ref": "#/$defs/NoulQuestion"
+          "discriminator": {
+            "mapping": {
+              "choice": "#/$defs/ChoiceQuestionConfig",
+              "noul": "#/$defs/NoulQuestionConfig"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/NoulQuestionConfig"
+            },
+            {
+              "$ref": "#/$defs/ChoiceQuestionConfig"
+            }
+          ],
+          "title": "Question"
         }
       },
       "required": [
         "question",
         "block_if"
       ],
-      "title": "DecisionModelRule",
+      "title": "DecisionRule",
       "type": "object"
     },
     "EmbeddingTopicDetector": {
@@ -933,27 +990,27 @@
       "title": "MultilingualConfig",
       "type": "object"
     },
-    "NoulQuestion": {
+    "NoulQuestionConfig": {
       "additionalProperties": false,
       "description": "A yes/no question whose answer is a probability.",
       "properties": {
         "instructions": {
-          "description": "A yes/no question; yes means the text should be blocked.",
+          "description": "Instructions for the decision model.",
           "minLength": 1,
           "title": "Instructions",
           "type": "string"
         },
         "type": {
           "const": "noul",
-          "default": "noul",
           "title": "Type",
           "type": "string"
         }
       },
       "required": [
-        "instructions"
+        "instructions",
+        "type"
       ],
-      "title": "NoulQuestion",
+      "title": "NoulQuestionConfig",
       "type": "object"
     },
     "PangeaRailConfig": {
@@ -1156,6 +1213,23 @@
         }
       },
       "title": "PrivateAIDetectionOptions",
+      "type": "object"
+    },
+    "ProbabilityBlockCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "probability_at_least": {
+          "description": "Block at or above this probability.",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Probability At Least",
+          "type": "number"
+        }
+      },
+      "required": [
+        "probability_at_least"
+      ],
+      "title": "ProbabilityBlockCondition",
       "type": "object"
     },
     "ReasoningConfig": {

@@ -39,7 +39,6 @@ from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 from nemoguardrails.llm.models.resources import (
     build_model_resources,
     resolve_model_resources,
-    split_decision_models,
 )
 from nemoguardrails.rails.llm.config import Model
 from nemoguardrails.types import LLMModel, LLMResponse, LLMResponseChunk
@@ -109,11 +108,7 @@ class ModelRuntime:
                 "Both an LLM was provided via constructor and a main LLM is specified in the config. "
                 "The LLM provided via constructor will be used and the main LLM from config will be ignored."
             )
-        chat_configs, decision_models = split_decision_models(models)
-        selected = resolve_model_resources(chat_configs, main_model=main_model)
-        configs = ([selected.main_config] if selected.main_config is not None else []) + list(
-            selected.specialized_configs
-        )
+        selected = resolve_model_resources(models, main_model=main_model)
         framework = get_framework(get_default_framework())
 
         def normalize(model: Model) -> Model:
@@ -142,11 +137,12 @@ class ModelRuntime:
             client_defaults={"timeout": 30.0, "connect_timeout": 5.0, "max_retries": 2},
         )
         self.main_model = self.resources.main_model
+        self.decision_models = self.resources.decision_models
         self.model_caches = self.resources.caches
         all_models = dict(self.resources.specialized_models)
         if self.main_model is not None:
             all_models["main"] = self.main_model
-        self._chat_models = {
+        self.llms = {
             name: model
             if isinstance(model, InstrumentedLLMModel)
             else InstrumentedLLMModel(
@@ -158,9 +154,8 @@ class ModelRuntime:
             )
             for name, model in all_models.items()
         }
-        self.llms = {**self._chat_models, **decision_models}
         self._tool_defaults = {}
-        for config in configs:
+        for config in selected.model_configs:
             self._tool_defaults.setdefault(config.type, {"tools": (config.parameters or {}).get("tools")})
         self._lifecycle_lock = asyncio.Lock()
 
@@ -174,10 +169,10 @@ class ModelRuntime:
             await self.resources.aclose()
 
     def provider_name(self, model_type: str) -> str:
-        return self._chat_models[model_type].provider_name or "unknown"
+        return self.llms[model_type].provider_name or "unknown"
 
     async def model_call(self, model_type: str, messages: list[dict], **kwargs: Any) -> LLMResponse:
-        return await llm_call(self._chat_models[model_type], messages, llm_params=kwargs)
+        return await llm_call(self.llms[model_type], messages, llm_params=kwargs)
 
     async def stream_model_call(
         self,
@@ -187,10 +182,10 @@ class ModelRuntime:
         chunk_consumer: Callable[[LLMResponseChunk], Awaitable[None]],
         **kwargs: Any,
     ) -> LLMResponse:
-        return await llm_call(self._chat_models[model_type], messages, llm_params=kwargs, chunk_consumer=chunk_consumer)
+        return await llm_call(self.llms[model_type], messages, llm_params=kwargs, chunk_consumer=chunk_consumer)
 
     def parse_tools(self, model_type: str, llm_params: Optional[dict]):
-        model = self._chat_models[model_type]
+        model = self.llms[model_type]
         return parse_tools(
             {**self._tool_defaults.get(model_type, {}), **_default_parameters(model), **(llm_params or {})},
         )
