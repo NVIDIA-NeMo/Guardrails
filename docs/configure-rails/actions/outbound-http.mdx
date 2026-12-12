@@ -105,14 +105,16 @@ Catch the narrowest error that the integration can handle without changing its i
 
 ## Configure the Pooled Transport
 
-`create_http_client` creates a closable HTTPX-backed client behind the neutral protocol. The default client:
+`create_http_client` uses aiohttp to pool direct connections for library rails and actions. The default client:
 
 - Uses a 30-second total timeout.
 - Verifies TLS certificates.
 - Does not follow redirects.
-- Pools up to 100 connections, including up to 20 keep-alive connections.
+- Allows up to 100 concurrent direct connections and reuses idle connections for five seconds.
 
-Override these policies explicitly when an integration requires different behavior:
+Requests routed through an environment proxy use HTTPX, including SOCKS proxies. Destinations covered by `NO_PROXY` use the direct pool. Passing `limits=httpx.Limits(...)` selects the HTTPX pool with those limits. Passing `httpx_client=...` uses your existing HTTPX client and leaves it open when the wrapper closes.
+
+Override the settings when an integration requires different behavior:
 
 ```python
 import httpx
