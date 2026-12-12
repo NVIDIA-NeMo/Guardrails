@@ -17,6 +17,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
+import aiohttp
 import httpx
 import pytest
 from aiohttp import web
@@ -300,6 +301,42 @@ async def test_shutdown_waits_for_retirement_after_request_cancellation(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_lazy_client_finishes_closing_both_sessions_after_cancellation(monkeypatch):
+    async def reply(request):
+        return web.json_response({"ok": True})
+
+    async with model_server(reply, lazy_client=True) as client:
+        await client.chat_completion("test", [])
+        await asyncio.to_thread(asyncio.run, client.chat_completion("test", []))
+
+        closing, resume = asyncio.Event(), asyncio.Event()
+        sessions = []
+        original_close = aiohttp.ClientSession.close
+
+        async def delayed_close(session):
+            sessions.append(session)
+            if len(sessions) == 1:
+                closing.set()
+                await resume.wait()
+            await original_close(session)
+
+        monkeypatch.setattr(aiohttp.ClientSession, "close", delayed_close)
+        shutdown = asyncio.create_task(client.close())
+        try:
+            await asyncio.wait_for(closing.wait(), 2)
+            shutdown.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await shutdown
+        finally:
+            resume.set()
+
+        await asyncio.wait_for(client.close(), 2)
+        assert len(sessions) == len(set(sessions)) == 2
+        assert all(session.closed for session in sessions)
+        assert (await client.chat_completion("test", [])).body == {"ok": True}
+
+
+@pytest.mark.asyncio
 async def test_stalled_upload_raises_timeout(monkeypatch):
     from aiohttp.http_writer import StreamWriter
 
@@ -352,8 +389,6 @@ def test_model_proxy_preserves_httpx_routing(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_connect_timeout_omits_query_credentials(monkeypatch, stream):
-    import aiohttp
-
     async def timeout(self, request, **kwargs):
         raise aiohttp.ConnectionTimeoutError(f"Connection timeout to host {request.url}")
 

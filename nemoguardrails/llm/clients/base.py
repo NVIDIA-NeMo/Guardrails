@@ -372,9 +372,11 @@ class BaseClient:
         try:
             await self._http_client.aclose()
         except BaseException:
-            # A transport that marked itself closed before cleanup failed may
-            # silently skip the remaining work on a later close.
-            self._transport_close_failed = self._lazy_client and self._http_client.is_closed
+            # HTTPX skips transport cleanup once marked closed. The aiohttp
+            # client retains unfinished sessions so a later close can finish.
+            self._transport_close_failed = (
+                self._lazy_client and isinstance(self._http_client, httpx.AsyncClient) and self._http_client.is_closed
+            )
             raise
         if self._lazy_client:
             self._http_client = None
