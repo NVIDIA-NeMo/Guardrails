@@ -29,7 +29,7 @@ MODEL_URL = "https://upstream.invalid/v1/chat/completions"
 
 
 @pytest.fixture(params=["llmrails", "iorails"])
-def token_limit_client(request, monkeypatch):
+def token_limit_client(request, monkeypatch, httpx_mock):
     config = RailsConfig.from_content(
         config={
             "models": [

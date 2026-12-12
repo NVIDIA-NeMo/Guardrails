@@ -19,16 +19,20 @@ import logging
 import random
 import warnings
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Any, AsyncGenerator, Dict, Mapping, Optional, cast
 from urllib.parse import urlparse
 
+import aiohttp
 import httpx
 
 from nemoguardrails.exceptions import LLMConnectionError, LLMResponseValidationError, LLMTimeoutError
 from nemoguardrails.guardrails.guardrails_types import NO_REQUEST_ID, get_request_id
+from nemoguardrails.llm.clients._aiohttp import AiohttpModelClient, model_proxy
 from nemoguardrails.llm.clients._errors import (
     ErrorContext,
     _parse_retry_after_value,
+    _sanitize,
     raise_for_sse_error,
     raise_for_status,
 )
@@ -45,6 +49,14 @@ from nemoguardrails.llm.clients.constants import (
 
 log = logging.getLogger(__name__)
 
+
+_CONNECTION_ERRORS = (
+    aiohttp.ClientConnectionError,
+    aiohttp.ClientPayloadError,
+    aiohttp.ClientResponseError,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
 
 _STALE_LOOP_MARKERS = (
     "event loop is closed",
@@ -127,15 +139,19 @@ class BaseClient:
         self._lazy_client = lazy_client
         self._transport_close_failed = False
         self._timeout = httpx.Timeout(_timeout, connect=_connect_timeout)
-        self._http_client = http_client
+        self._http_client: httpx.AsyncClient | AiohttpModelClient | None = http_client
         if self._http_client is None and not lazy_client:
             self._http_client = self._new_http_client()
 
-    def _new_http_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=self._timeout, limits=DEFAULT_CONNECTION_LIMITS)
+    def _new_http_client(self) -> httpx.AsyncClient | AiohttpModelClient:
+        proxy = model_proxy(self._base_url)
+        if proxy and urlparse(proxy).scheme.startswith("socks"):
+            # aiohttp has no SOCKS connector. Preserve existing httpx[socks] deployments.
+            return httpx.AsyncClient(timeout=self._timeout, limits=DEFAULT_CONNECTION_LIMITS)
+        return AiohttpModelClient(self._timeout, proxy)
 
     @property
-    def _client(self) -> httpx.AsyncClient:
+    def _client(self) -> httpx.AsyncClient | AiohttpModelClient:
         if self._http_client is None:
             self._http_client = self._new_http_client()
         return self._http_client
@@ -219,20 +235,20 @@ class BaseClient:
                     headers=self._build_headers(),
                     params=self._custom_query or None,
                 )
-            except httpx.TimeoutException as err:
+            except (TimeoutError, httpx.TimeoutException) as err:
                 if retries_remaining > 0:
                     await self._sleep_for_retry(retries_attempted)
                     retries_remaining -= 1
                     retries_attempted += 1
                     continue
-                raise LLMTimeoutError(0, f"Request timed out: {err}", **ctx.as_kwargs()) from err
-            except (httpx.NetworkError, httpx.RemoteProtocolError) as err:
+                raise LLMTimeoutError(0, f"Request timed out: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
+            except _CONNECTION_ERRORS as err:
                 if retries_remaining > 0:
                     await self._sleep_for_retry(retries_attempted)
                     retries_remaining -= 1
                     retries_attempted += 1
                     continue
-                raise LLMConnectionError(0, f"Connection error: {err}", **ctx.as_kwargs()) from err
+                raise LLMConnectionError(0, f"Connection error: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
             except RuntimeError as err:
                 if not _is_stale_loop_error(err):
                     raise
@@ -265,11 +281,13 @@ class BaseClient:
 
     async def _apost_stream(self, path: str, payload: Dict[str, Any]) -> AsyncGenerator[HTTPResponse, None]:
         self._log_post(payload, streaming=True)
-        retries_remaining = self._max_retries
-        retries_attempted = 0
+        retry_headers = None
         ctx = self._error_context()
 
-        while True:
+        for attempt in count():
+            if attempt:
+                await self._sleep_for_retry(attempt - 1, retry_headers)
+            retry_headers = None
             first_yielded = False
             try:
                 async with self._client.stream(
@@ -279,11 +297,9 @@ class BaseClient:
                     headers=self._build_headers(),
                     params=self._custom_query or None,
                 ) as response:
-                    if self._should_retry(response.status_code, response.headers) and retries_remaining > 0:
+                    if self._should_retry(response.status_code, response.headers) and attempt < self._max_retries:
                         await response.aread()
-                        await self._sleep_for_retry(retries_attempted, response.headers)
-                        retries_remaining -= 1
-                        retries_attempted += 1
+                        retry_headers = response.headers
                         continue
 
                     if response.status_code >= 400:
@@ -324,30 +340,18 @@ class BaseClient:
                         self._check_sse_error(parsed, response.headers, ctx)
                         yield HTTPResponse(body=parsed, headers=response_headers, status_code=response_status)
                     return
-            except httpx.TimeoutException as err:
-                if first_yielded or retries_remaining <= 0:
-                    raise LLMTimeoutError(0, f"Request timed out: {err}", **ctx.as_kwargs()) from err
-                await self._sleep_for_retry(retries_attempted)
-                retries_remaining -= 1
-                retries_attempted += 1
-                continue
-            except (httpx.NetworkError, httpx.RemoteProtocolError) as err:
-                if first_yielded or retries_remaining <= 0:
-                    raise LLMConnectionError(0, f"Connection error: {err}", **ctx.as_kwargs()) from err
-                await self._sleep_for_retry(retries_attempted)
-                retries_remaining -= 1
-                retries_attempted += 1
-                continue
+            except (TimeoutError, httpx.TimeoutException) as err:
+                if first_yielded or attempt >= self._max_retries:
+                    raise LLMTimeoutError(0, f"Request timed out: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
+            except _CONNECTION_ERRORS as err:
+                if first_yielded or attempt >= self._max_retries:
+                    raise LLMConnectionError(0, f"Connection error: {_sanitize(str(err))}", **ctx.as_kwargs()) from err
             except RuntimeError as err:
                 if not _is_stale_loop_error(err):
                     raise
-                if first_yielded or retries_remaining <= 0:
+                if first_yielded or attempt >= self._max_retries:
                     raise LLMConnectionError(0, f"Stale event loop: {err}", **ctx.as_kwargs()) from err
                 log.warning("Retrying stream after stale event loop binding: %s", err)
-                await self._sleep_for_retry(retries_attempted)
-                retries_remaining -= 1
-                retries_attempted += 1
-                continue
 
     def _check_sse_error(self, parsed: Any, headers: Any, ctx: Optional[ErrorContext] = None) -> None:
         if not isinstance(parsed, dict) or "error" not in parsed:
@@ -368,9 +372,11 @@ class BaseClient:
         try:
             await self._http_client.aclose()
         except BaseException:
-            # HTTPX marks the client closed before awaiting transport cleanup.
-            # Once marked closed, another aclose() would silently skip the transport.
-            self._transport_close_failed = self._lazy_client and self._http_client.is_closed
+            # HTTPX skips transport cleanup once marked closed. The aiohttp
+            # client retains unfinished sessions so a later close can finish.
+            self._transport_close_failed = (
+                self._lazy_client and isinstance(self._http_client, httpx.AsyncClient) and self._http_client.is_closed
+            )
             raise
         if self._lazy_client:
             self._http_client = None
