@@ -44,8 +44,44 @@ class TestLocustConfig:
         assert config.spawn_rate == 10
         assert config.run_time == 60
         assert config.message == "Hello, what can you do?"
+        assert config.workload == "chat"
+        assert config.payload_bytes == 512
         assert config.headless is True
         assert config.output_base_dir == "locust_results"
+
+    def test_checks_workload_accepts_unused_trigger_for_small_allow_payload(self):
+        config = LocustConfig(
+            config_id="test-config",
+            model="test-model",
+            workload="checks",
+            traffic="allow",
+            payload_bytes=4,
+            allow_message="ok",
+        )
+
+        assert config.payload_bytes == 4
+
+    def test_checks_workload_rejects_message_prefix_larger_than_payload(self):
+        with pytest.raises(ValidationError, match="allow_message is larger than payload_bytes"):
+            LocustConfig(
+                config_id="test-config",
+                model="test-model",
+                workload="checks",
+                traffic="allow",
+                payload_bytes=3,
+                allow_message="long",
+            )
+
+    def test_checks_workload_requires_trigger_for_block_and_mixed(self):
+        with pytest.raises(ValidationError, match="trigger_message is required"):
+            LocustConfig(
+                config_id="test-config",
+                model="test-model",
+                workload="checks",
+                traffic="block",
+                payload_bytes=1,
+                trigger_message="",
+            )
 
     def test_config_with_all_fields(self):
         """Test creating LocustBaseConfig with all fields specified."""

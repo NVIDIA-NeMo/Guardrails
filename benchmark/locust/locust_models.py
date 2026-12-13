@@ -20,9 +20,11 @@ Pydantic models for Locust load test configuration validation.
 
 import re
 from itertools import product
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Literal, Optional, Union
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from benchmark.locust.checks import Traffic, TriggerStatus
 
 
 class LocustConfig(BaseModel):
@@ -45,6 +47,12 @@ class LocustConfig(BaseModel):
         validation_alias=AliasChoices("target_users", "users"),
         description="Target number of concurrent users to ramp to and then hold",
     )
+    locust_processes: int = Field(
+        default=1,
+        ge=1,
+        le=32,
+        description="Locust worker processes; use more than one when the load generator is CPU-bound",
+    )
     spawn_rate: float = Field(
         default=10,
         ge=0.1,
@@ -60,6 +68,39 @@ class LocustConfig(BaseModel):
     message: str = Field(
         default="Hello, what can you do?",
         description="Message content to send in chat completion requests",
+    )
+
+    # Optional direct guardrail-check workload. The default keeps existing
+    # Locust configurations on the chat-completion path.
+    workload: Literal["chat", "checks"] = Field(
+        default="chat",
+        description="Request type: chat completions or direct guardrail checks",
+    )
+    payload_bytes: int = Field(
+        default=512,
+        ge=1,
+        description="UTF-8 message-content size for the checks workload, before JSON framing",
+    )
+    traffic: Traffic = Field(
+        default="allow",
+        description="Checks traffic pattern; mixed assigns one trigger user per ten users",
+    )
+    allow_message: str = Field(
+        default="Summarize this public weather report.",
+        description="Benign checks message, padded to payload_bytes",
+    )
+    trigger_message: str = Field(
+        default="GR_REGEX_BLOCK",
+        description="Checks message expected to trigger the configured input rail",
+    )
+    trigger_status: TriggerStatus = Field(
+        default="blocked",
+        description="Expected result for the trigger message",
+    )
+    checks_timeout: int = Field(
+        default=120,
+        ge=1,
+        description="Per-request timeout in seconds for /v1/checks",
     )
 
     # Output configuration
@@ -81,6 +122,27 @@ class LocustConfig(BaseModel):
             raise ValueError("Host must start with http:// or https://")
         # Remove trailing slash if present
         return v.rstrip("/")
+
+    @model_validator(mode="after")
+    def validate_checks_config(self) -> "LocustConfig":
+        """Reject checks profiles whose trigger cannot fit in the configured payload."""
+        if self.workload != "checks":
+            return self
+
+        required_messages = {
+            "allow": ("allow_message",),
+            "block": ("trigger_message",),
+            "mixed": ("allow_message", "trigger_message"),
+        }[self.traffic]
+        for field_name in required_messages:
+            message = getattr(self, field_name)
+            if len(message.encode("utf-8")) > self.payload_bytes:
+                raise ValueError(f"{field_name} is larger than payload_bytes")
+
+        if self.traffic in ("block", "mixed") and not self.trigger_message.strip():
+            raise ValueError("trigger_message is required for block and mixed traffic")
+
+        return self
 
 
 # Keys that configure the batch itself rather than an individual Locust run.
