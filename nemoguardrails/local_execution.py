@@ -16,6 +16,7 @@
 """Execution dependency for rails that perform blocking local inference."""
 
 from collections.abc import Callable
+from concurrent.futures import Future
 from typing import Protocol, TypeVar
 
 T = TypeVar("T")
@@ -25,3 +26,7 @@ class LocalExecutor(Protocol):
     """Caller-owned execution; rails must not close an injected executor."""
 
     async def run(self, function: Callable[[], T]) -> T: ...
+
+    async def submit(self, submission: Callable[[], Future[T]], *, flush: Callable[[], None]) -> T:
+        """Track shared work and flush partial batches when this owner shuts down."""
+        ...

@@ -126,9 +126,9 @@ For remote servers, send a test request and inspect the response.
 
 #### Batching Requests
 
-IORails can group concurrent local `text-classification` requests into one pipeline
-call. Enable it by setting `request_batch_size` greater than one in the classifier
-configuration:
+IORails, LLMRails, and direct backend callers can group concurrent local
+`text-classification` requests into one pipeline call. Enable it by setting
+`request_batch_size` greater than one in the classifier configuration:
 
 ```yaml
 rails:
@@ -142,18 +142,34 @@ rails:
         request_batch_size: 4
         request_batch_wait_ms: 2
         request_batch_max_bytes: 4096
+  input:
+    flows:
+      - hf classifier check input $classifier=hap
 ```
 
-Requests are grouped only when they share a model and pipeline configuration. The
-batcher limits both request count and combined UTF-8 bytes. The byte limit is a
+Requests are grouped only when they share a model pool and the same batching settings,
+including requests from different engines or event loops in the same process. Different
+batching settings still share model copies, but their requests are not batched together.
+The batcher limits both request count and combined UTF-8 bytes. The byte limit is a
 size guard; it does not guarantee that a request fits in a single model window.
 Each batch holds one model/tokenizer copy for the whole pipeline call. If batching
 fails, requests are retried individually so an invalid input does not fail other
 requests. A tokenizer without a padding token also uses individual calls.
 
-Request batching is supported by IORails; LLMRails and direct backend calls use
-individual requests. Measure throughput and latency on your hardware when tuning
-the batch size and wait time.
+The standard server uses these YAML settings with either engine:
+
+```bash
+nemoguardrails server --config /path/to/config
+```
+
+No engine-selection environment variable is required for batching. It also remains
+enabled if the `Guardrails` wrapper falls back to LLMRails.
+
+Full batches can run as soon as a model copy is available. Partial batches run after
+`request_batch_wait_ms`; queue pressure or owner shutdown can flush them earlier.
+This delay is a collection window, not an inference or queue-wait timeout. Set it to
+zero to batch an existing backlog without deliberately waiting for additional requests.
+Measure throughput and latency on your hardware when tuning the batch size and wait time.
 
 #### Long Local Inputs
 
@@ -249,20 +265,27 @@ create separate pools and model copies. Loaded copies retain the existing proces
 lifetime. Failed instance loads retain the existing cached-error behavior; requests that
 lease that instance fail without automatically retrying the load.
 
-IORails runs local classifiers in a dedicated executor with a bounded admission queue.
-Its worker limit is the sum of `num_instances` across configured local classifiers;
-shared pools still enforce their own instance limits. This keeps waiting classifier calls out of the
-event loop's default executor. A full local queue produces a rail failure, not an allow decision.
-Cancelling a request does not interrupt inference already running in a thread; shutdown
-drains that work before releasing the executor. The pipeline lease remains held until
-physical work finishes, even if its caller is cancelled. Stopping an IORails instance
-does not clear shared pools. LLMRails and direct callers retain their
-existing default-executor path when no execution dependency is supplied.
+Each model pool owns a dedicated executor with at most `num_instances` workers and
+a queue of at most 256 waiting requests, excluding dispatched work. Requests wait for
+an available model copy without occupying a worker or the event loop's default executor.
+This execution path is shared by IORails, LLMRails, and direct backend callers.
+A full queue raises an error rather than returning an allow decision.
+
+Cancelling a request before inference starts removes it from the waiting queue or skips
+it when its dispatched batch starts. Cancelling a running request does not interrupt
+inference or release its model copy before physical work finishes. Other requests in
+the same batch still receive their own results.
+
+IORails additionally tracks its own submissions, limiting outstanding requests to 256
+plus the sum of `num_instances` across its configured local classifiers. Its shutdown
+flushes partial batches in pools with its outstanding work and drains its submissions without closing
+those shared pools. Stopping one IORails instance does not prevent another engine from
+using the same models. Shared executors retain the process-cache lifetime of their pools.
 
 Measure throughput, tail latency, and peak memory before increasing the pool size. CPU
 parallelism depends on available cores and PyTorch thread settings. GPU copies consume
 additional VRAM and are not guaranteed to improve throughput. The library does not change
-global PyTorch thread settings or enable cross-request batching. Small floating-point
+global PyTorch thread settings. Cross-request batching remains disabled unless configured. Small floating-point
 differences between independent executions can matter near a classification threshold.
 
 The window cap limits inference work per call, but does not guarantee latency or bound

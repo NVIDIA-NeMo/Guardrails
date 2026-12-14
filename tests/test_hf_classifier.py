@@ -1674,11 +1674,20 @@ class TestLocalPipeline:
         executor = LocalExecution(max_queue_size=8, max_concurrency=1)
         await executor.start()
         batched = backends_mod.LocalBackend(cfg, local_executor=executor)
-        scalar = backends_mod.LocalBackend(cfg)
+        scalar = backends_mod.LocalBackend(cfg.model_copy(update={"request_batch_size": 1}))
         texts = ["w0 w1", " ".join(["w0"] * 59 + ["w24"])]
         try:
             expected = [await scalar.classify(text) for text in texts]
+            forward = chunked._forward
+            batch_sizes = []
+
+            def record(inputs, **kwargs):
+                batch_sizes.append(inputs["input_ids"].shape[0])
+                return forward(inputs, **kwargs)
+
+            monkeypatch.setattr(chunked, "_forward", record)
             actual = await asyncio.gather(*(batched.classify(text) for text in texts))
+            assert max(batch_sizes) > 1
             for outputs, references in zip(actual, expected):
                 assert len(outputs) == len(references)
                 for output, reference in zip(outputs, references):

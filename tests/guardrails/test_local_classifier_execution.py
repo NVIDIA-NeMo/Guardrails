@@ -24,8 +24,9 @@ from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.guardrails.local_execution import LocalExecution
 from nemoguardrails.library.hf_classifier import backends
 from nemoguardrails.rails.llm.config import RailsConfig
+from nemoguardrails.rails.llm.llmrails import LLMRails
 from nemoguardrails.rails.llm.options import RailStatus, RailType
-from tests.guardrails.async_helpers import wait_for_queue_state, wait_until
+from tests.guardrails.async_helpers import wait_until
 from tests.utils import TestChat
 
 
@@ -79,7 +80,7 @@ async def test_both_engines_and_direct_backend_preserve_decisions(config, monkey
     chat = TestChat(config)
     result = await chat.app.check_async(messages, rail_types=[RailType.INPUT])
     assert result.status == expected
-    assert not threads[-1].startswith("guardrails-local")
+    assert threads[-1].startswith("guardrails-local")
     local_config = config.rails.config.hf_classifier["toxicity"]
     assert await backends.LocalBackend(local_config).classify(text) == [{"label": text, "score": 0.99}]
 
@@ -136,18 +137,22 @@ async def test_local_queue_overload_fails_closed(config, monkeypatch):
     entered = threading.Event()
     release = threading.Event()
 
-    def blocking():
-        entered.set()
-        assert release.wait(5)
+    def pipeline(text):
+        if text == "running":
+            entered.set()
+            assert release.wait(5)
+        return [{"label": "safe", "score": 0.99}]
 
+    monkeypatch.setattr(backends, "_get_or_create_pipeline", lambda *args: pipeline)
     engine = IORails(config)
     await engine.start()
-    running = asyncio.create_task(engine._local_executor.run(blocking))
+    backend = backends.LocalBackend(config.rails.config.hf_classifier["toxicity"], engine._local_executor)
+    running = asyncio.create_task(backend.classify("running"))
     queued = None
     try:
         await wait_until(entered.is_set)
-        queued = asyncio.create_task(engine._local_executor.run(lambda: None))
-        await wait_for_queue_state(engine._local_executor._queue, busy=1, pending=1)
+        queued = asyncio.create_task(backend.classify("queued"))
+        await wait_until(lambda: len(engine._local_executor._submissions) == 2)
         result = await engine.check_async([{"role": "user", "content": "safe"}])
         assert result.status != RailStatus.PASSED
     finally:
@@ -157,7 +162,8 @@ async def test_local_queue_overload_fails_closed(config, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_yaml_batching_preserves_allow_and_block_decisions(monkeypatch):
+@pytest.mark.parametrize("runtime", ["iorails", "llmrails", "mixed"])
+async def test_yaml_batching_preserves_allow_and_block_decisions(monkeypatch, runtime):
     config = RailsConfig.from_content(
         yaml_content="""
 models: []
@@ -184,15 +190,58 @@ rails:
         return [{"label": texts, "score": 0.99}]
 
     monkeypatch.setattr(backends, "_get_or_create_pipeline", lambda *args: pipeline)
-    engine = IORails(config)
+    engines = (
+        [IORails(config), LLMRails(config)]
+        if runtime == "mixed"
+        else [IORails(config) if runtime == "iorails" else LLMRails(config)]
+    )
     try:
         results = await asyncio.gather(
             *(
-                engine.check_async([{"role": "user", "content": text}], rail_types=[RailType.INPUT])
-                for text in ["safe", "toxic"]
+                engines[index % len(engines)].check_async(
+                    [{"role": "user", "content": text}], rail_types=[RailType.INPUT]
+                )
+                for index, text in enumerate(["safe", "toxic"])
             )
         )
         assert [result.status for result in results] == [RailStatus.PASSED, RailStatus.BLOCKED]
-        assert calls == [["safe", "toxic"]]
+        assert len(calls) == 1
+        assert sorted(calls[0]) == ["safe", "toxic"]
     finally:
-        await engine.stop()
+        for engine in engines:
+            if isinstance(engine, IORails):
+                await engine.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime", [IORails, LLMRails])
+async def test_shared_pool_overload_fails_closed_in_both_engines(config, monkeypatch, runtime):
+    from nemoguardrails.library.hf_classifier.pool import PipelinePool
+
+    pool = PipelinePool(1, max_queue_size=1)
+    monkeypatch.setattr(backends, "_get_pipeline_pool", lambda _: pool)
+    entered, release = threading.Event(), threading.Event()
+
+    def pipeline(text):
+        if text == "running":
+            entered.set()
+            assert release.wait(5)
+        return [{"label": "safe", "score": 0.99}]
+
+    monkeypatch.setattr(backends, "_get_or_create_pipeline", lambda *args: pipeline)
+    backend = backends.LocalBackend(config.rails.config.hf_classifier["toxicity"])
+    engine = runtime(config)
+    running = asyncio.create_task(backend.classify("running"))
+    queued = None
+    try:
+        await wait_until(entered.is_set)
+        queued = asyncio.create_task(backend.classify("queued"))
+        await wait_until(lambda: len(pool._pending) == 1)
+        result = await engine.check_async([{"role": "user", "content": "safe"}], rail_types=[RailType.INPUT])
+        assert result.status != RailStatus.PASSED
+    finally:
+        release.set()
+        await asyncio.gather(running, *([queued] if queued else []))
+        if isinstance(engine, IORails):
+            await engine.stop()
+        pool._executor.shutdown(wait=True)

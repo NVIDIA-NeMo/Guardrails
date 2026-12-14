@@ -22,10 +22,7 @@ import asyncio
 import json
 import logging
 import os
-import queue
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, TypedDict
 
 from nemoguardrails.http import (
@@ -37,6 +34,7 @@ from nemoguardrails.http import (
     http_call,
 )
 from nemoguardrails.http.composition import ensure_retrying_http_client
+from nemoguardrails.library.hf_classifier.pool import BatchPolicy, PipelinePool
 from nemoguardrails.local_execution import LocalExecutor
 
 if TYPE_CHECKING:
@@ -285,33 +283,16 @@ def _get_or_create_pipeline(
     return pipe
 
 
-class _PipelinePool:
-    """Process-local leases, independent of caller event loops and runtime lifetimes."""
-
-    def __init__(self, size: int) -> None:
-        self._available: queue.LifoQueue[int] = queue.LifoQueue(maxsize=size)
-        for instance in reversed(range(size)):
-            self._available.put_nowait(instance)
-
-    @contextmanager
-    def acquire(self) -> Iterator[int]:
-        instance = self._available.get()
-        try:
-            yield instance
-        finally:
-            self._available.put_nowait(instance)
-
-
 def _pipeline_pool_key(config: LocalHFClassifierConfig) -> str:
     return f"pool:{config.num_instances}:{_pipeline_cache_key(config.model, config.task, config.parameters)}"
 
 
-def _get_pipeline_pool(config: LocalHFClassifierConfig) -> _PipelinePool:
+def _get_pipeline_pool(config: LocalHFClassifierConfig) -> PipelinePool:
     key = _pipeline_pool_key(config)
     with _pipelines_lock:
         pool = _pipelines.get(key)
         if pool is None:
-            pool = _PipelinePool(config.num_instances)
+            pool = PipelinePool(config.num_instances)
             _pipelines[key] = pool
         return pool
 
@@ -328,62 +309,53 @@ class LocalBackend(ClassifierBackend):
         self._local_executor = local_executor
 
     async def classify(self, text: str) -> List[ClassificationResult]:
-        def _run_batch(texts: list[str]) -> list[Any]:
-            # A batch uses one exclusive model/tokenizer copy for all its inputs.
-            with _get_pipeline_pool(self._config).acquire() as instance:
-                pipe = _get_or_create_pipeline(
-                    self._config.model,
-                    self._config.task,
-                    self._config.parameters,
-                    self._config.num_instances,
-                    instance,
-                )
-                if len(texts) == 1:
-                    return [pipe(texts[0])]
+        def _run_batch(texts: list[str], instance: int) -> list[Any]:
+            pipe = _get_or_create_pipeline(
+                self._config.model,
+                self._config.task,
+                self._config.parameters,
+                self._config.num_instances,
+                instance,
+            )
+            if len(texts) == 1:
+                return [pipe(texts[0])]
 
-                def classify_individually() -> list[Any]:
-                    outputs = []
-                    for text in texts:
-                        try:
-                            outputs.append(pipe(text))
-                        except Exception as exc:
-                            outputs.append(exc)
-                    return outputs
-
-                tokenizer = getattr(pipe, "tokenizer", None)
-                if tokenizer is not None and getattr(tokenizer, "pad_token_id", None) is None:
-                    return classify_individually()
-                try:
-                    outputs = pipe(texts, batch_size=len(texts))
-                    if not isinstance(outputs, list) or len(outputs) != len(texts):
-                        raise RuntimeError("HF pipeline returned a result count that did not match the request batch.")
-                except Exception:
-                    # Keep a malformed input from failing other requests in the same batch.
-                    outputs = classify_individually()
+            def classify_individually() -> list[Any]:
+                outputs = []
+                for text in texts:
+                    try:
+                        outputs.append(pipe(text))
+                    except Exception as exc:
+                        outputs.append(exc)
                 return outputs
 
-        pool_key = _pipeline_pool_key(self._config)
-        if self._local_executor is not None:
-            batch_runner = getattr(self._local_executor, "run_batched", None)
-            if (
-                batch_runner is not None
-                and self._config.request_batch_size > 1
-                and len(text.encode("utf-8")) <= self._config.request_batch_max_bytes
-            ):
-                raw = await batch_runner(
-                    f"{pool_key}:batch:{self._config.request_batch_size}:"
-                    f"{self._config.request_batch_max_bytes}:{self._config.request_batch_wait_ms}",
-                    text,
-                    _run_batch,
-                    item_size=len(text.encode("utf-8")),
-                    max_batch_size=self._config.request_batch_size,
-                    max_batch_bytes=self._config.request_batch_max_bytes,
-                    wait_seconds=self._config.request_batch_wait_ms / 1000,
-                )
-            else:
-                raw = (await self._local_executor.run(lambda: _run_batch([text])))[0]
-        else:
-            raw = (await asyncio.get_running_loop().run_in_executor(None, lambda: _run_batch([text])))[0]
+            tokenizer = getattr(pipe, "tokenizer", None)
+            if tokenizer is not None and getattr(tokenizer, "pad_token_id", None) is None:
+                return classify_individually()
+            try:
+                outputs = pipe(texts, batch_size=len(texts))
+                if not isinstance(outputs, list) or len(outputs) != len(texts):
+                    raise RuntimeError("HF pipeline returned a result count that did not match the request batch.")
+            except Exception:
+                # Keep a malformed input from failing other requests in the same batch.
+                outputs = classify_individually()
+            return outputs
+
+        pool = _get_pipeline_pool(self._config)
+        policy = BatchPolicy(
+            size=self._config.request_batch_size,
+            wait_seconds=self._config.request_batch_wait_ms / 1000,
+            max_bytes=self._config.request_batch_max_bytes,
+        )
+
+        def submit():
+            return pool.submit(text, _run_batch, policy)
+
+        raw = (
+            await self._local_executor.submit(submit, flush=pool.flush)
+            if self._local_executor is not None
+            else await asyncio.wrap_future(submit())
+        )
 
         # Transformers returns per-text dicts for some batched pipeline versions,
         # while scalar calls and other versions wrap each result in a list.
