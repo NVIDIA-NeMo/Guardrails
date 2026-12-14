@@ -1276,6 +1276,8 @@ class RailsConfig(BaseModel):
 
     _application_rails: Optional[ApplicationRails] = PrivateAttr(default=None)
     _config_roots: Tuple[Path, ...] = PrivateAttr(default=())
+    # Populated only when replaying these from_path() calls reconstructs the whole configuration.
+    _reload_paths: Tuple[str, ...] = PrivateAttr(default=())
 
     @property
     def application_rails(self) -> Optional[ApplicationRails]:
@@ -1703,6 +1705,8 @@ class RailsConfig(BaseModel):
         config = cls.parse_object(raw_config, application=application)
         roots = list(loader.config_roots)
         config._config_roots = tuple(roots[1:] + roots[:1])  # Imported hooks run before the root hook.
+        if not rail_manifests:
+            config._reload_paths = (config_path,)
         return config
 
     @classmethod
@@ -1882,6 +1886,8 @@ def _join_rails_configs(base_rails_config: RailsConfig, updated_rails_config: Ra
     combined_rails_config._config_roots = tuple(
         dict.fromkeys((*base_rails_config._config_roots, *updated_rails_config._config_roots))
     )
+    if base_rails_config._reload_paths and updated_rails_config._reload_paths:
+        combined_rails_config._reload_paths = base_rails_config._reload_paths + updated_rails_config._reload_paths
     return combined_rails_config
 
 

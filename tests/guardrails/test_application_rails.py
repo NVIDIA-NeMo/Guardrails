@@ -767,6 +767,56 @@ def test_custom_hook_without_legacy_engine_modules(tmp_path):
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=60)
 
 
+@pytest.mark.parametrize("selection_first", [False, True])
+def test_pickle_preserves_a_rail_selected_by_an_in_memory_config(tmp_path, selection_first):
+    manifest(tmp_path)
+    (tmp_path / "config.yml").write_text("models: []\n")
+    (tmp_path / "config.py").write_text(HOOK)
+    files = RailsConfig.from_path(str(tmp_path))
+    selection = RailsConfig.from_content(config={"rails": {"input": {"flows": ["case lookup"]}}})
+    config = selection + files if selection_first else files + selection
+    original = Guardrails(config, require_iorails=True)
+    restored = pickle.loads(pickle.dumps(original))
+
+    for app in (original, restored):
+        blocked = app.check(message("CASE-99"))
+        assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "case lookup")
+        assert app.check(message("CASE-17")).status == RailStatus.PASSED
+
+
+def test_pickle_reloads_a_configuration_supplied_entirely_from_files(tmp_path):
+    manifest(tmp_path)
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert app.check(message("CASE-99")).status == RailStatus.BLOCKED
+
+    saved = pickle.dumps(app)
+    write_config(tmp_path, inputs=())
+    with pytest.warns(UserWarning, match="config.py"):
+        restored = pickle.loads(saved)
+    assert restored.check(message("CASE-99")).status == RailStatus.PASSED
+
+
+def test_pickle_preserves_in_memory_selection_of_a_builtin_colang_rail(tmp_path):
+    (tmp_path / "config.yml").write_text("models: []\n")
+    files = RailsConfig.from_path(str(tmp_path))
+    selection = RailsConfig.from_content(
+        config={
+            "rails": {
+                "input": {"flows": ["regex check input"]},
+                "config": {"regex_detection": {"input": {"patterns": ["private"]}}},
+            },
+        }
+    )
+    app = Guardrails(files + selection, use_iorails=False)
+    restored = pickle.loads(pickle.dumps(app))
+
+    for instance in (app, restored):
+        assert instance.check(message("private")).status == RailStatus.BLOCKED
+        assert instance.check(message("hello")).status == RailStatus.PASSED
+
+
 def test_local_settings_and_composed_configs(tmp_path, monkeypatch, message_length_manifest):
     folder = tmp_path / "app"
     folder.mkdir()

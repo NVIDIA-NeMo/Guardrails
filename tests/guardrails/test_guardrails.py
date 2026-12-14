@@ -1745,7 +1745,7 @@ class TestGuardrailsPickle:
         mock_llmrails_class.return_value = MagicMock()
         guardrails = Guardrails(config=_nemoguards_rails_config, use_iorails=False)
         state = guardrails.__getstate__()
-        assert state == {"config": _nemoguards_rails_config, "verbose": False, "use_iorails": False}
+        assert state == {"config_snapshot": _nemoguards_rails_config, "verbose": False, "use_iorails": False}
 
     @patch.object(LLMRails, "__init__", return_value=None)
     def test_setstate_preserves_llmrails_on_iorails_compatible_config(
