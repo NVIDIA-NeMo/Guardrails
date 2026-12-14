@@ -2221,6 +2221,7 @@ class TestScopeGateCharacterization:
             ("input", "gliner mask pii on input"),
             ("input", "guardrailsai check input"),
             ("input", "hf classifier check input"),
+            ("input", "hiddenlayer check input"),
             ("input", "jailbreak detection model"),
             ("input", "language detector check input"),
             ("input", "embedding topic check input"),
@@ -2253,6 +2254,7 @@ class TestScopeGateCharacterization:
             ("output", "gliner mask pii on output"),
             ("output", "guardrailsai check output"),
             ("output", "hf classifier check output"),
+            ("output", "hiddenlayer check output"),
             ("output", "injection detection"),
             ("output", "decision model check output"),
             ("output", "llama guard check output"),
@@ -2283,7 +2285,7 @@ class TestScopeGateCharacterization:
         return IORails._unservable_rails_reason([flow], direction, deps)
 
     def test_the_admitted_surfaces_are_exactly_the_pinned_set(self):
-        """Every catalog surface in scope is one of the 66 named here, and vice versa."""
+        """Every catalog surface in scope is one of the 68 named here, and vice versa."""
         admitted = {
             (direction.value, name)
             for direction in (SurfaceDirection.INPUT, SurfaceDirection.OUTPUT)
