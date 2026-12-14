@@ -2382,28 +2382,23 @@ class TestRailCallRecordNaming:
 
 
 class TestRailCallRecordMultipleCalls:
-    """A rail's sink is a list but `RailCallRecord` holds one call, so extras are reported, not dropped."""
+    """A rail record retains its ordered calls and last-call summary."""
 
     @staticmethod
     def _call(model: str, tokens: int) -> LLMCallInfo:
         return LLMCallInfo(llm_model_name=model, prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens)
 
-    def test_the_last_call_wins_and_the_rest_are_logged(self, caplog):
-        """No in-scope rail makes two model calls; if one ever does, that shows up as a warning."""
+    def test_record_retains_both_calls(self):
         calls = [self._call("first-model", 10), self._call("second-model", 20)]
-
-        with caplog.at_level(logging.WARNING, logger="nemoguardrails.guardrails.rails_manager"):
-            record = _rail_call_record(
-                flow="content safety check input $model=content_safety",
-                rail_type="input",
-                result=RailResult.allow(),
-                calls=calls,
-            )
-
+        record = _rail_call_record(
+            flow="content safety check input $model=content_safety",
+            rail_type="input",
+            result=RailResult.allow(),
+            calls=calls,
+        )
         assert record.made_call is True
         assert record.llm_model_name == "second-model"
-        assert record.usage.total_tokens == 20
-        assert "made 2 model calls" in caplog.text
+        assert record.llm_calls == tuple(calls)
 
     def test_one_call_records_it_without_a_warning(self, caplog):
         """The single-call case is the expected one, so it passes through quietly."""

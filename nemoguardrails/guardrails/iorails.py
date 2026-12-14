@@ -302,18 +302,19 @@ def _call_info(record: RailCallRecord) -> LLMCallInfo:
     )
 
 
-def _activated_rail(record: RailCallRecord) -> ActivatedRail:
-    """Map a ``RailCallRecord`` to an ``ActivatedRail`` with one synthetic ``ExecutedAction``.
+def _record_calls(record: RailCallRecord) -> list[LLMCallInfo]:
+    if record.llm_calls:
+        return list(record.llm_calls)
+    return [_call_info(record)] if _record_has_llm_call(record) else []
 
-    IORails runs one model-backed check per rail (not a Colang action chain), so each rail
-    gets a single ``ExecutedAction`` carrying the rail's structured verdict as
-    ``return_value`` and its (at most one) LLM call.
-    """
+
+def _activated_rail(record: RailCallRecord) -> ActivatedRail:
+    """Report the action and its instrumented calls under the configured rail."""
     action = ExecutedAction(
         action_name=record.action_name or record.flow,
         action_params={},
         return_value=record.return_value,
-        llm_calls=[_call_info(record)] if _record_has_llm_call(record) else [],
+        llm_calls=_record_calls(record),
         started_at=record.started_at,
         finished_at=record.finished_at,
         duration=record.duration,
@@ -330,7 +331,7 @@ def _activated_rail(record: RailCallRecord) -> ActivatedRail:
 
 
 def _build_generation_stats(
-    records: list[RailCallRecord], call_records: list[RailCallRecord], total_duration: Optional[float]
+    records: list[RailCallRecord], call_records: list[LLMCallInfo], total_duration: Optional[float]
 ) -> GenerationStats:
     """Aggregate per-phase durations and token totals across every recorded call."""
 
@@ -345,9 +346,9 @@ def _build_generation_stats(
         total_duration=total_duration,
         llm_calls_duration=sum((r.duration or 0.0) for r in call_records) or None,
         llm_calls_count=len(call_records),
-        llm_calls_total_prompt_tokens=sum(r.usage.input_tokens for r in call_records if r.usage),
-        llm_calls_total_completion_tokens=sum(r.usage.output_tokens for r in call_records if r.usage),
-        llm_calls_total_tokens=sum(r.usage.total_tokens for r in call_records if r.usage),
+        llm_calls_total_prompt_tokens=sum(r.prompt_tokens or 0 for r in call_records),
+        llm_calls_total_completion_tokens=sum(r.completion_tokens or 0 for r in call_records),
+        llm_calls_total_tokens=sum(r.total_tokens or 0 for r in call_records),
     )
 
 
@@ -365,13 +366,13 @@ def _build_generation_log(
     if not log_options or not (log_options.activated_rails or log_options.llm_calls):
         return None
 
-    call_records = [record for record in records if _record_has_llm_call(record)]
+    call_records = [call for record in records for call in _record_calls(record)]
     generation_log = GenerationLog()
     generation_log.stats = _build_generation_stats(records, call_records, total_duration)
     if log_options.activated_rails:
         generation_log.activated_rails = [_activated_rail(record) for record in records]
     if log_options.llm_calls:
-        generation_log.llm_calls = [_call_info(record) for record in call_records]
+        generation_log.llm_calls = call_records
     return generation_log
 
 
