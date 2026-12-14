@@ -498,6 +498,82 @@ def test_flow_parameters_bind_declared_parameters(parameters, arguments, expecte
     assert child.context == expected_context
 
 
+@pytest.mark.parametrize("statement", ["start child 1 2", "activate child 1 2"])
+def test_rejected_flow_start_leaves_no_child_and_allows_retry(statement):
+    content = f"""
+    flow main
+      activate retry child
+      {statement}
+      match Never()
+
+    flow retry child
+      match Retry()
+      activate child 1
+      send Recovered()
+      match Never()
+
+    flow child $value
+      match Never()
+    """
+    state = _init_state(content)
+
+    with pytest.raises(ColangRuntimeError, match="To many parameters"):
+        run_to_completion(state, start_main_flow_event)
+
+    assert not state.flow_id_states.get("child")
+    assert all(flow.flow_id != "child" for flow in state.flow_states.values())
+    assert all(
+        state.flow_states[uid].flow_id != "child" for flow in state.flow_states.values() for uid in flow.child_flow_uids
+    )
+
+    run_to_completion(state, {"type": "ColangError"})
+    run_to_completion(state, {"type": "Retry"})
+
+    child = state.flow_id_states["child"][0]
+    assert child.status.value == "started"
+    assert child.context == {"value": 1}
+    assert is_data_in_events(state.outgoing_events, [{"type": "Recovered"}])
+
+
+def test_activation_reuse_rejects_extra_positional_arguments():
+    content = """
+    flow main
+      activate retry child
+      activate child 1
+      match InvalidActivation()
+      activate child 1 2
+      match Never()
+
+    flow retry child
+      match Retry()
+      activate child 1
+      send Recovered()
+      match Never()
+
+    flow child $value
+      match Never()
+    """
+    state = run_to_completion(_init_state(content), start_main_flow_event)
+    child = state.flow_id_states["child"][0]
+    assert child.activated == 1
+    child_links = {flow.uid: list(flow.child_flow_uids) for flow in state.flow_states.values()}
+
+    with pytest.raises(ColangRuntimeError, match="To many parameters"):
+        run_to_completion(state, {"type": "InvalidActivation"})
+
+    assert state.flow_id_states["child"] == [child]
+    assert child.activated == 1
+    assert child.status.value == "started"
+    assert {flow.uid: flow.child_flow_uids for flow in state.flow_states.values()} == child_links
+
+    run_to_completion(state, {"type": "ColangError"})
+    run_to_completion(state, {"type": "Retry"})
+
+    assert state.flow_id_states["child"] == [child]
+    assert child.activated == 2
+    assert is_data_in_events(state.outgoing_events, [{"type": "Recovered"}])
+
+
 def test_flow_parameters_default_parameter():
     """Test default flow parameters."""
 
