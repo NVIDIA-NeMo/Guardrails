@@ -181,3 +181,161 @@ async def test_blocked_local_work_does_not_occupy_default_executor(monkeypatch):
             release.set()
             await asyncio.gather(*jobs)
             await execution.stop()
+
+
+@pytest.mark.asyncio
+async def test_run_batched_coalesces_and_preserves_result_order():
+    execution = LocalExecution(max_queue_size=8, max_concurrency=2)
+    await execution.start()
+    calls = []
+
+    def classify(values):
+        calls.append(list(values))
+        return [value.upper() for value in values]
+
+    async def submit(value):
+        return await execution.run_batched(
+            "model:batch",
+            value,
+            classify,
+            item_size=len(value),
+            max_batch_size=3,
+            max_batch_bytes=10,
+            wait_seconds=1,
+        )
+
+    try:
+        results = await asyncio.gather(submit("a"), submit("bb"), submit("ccc"))
+        assert results == ["A", "BB", "CCC"]
+        assert calls == [["a", "bb", "ccc"]]
+    finally:
+        await execution.stop()
+
+
+@pytest.mark.asyncio
+async def test_batched_work_does_not_inherit_an_individual_request_context():
+    execution = LocalExecution(max_queue_size=4, max_concurrency=1)
+    context = ContextVar("batch_context", default="none")
+    await execution.start()
+
+    async def submit(value):
+        token = context.set(value)
+        try:
+            result = await execution.run_batched(
+                "batch",
+                value,
+                lambda values: [context.get()] * len(values),
+                item_size=1,
+                max_batch_size=2,
+                max_batch_bytes=4,
+                wait_seconds=1,
+            )
+            return result, context.get()
+        finally:
+            context.reset(token)
+
+    try:
+        assert await asyncio.gather(submit("one"), submit("two")) == [("none", "one"), ("none", "two")]
+    finally:
+        await execution.stop()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_batch_waiter_does_not_consume_queue_capacity():
+    execution = LocalExecution(max_queue_size=1, max_concurrency=1)
+    await execution.start()
+
+    def classify(values):
+        return list(values)
+
+    async def submit(value):
+        return await execution.run_batched(
+            "model:batch",
+            value,
+            classify,
+            item_size=1,
+            max_batch_size=2,
+            max_batch_bytes=8,
+            wait_seconds=30,
+        )
+
+    cancelled = asyncio.create_task(submit("cancelled"))
+    try:
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        await asyncio.sleep(0)
+
+        accepted = asyncio.create_task(submit("accepted"))
+        await asyncio.sleep(0)
+        await execution.stop()
+        assert await accepted == "accepted"
+        assert execution._pending_batch_items == 0
+    finally:
+        await execution.stop()
+        await asyncio.gather(cancelled, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_batch_queue_rejects_work_when_its_capacity_is_full():
+    execution = LocalExecution(max_queue_size=1, max_concurrency=1)
+    await execution.start()
+
+    async def submit(value):
+        return await execution.run_batched(
+            "model:batch",
+            value,
+            lambda values: values,
+            item_size=1,
+            max_batch_size=2,
+            max_batch_bytes=8,
+            wait_seconds=30,
+        )
+
+    accepted = asyncio.create_task(submit("accepted"))
+    try:
+        await asyncio.sleep(0)
+        with pytest.raises(asyncio.QueueFull):
+            await submit("rejected")
+        await execution.stop()
+        assert await accepted == "accepted"
+    finally:
+        await execution.stop()
+        await asyncio.gather(accepted, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_run_batched_respects_byte_budget_and_flushes_partial_batch_on_shutdown():
+    execution = LocalExecution(max_queue_size=8, max_concurrency=2)
+    await execution.start()
+    calls = []
+
+    def classify(values):
+        calls.append(list(values))
+        return list(values)
+
+    async def submit(value, size):
+        return await execution.run_batched(
+            "model:batch",
+            value,
+            classify,
+            item_size=size,
+            max_batch_size=4,
+            max_batch_bytes=4,
+            wait_seconds=30,
+        )
+
+    first = asyncio.create_task(submit("a", 2))
+    second = asyncio.create_task(submit("b", 2))
+    oversized = asyncio.create_task(submit("large", 5))
+    try:
+        await wait_until(lambda: len(calls) == 1)
+        assert calls == [["large"]]
+        await execution.stop()
+        assert await first == "a"
+        assert await second == "b"
+        assert {tuple(values) for values in calls} == {("large",), ("a", "b")}
+    finally:
+        await execution.stop()
+        await asyncio.gather(first, second, oversized, return_exceptions=True)

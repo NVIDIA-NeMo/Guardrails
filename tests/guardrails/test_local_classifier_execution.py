@@ -154,3 +154,45 @@ async def test_local_queue_overload_fails_closed(config, monkeypatch):
         release.set()
         await asyncio.gather(running, *([queued] if queued else []))
         await engine.stop()
+
+
+@pytest.mark.asyncio
+async def test_yaml_batching_preserves_allow_and_block_decisions(monkeypatch):
+    config = RailsConfig.from_content(
+        yaml_content="""
+models: []
+rails:
+  input:
+    flows: [hf classifier check input $classifier=toxicity]
+  config:
+    hf_classifier:
+      toxicity:
+        engine: local
+        model: /nonexistent/hf-classifier-batching-test
+        blocked_labels: [toxic]
+        request_batch_size: 2
+        request_batch_wait_ms: 1000
+        request_batch_max_bytes: 100
+"""
+    )
+    calls = []
+
+    def pipeline(texts, **kwargs):
+        calls.append(texts)
+        if isinstance(texts, list):
+            return [[{"label": text, "score": 0.99}] for text in texts]
+        return [{"label": texts, "score": 0.99}]
+
+    monkeypatch.setattr(backends, "_get_or_create_pipeline", lambda *args: pipeline)
+    engine = IORails(config)
+    try:
+        results = await asyncio.gather(
+            *(
+                engine.check_async([{"role": "user", "content": text}], rail_types=[RailType.INPUT])
+                for text in ["safe", "toxic"]
+            )
+        )
+        assert [result.status for result in results] == [RailStatus.PASSED, RailStatus.BLOCKED]
+        assert calls == [["safe", "toxic"]]
+    finally:
+        await engine.stop()

@@ -302,8 +302,12 @@ class _PipelinePool:
             self._available.put_nowait(instance)
 
 
+def _pipeline_pool_key(config: LocalHFClassifierConfig) -> str:
+    return f"pool:{config.num_instances}:{_pipeline_cache_key(config.model, config.task, config.parameters)}"
+
+
 def _get_pipeline_pool(config: LocalHFClassifierConfig) -> _PipelinePool:
-    key = f"pool:{config.num_instances}:{_pipeline_cache_key(config.model, config.task, config.parameters)}"
+    key = _pipeline_pool_key(config)
     with _pipelines_lock:
         pool = _pipelines.get(key)
         if pool is None:
@@ -324,8 +328,8 @@ class LocalBackend(ClassifierBackend):
         self._local_executor = local_executor
 
     async def classify(self, text: str) -> List[ClassificationResult]:
-        def _run():
-            # Acquire and release in the physical worker, not the cancellable awaiter.
+        def _run_batch(texts: list[str]) -> list[Any]:
+            # A batch uses one exclusive model/tokenizer copy for all its inputs.
             with _get_pipeline_pool(self._config).acquire() as instance:
                 pipe = _get_or_create_pipeline(
                     self._config.model,
@@ -334,16 +338,58 @@ class LocalBackend(ClassifierBackend):
                     self._config.num_instances,
                     instance,
                 )
-                return pipe(text)
+                if len(texts) == 1:
+                    return [pipe(texts[0])]
 
-        raw = (
-            await self._local_executor.run(_run)
-            if self._local_executor is not None
-            else await asyncio.get_running_loop().run_in_executor(None, _run)
-        )
+                def classify_individually() -> list[Any]:
+                    outputs = []
+                    for text in texts:
+                        try:
+                            outputs.append(pipe(text))
+                        except Exception as exc:
+                            outputs.append(exc)
+                    return outputs
 
-        # Transformers may wrap results in an extra list for single-text input
-        if raw and isinstance(raw[0], list):
+                tokenizer = getattr(pipe, "tokenizer", None)
+                if tokenizer is not None and getattr(tokenizer, "pad_token_id", None) is None:
+                    return classify_individually()
+                try:
+                    outputs = pipe(texts, batch_size=len(texts))
+                    if not isinstance(outputs, list) or len(outputs) != len(texts):
+                        raise RuntimeError("HF pipeline returned a result count that did not match the request batch.")
+                except Exception:
+                    # Keep a malformed input from failing other requests in the same batch.
+                    outputs = classify_individually()
+                return outputs
+
+        pool_key = _pipeline_pool_key(self._config)
+        if self._local_executor is not None:
+            batch_runner = getattr(self._local_executor, "run_batched", None)
+            if (
+                batch_runner is not None
+                and self._config.request_batch_size > 1
+                and len(text.encode("utf-8")) <= self._config.request_batch_max_bytes
+            ):
+                raw = await batch_runner(
+                    f"{pool_key}:batch:{self._config.request_batch_size}:"
+                    f"{self._config.request_batch_max_bytes}:{self._config.request_batch_wait_ms}",
+                    text,
+                    _run_batch,
+                    item_size=len(text.encode("utf-8")),
+                    max_batch_size=self._config.request_batch_size,
+                    max_batch_bytes=self._config.request_batch_max_bytes,
+                    wait_seconds=self._config.request_batch_wait_ms / 1000,
+                )
+            else:
+                raw = (await self._local_executor.run(lambda: _run_batch([text])))[0]
+        else:
+            raw = (await asyncio.get_running_loop().run_in_executor(None, lambda: _run_batch([text])))[0]
+
+        # Transformers returns per-text dicts for some batched pipeline versions,
+        # while scalar calls and other versions wrap each result in a list.
+        if isinstance(raw, dict):
+            raw = [raw]
+        elif raw and isinstance(raw[0], list):
             raw = raw[0]
 
         results: List[ClassificationResult] = []

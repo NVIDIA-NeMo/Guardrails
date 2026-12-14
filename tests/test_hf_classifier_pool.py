@@ -19,6 +19,7 @@ import asyncio
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -73,9 +74,26 @@ def test_invalid_capacity_is_rejected(count):
 def test_default_and_explicit_capacity_and_shared_tokenizer_validation():
     assert config().num_instances == 1
     assert config(num_instances=2).num_instances == 2
+    assert config().request_batch_size == 1
+    assert config(request_batch_size=4, request_batch_wait_ms=3, request_batch_max_bytes=8192).request_batch_size == 4
     with pytest.raises(ValidationError, match="shared tokenizer object"):
         config(num_instances=2, parameters={"tokenizer": object()})
     assert config(num_instances=2, parameters={"tokenizer": "tokenizer-path"}).num_instances == 2
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"request_batch_size": 0},
+        {"request_batch_size": True},
+        {"request_batch_wait_ms": -1},
+        {"request_batch_max_bytes": 0},
+        {"request_batch_size": 2, "task": "token-classification"},
+    ],
+)
+def test_invalid_request_batch_configuration_is_rejected(options):
+    with pytest.raises(ValidationError):
+        config(**options)
 
 
 def test_pool_identity_includes_capacity_but_not_policy_or_http_options():
@@ -123,6 +141,134 @@ async def test_independent_instances_execute_concurrently_and_are_reused(task, m
     assert all("num_instances" not in kwargs for kwargs in created)
     await first.classify("again")
     assert len(created) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flat_batch_results", [False, True])
+async def test_short_requests_are_batched_and_results_keep_input_order(monkeypatch, transformers, flat_batch_results):
+    batches = []
+
+    def factory(**kwargs):
+        def classify(inputs, batch_size=None):
+            if isinstance(inputs, list):
+                batches.append((list(inputs), batch_size))
+                results = [{"label": f"label-{text}", "score": 0.9} for text in inputs]
+                return results if flat_batch_results else [[result] for result in results]
+            batches.append(([inputs], batch_size))
+            return [{"label": f"label-{inputs}", "score": 0.9}]
+
+        return classify
+
+    monkeypatch.setattr(transformers, "pipeline", factory)
+    execution = LocalExecution(max_queue_size=8, max_concurrency=2)
+    await execution.start()
+    cfg = config(num_instances=2, request_batch_size=2, request_batch_wait_ms=100, request_batch_max_bytes=100)
+    first = backends.LocalBackend(cfg, local_executor=execution)
+    second = backends.LocalBackend(cfg, local_executor=execution)
+    try:
+        results = await asyncio.gather(first.classify("first"), second.classify("second"))
+        assert results == [
+            [{"label": "label-first", "score": 0.9}],
+            [{"label": "label-second", "score": 0.9}],
+        ]
+        assert batches == [(["first", "second"], 2)]
+    finally:
+        await execution.stop()
+
+
+@pytest.mark.asyncio
+async def test_batch_failure_falls_back_per_request_and_isolates_bad_input(monkeypatch, transformers):
+    class FakePipeline:
+        tokenizer = SimpleNamespace(pad_token_id=0)
+
+        def __call__(self, inputs, batch_size=None):
+            if isinstance(inputs, list):
+                raise ValueError("one input rejected by batch preprocessing")
+            if inputs == "bad":
+                raise ValueError("bad input")
+            return [{"label": inputs, "score": 0.9}]
+
+    monkeypatch.setattr(transformers, "pipeline", lambda **kwargs: FakePipeline())
+    execution = LocalExecution(max_queue_size=8, max_concurrency=2)
+    await execution.start()
+    cfg = config(request_batch_size=2, request_batch_wait_ms=100)
+    backend = backends.LocalBackend(cfg, local_executor=execution)
+    try:
+        good, bad = await asyncio.gather(
+            backend.classify("good"),
+            backend.classify("bad"),
+            return_exceptions=True,
+        )
+        assert good == [{"label": "good", "score": 0.9}]
+        assert isinstance(bad, ValueError)
+        assert str(bad) == "bad input"
+    finally:
+        await execution.stop()
+
+
+@pytest.mark.asyncio
+async def test_long_text_and_disabled_batching_use_scalar_calls(monkeypatch):
+    calls = []
+
+    def pipeline(text):
+        assert isinstance(text, str)
+        calls.append(text)
+        return [{"label": text, "score": 0.9}]
+
+    monkeypatch.setattr(backends, "_get_or_create_pipeline", lambda *args: pipeline)
+    execution = LocalExecution(max_queue_size=8, max_concurrency=1)
+    await execution.start()
+    try:
+        disabled = backends.LocalBackend(config(), local_executor=execution)
+        oversized = backends.LocalBackend(
+            config(request_batch_size=2, request_batch_max_bytes=2), local_executor=execution
+        )
+        await asyncio.gather(disabled.classify("a"), disabled.classify("b"), oversized.classify("éé"))
+        assert sorted(calls) == ["a", "b", "éé"]
+    finally:
+        await execution.stop()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_batch_request_keeps_its_pipeline_leased_until_inference_finishes(monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def pipeline(texts, **kwargs):
+        calls.append(texts)
+        if texts == ["first", "second"]:
+            entered.set()
+            assert release.wait(5)
+        if isinstance(texts, list):
+            return [[{"label": text, "score": 0.9}] for text in texts]
+        return [{"label": texts, "score": 0.9}]
+
+    monkeypatch.setattr(backends, "_get_or_create_pipeline", lambda *args: pipeline)
+    execution = LocalExecution(max_queue_size=8, max_concurrency=2)
+    await execution.start()
+    cfg = config(request_batch_size=2, request_batch_wait_ms=1000)
+    backend = backends.LocalBackend(cfg, local_executor=execution)
+    first = asyncio.create_task(backend.classify("first"))
+    second = asyncio.create_task(backend.classify("second"))
+    later = []
+    try:
+        await wait_until(entered.is_set)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        later = [asyncio.create_task(backend.classify(text)) for text in ("third", "fourth")]
+        await asyncio.sleep(0.05)
+        assert calls == [["first", "second"]]
+        assert backends._get_pipeline_pool(cfg)._available.qsize() == 0
+        release.set()
+        results = await asyncio.gather(second, *later)
+        assert [result[0]["label"] for result in results] == ["second", "third", "fourth"]
+        assert calls == [["first", "second"], ["third", "fourth"]]
+    finally:
+        release.set()
+        await asyncio.gather(first, second, *later, return_exceptions=True)
+        await execution.stop()
 
 
 @pytest.mark.asyncio

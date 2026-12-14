@@ -764,6 +764,27 @@
           "title": "Parameters",
           "type": "object"
         },
+        "request_batch_max_bytes": {
+          "default": 4096,
+          "description": "Maximum combined UTF-8 input size in one request batch; larger requests bypass batching.",
+          "minimum": 1,
+          "title": "Request Batch Max Bytes",
+          "type": "integer"
+        },
+        "request_batch_size": {
+          "default": 1,
+          "description": "Maximum independent short requests grouped into one local HF pipeline call; 1 disables request batching.",
+          "minimum": 1,
+          "title": "Request Batch Size",
+          "type": "integer"
+        },
+        "request_batch_wait_ms": {
+          "default": 2,
+          "description": "Maximum time to wait for more requests before dispatching a partial batch.",
+          "minimum": 0,
+          "title": "Request Batch Wait Ms",
+          "type": "integer"
+        },
         "task": {
           "default": "text-classification",
           "description": "HuggingFace pipeline task type.",

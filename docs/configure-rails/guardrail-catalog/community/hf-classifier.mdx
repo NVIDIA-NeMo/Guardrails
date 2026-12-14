@@ -118,8 +118,42 @@ For remote servers, send a test request and inspect the response.
 |--------|------|---------|-------------|
 | `task` | string | `text-classification` | Pipeline task type. Use `token-classification` for NER models. |
 | `num_instances` | integer | `1` | Positive maximum number of independent model/tokenizer copies in the local pool. Each copy needs its own model memory. |
+| `request_batch_size` | integer | `1` | Maximum requests per batch. The default disables request batching. |
+| `request_batch_wait_ms` | integer | `2` | Maximum time to wait for more requests before dispatching a partial batch. |
+| `request_batch_max_bytes` | integer | `4096` | Maximum combined UTF-8 input size in a batch. Requests larger than this run individually. |
 | `parameters` | dict | `{}` | Kwargs forwarded to `transformers.pipeline()`. |
 | `parameters.max_windows` | integer | `128` | Positive maximum number of automatic text-classification windows per input. Inputs exceeding the budget raise an error before inference. Does not apply to token classification or explicit truncation. |
+
+#### Batching Requests
+
+IORails can group concurrent local `text-classification` requests into one pipeline
+call. Enable it by setting `request_batch_size` greater than one in the classifier
+configuration:
+
+```yaml
+rails:
+  config:
+    hf_classifier:
+      hap:
+        engine: local
+        model: ibm-granite/granite-guardian-hap-38m
+        task: text-classification
+        blocked_labels: [LABEL_1]
+        request_batch_size: 4
+        request_batch_wait_ms: 2
+        request_batch_max_bytes: 4096
+```
+
+Requests are grouped only when they share a model and pipeline configuration. The
+batcher limits both request count and combined UTF-8 bytes. The byte limit is a
+size guard; it does not guarantee that a request fits in a single model window.
+Each batch holds one model/tokenizer copy for the whole pipeline call. If batching
+fails, requests are retried individually so an invalid input does not fail other
+requests. A tokenizer without a padding token also uses individual calls.
+
+Request batching is supported by IORails; LLMRails and direct backend calls use
+individual requests. Measure throughput and latency on your hardware when tuning
+the batch size and wait time.
 
 #### Long Local Inputs
 
