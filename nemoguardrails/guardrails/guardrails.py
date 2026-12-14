@@ -38,7 +38,7 @@ from nemoguardrails.guardrails import configure_logging
 from nemoguardrails.guardrails.guardrails_types import LLMMessages
 from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
 from nemoguardrails.logging.explain import ExplainInfo
-from nemoguardrails.manifests.local import ApplicationRails
+from nemoguardrails.manifests.local import LocalRailManifests
 from nemoguardrails.rails.llm.config import ADDED_BY_LLMRAILS, RailsConfig, _iorails_only_tool_settings
 from nemoguardrails.rails.llm.config_hooks import config_py_files
 from nemoguardrails.rails.llm.options import GenerationOptions, GenerationResponse, RailsResult, RailType
@@ -75,7 +75,7 @@ def _how_to_keep_ignored_parts(config: RailsConfig) -> str:
         return (
             "LLMRails uses all of it but does not run this config's per-tool rails, so no engine runs the whole config."
         )
-    if config.selects_application_rail():
+    if config.selects_local_manifest_rail():
         return "LLMRails requires a Colang flow for each application rail."
     return "Guardrails(config, use_iorails=False) runs the LLMRails engine, which uses all of it."
 
@@ -153,7 +153,7 @@ class Guardrails(BaseGuardrails):
                 self.use_iorails_engine = True
             else:
                 fallback_reason = selection
-                if config.selects_application_rail():
+                if config.selects_local_manifest_rail():
                     raise ValueError(f"IORails cannot run the configured application rail: {fallback_reason}")
                 if config.rails.tool_call.per_tool or config.rails.tool_result.per_tool:
                     raise ValueError(
@@ -538,16 +538,16 @@ class Guardrails(BaseGuardrails):
         state = {"verbose": self.verbose, "use_iorails": self.use_iorails_engine}
         if self.config._reload_paths:
             return {**state, "config_paths": self.config._reload_paths}
-        application = self.config.application_rails
-        if application:
+        local_manifests = self.config.local_rail_manifests
+        if local_manifests:
             # Local settings classes are generated from the manifests and cannot be pickled by name.
             config_data = self.config.model_dump(exclude_unset=True, exclude={"flows"})
             config_data["flows"] = self.config.flows
             return {
                 **state,
                 "config_data": config_data,
-                "file_records": application.file_records,
-                "rail_manifests": application.rail_manifests,
+                "file_records": local_manifests.file_records,
+                "rail_manifests": local_manifests.rail_manifests,
                 "config_roots": self.config._config_roots,
             }
         return {**state, "config_snapshot": self.config}
@@ -558,8 +558,8 @@ class Guardrails(BaseGuardrails):
         backwards compatibility.
         """
         if "config_data" in state:
-            application = ApplicationRails(state["file_records"], state["rail_manifests"])
-            config = RailsConfig.parse_object(state["config_data"], application=application)
+            local_manifests = LocalRailManifests(state["file_records"], state["rail_manifests"])
+            config = RailsConfig.parse_object(state["config_data"], local_manifests=local_manifests)
             config._config_roots = state["config_roots"]
         elif "config_paths" in state:
             first, *others = state["config_paths"]

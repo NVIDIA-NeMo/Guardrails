@@ -70,7 +70,7 @@ class LocalManifestLoader:
         return tuple(records)
 
 
-class ApplicationRails:
+class LocalRailManifests:
     """Validated manifest metadata shared by engines using this configuration."""
 
     def __init__(

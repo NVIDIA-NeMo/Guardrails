@@ -132,9 +132,9 @@ def prepare_rail_plans(
         configured = _configured_flows(
             rails.input.flows, rails.output.flows, rails.tool_call.per_tool, rails.tool_result.per_tool
         )
-    application = deps.config.application_rails
+    local_manifests = deps.config.local_rail_manifests
     return {
-        (direction, flow): prepare_rail(flow, direction, deps, application.catalog if application else None)
+        (direction, flow): prepare_rail(flow, direction, deps, local_manifests.catalog if local_manifests else None)
         for direction, flows in configured.items()
         for flow in dict.fromkeys(flows)
     }
@@ -441,9 +441,7 @@ class RailsManager:
         )
         self.plans = plans if plans is not None else prepare_rail_plans(deps, configured)
         if plans is None:
-            self.bindings = {
-                key: plan.bind(deps) for key, plan in self.plans.items() if not plan.from_application_manifest
-            }
+            self.bindings = {key: plan.bind(deps) for key, plan in self.plans.items() if not plan.from_local_manifest}
 
         # Which rails may rewrite decides whether this config can run its rails concurrently at
         # all, which is settled once, here. The order they run in is not: it follows from the

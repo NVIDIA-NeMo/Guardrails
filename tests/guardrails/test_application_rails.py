@@ -471,7 +471,7 @@ def test_config_directory_discovers_nested_manifest_without_directory_setting(tm
     blocked = app.check(message("CASE-99"))
     assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "case lookup")
     # Loading a single YAML file does not scan its siblings.
-    assert RailsConfig.from_path(str(tmp_path / "config.yml")).application_rails is None
+    assert RailsConfig.from_path(str(tmp_path / "config.yml")).local_rail_manifests is None
 
 
 @pytest.mark.parametrize("single_file", [False, True])
@@ -527,7 +527,7 @@ def test_directory_discovery_respects_railsignore_and_rejects_outside_manifest(t
         RailsConfig.from_path(str(config_dir))
 
     (config_dir / ".railsignore").write_text("rail.py\n")
-    assert RailsConfig.from_path(str(config_dir)).application_rails is None
+    assert RailsConfig.from_path(str(config_dir)).local_rail_manifests is None
 
 
 @pytest.mark.parametrize(
@@ -570,7 +570,7 @@ def test_colang_import_of_builtin_rail_uses_only_the_builtin_manifest(tmp_path):
     (tmp_path / "flows.co").write_text("import nemoguardrails.library.ai_defense\n\nflow main\n  wait indefinitely\n")
     config = RailsConfig.from_path(str(tmp_path))
     assert "nemoguardrails/library/ai_defense" in config.imported_paths
-    assert config.application_rails is None
+    assert config.local_rail_manifests is None
 
 
 def test_discovered_rail_py_must_export_a_manifest(tmp_path):
@@ -582,7 +582,7 @@ def test_discovered_rail_py_must_export_a_manifest(tmp_path):
 def test_empty_manifest_dirs_disables_automatic_discovery(tmp_path):
     (tmp_path / "config.yml").write_text("models: []\nrail_manifest_dirs: []")
     (tmp_path / "rail.py").write_text("raise AssertionError('manifest discovery is disabled')")
-    assert RailsConfig.from_path(str(tmp_path)).application_rails is None
+    assert RailsConfig.from_path(str(tmp_path)).local_rail_manifests is None
 
 
 @pytest.fixture
@@ -641,7 +641,7 @@ def test_python_manifests_validate_duplicates_and_survive_config_composition(mes
     with pytest.raises(ValueError, match="message_length.*already provided"):
         from_python(message_length_manifest, message_length_manifest)
     config = from_python(message_length_manifest)
-    assert (config + config).application_rails.rail_manifests == (message_length_manifest,)
+    assert (config + config).local_rail_manifests.rail_manifests == (message_length_manifest,)
     different = message_length_manifest.model_copy(update={"spec": RailSpec()})
     with pytest.raises(ValueError, match="message_length.*already provided"):
         config + from_python(different)
@@ -848,7 +848,7 @@ def test_local_settings_and_composed_configs(tmp_path, monkeypatch, message_leng
     mixed = config + RailsConfig.from_content(config={"models": []}, rail_manifests=[message_length_manifest])
     restored_mixed = pickle.loads(pickle.dumps(Guardrails(mixed, require_iorails=True)))
     assert restored_mixed.config.rails.config.case_policy.minimum == 3
-    assert restored_mixed.config.application_rails.rail_manifests == (message_length_manifest,)
+    assert restored_mixed.config.local_rail_manifests.rail_manifests == (message_length_manifest,)
     assert config.rails.config.case_policy.minimum == 3
     merged = config + RailsConfig(models=[])
     assert merged.model_dump()["rails"]["config"]["case_policy"]["minimum"] == 3
