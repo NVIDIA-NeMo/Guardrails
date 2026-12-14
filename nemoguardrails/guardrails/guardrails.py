@@ -536,8 +536,10 @@ class Guardrails(BaseGuardrails):
         reloaded from disk. Embedded registrations and the injected llm are instance-local.
         """
         state = {"verbose": self.verbose, "use_iorails": self.use_iorails_engine}
+        if self.config._reload_paths:
+            return {**state, "config_paths": self.config._reload_paths}
         application = self.config.application_rails
-        if application and application.rail_manifests:
+        if application:
             # Local settings classes are generated from the manifests and cannot be pickled by name.
             config_data = self.config.model_dump(exclude_unset=True, exclude={"flows"})
             config_data["flows"] = self.config.flows
@@ -548,9 +550,7 @@ class Guardrails(BaseGuardrails):
                 "rail_manifests": application.rail_manifests,
                 "config_roots": self.config._config_roots,
             }
-        if application and self.config.config_path:
-            return {**state, "config_paths": self.config.config_path.split(",")}
-        return {**state, "config": self.config}
+        return {**state, "config_snapshot": self.config}
 
     def __setstate__(self, state):
         """Pickle support: rebuild from config + verbose + use_iorails. Older
@@ -566,6 +566,8 @@ class Guardrails(BaseGuardrails):
             config = RailsConfig.from_path(first)
             for path in others:
                 config += RailsConfig.from_path(path)
+        elif "config_snapshot" in state:
+            config = state["config_snapshot"]
         elif state["config"].config_path:
             config = RailsConfig.from_path(state["config"].config_path)
         else:
