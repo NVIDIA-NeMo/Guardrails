@@ -21,6 +21,7 @@ class correctly delegates method calls with properly formatted parameters.
 
 import json
 import logging
+import pickle
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1762,7 +1763,7 @@ class TestGuardrailsPickle:
         guardrails = Guardrails.__new__(Guardrails)
         guardrails.__setstate__({"config": _nemoguards_rails_config, "use_iorails": False})
 
-        assert guardrails.config is _nemoguards_rails_config
+        assert guardrails.config == _nemoguards_rails_config
         assert isinstance(guardrails.rails_engine, LLMRails)
         mock_llmrails_init.assert_called_once_with(_nemoguards_rails_config, None, False)
 
@@ -1779,17 +1780,39 @@ class TestGuardrailsPickle:
         assert isinstance(guardrails.rails_engine, IORails)
 
     def test_setstate_rebuilds_from_in_memory_config_iorails(self, _nemoguards_rails_config):
-        """__setstate__ uses the pickled config directly when config_path is unset
+        """__setstate__ restores the pickled configuration when config_path is unset
         (in-memory configs from RailsConfig.from_content). NEMOGUARDS_CONFIG is
         IORails-compatible and __setstate__ uses the default use_iorails=True, so
         the rebuilt wrapper lands on IORails."""
         guardrails = Guardrails.__new__(Guardrails)
         guardrails.__setstate__({"config": _nemoguards_rails_config})
 
-        assert guardrails.config is _nemoguards_rails_config
+        assert guardrails.config == _nemoguards_rails_config
         assert guardrails.verbose is False
         # __init__ runs and routes to IORails for this config
         assert isinstance(guardrails.rails_engine, IORails)
+
+    def test_restores_an_in_memory_pickle_from_before_local_manifests(self):
+        config = RailsConfig.from_content(
+            config={
+                "rails": {
+                    "input": {"flows": ["regex check input"]},
+                    "config": {"regex_detection": {"input": {"patterns": ["private"]}}},
+                }
+            }
+        )
+        # This was the Pydantic state before RailsConfig had manifest fields or private attributes.
+        legacy_state = config.__getstate__()
+        legacy_state["__dict__"] = {k: v for k, v in legacy_state["__dict__"].items() if k != "rail_manifest_dirs"}
+        legacy_state["__pydantic_private__"] = None
+        legacy_config = RailsConfig.__new__(RailsConfig)
+        legacy_config.__setstate__(legacy_state)
+        app = Guardrails.__new__(Guardrails)
+        app.__setstate__({"config": legacy_config})
+
+        assert app.config.rail_manifest_dirs == []
+        for restored in (app, pickle.loads(pickle.dumps(app))):
+            assert restored.check([{"role": "user", "content": "private"}]).status == RailStatus.BLOCKED
 
     @patch.object(LLMRails, "__init__", return_value=None)
     def test_setstate_rebuilds_from_in_memory_config_llmrails(self, mock_llmrails_init):
@@ -1806,7 +1829,7 @@ class TestGuardrailsPickle:
         guardrails = Guardrails.__new__(Guardrails)
         guardrails.__setstate__({"config": llmrails_only_config})
 
-        assert guardrails.config is llmrails_only_config
+        assert guardrails.config == llmrails_only_config
         assert guardrails.verbose is False
         # A transform rail cannot be compiled by IORails, so the wrapper falls back to LLMRails
         assert isinstance(guardrails.rails_engine, LLMRails)
