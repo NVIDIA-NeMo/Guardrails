@@ -235,7 +235,7 @@ A failed check is not a rejection: `DenyFeedbackMiddleware` lets it propagate, a
 | Error | Message starts with | Handled by |
 |---|---|---|
 | Deny | `guardrail rejected: ` | `deny_feedback.rejection_reason`: back to the model |
-| Failed check | `internal error: NeMo Guardrails check failed for tool call '<tool>': ` | `relay_plugin.failed_check_tool`: the run stops |
+| Failed check | `internal error: Reported by plugin 'nvidia.nemo_guardrails': NeMo Guardrails check failed for tool call '<tool>': ` | `relay_plugin.failed_check_tool`: the run stops |
 
 A CEL deny's reason is the rail's name, `cel check tool call`, not the expression that matched. So `agent.py`'s tool
 descriptions state the limits the model must keep to, such as "Policy allows at most 500 lines per read." The policy
@@ -274,7 +274,8 @@ The 2000-line read is denied by the CEL expression on `read_log`, and the agent 
 ### Fail Closed
 
 Terminal 3, the kill switch: stop the hooks server while the agent runs. The next tool call fails closed, and
-`agent.py` exits with `Stopped, failing closed: internal error: NeMo Guardrails check failed for tool call ...`.
+`agent.py` exits with
+`Stopped, failing closed: internal error: Reported by plugin 'nvidia.nemo_guardrails': NeMo Guardrails check failed for tool call ...`.
 
 A guardrail that lets calls through whenever it can't answer is one an attacker only has to slow down. Failing closed
 is the "fail secure by default" that OWASP recommends against

@@ -42,7 +42,10 @@ import relay_plugin as example_plugin  # noqa: E402
 from deny_feedback import DenyFeedbackMiddleware, rejection_reason  # noqa: E402
 
 DENY = "NeMo Guardrails blocked tool call"
-FAILED_CHECK = "internal error: NeMo Guardrails check failed for tool call 'read_log': timed out"
+FAILED_CHECK = (
+    "internal error: Reported by plugin 'nvidia.nemo_guardrails': "
+    "NeMo Guardrails check failed for tool call 'read_log': timed out"
+)
 
 
 def test_plugins_toml_loads_the_bundle_with_integrity_only_attestation_and_the_endpoint(tmp_path):
@@ -108,12 +111,14 @@ def test_a_plugin_that_isnt_selected_is_an_error_not_an_unchecked_run(tmp_path, 
 @pytest.mark.parametrize(
     "error, tool",
     [
-        (RuntimeError("internal error: NeMo Guardrails check failed for tool call 'read_log': timed out"), "read_log"),
+        (RuntimeError(FAILED_CHECK), "read_log"),
         (RuntimeError(f"guardrail rejected: {DENY} 'read_log': cel check tool call"), None),
         (RuntimeError("something else"), None),
-        (ValueError("internal error: NeMo Guardrails check failed for tool call 'read_log': x"), None),
+        (ValueError(FAILED_CHECK), None),
+        # Another plugin's error, worded like ours, isn't our check failing.
+        (RuntimeError(FAILED_CHECK.replace("nvidia.nemo_guardrails", "example.other")), None),
     ],
-    ids=["failed-check", "rejection", "other-error", "not-a-runtime-error"],
+    ids=["failed-check", "rejection", "other-error", "not-a-runtime-error", "another-plugin"],
 )
 def test_failed_check_tool_names_only_the_tool_of_a_failed_check(error, tool):
     """Only Relay's error for a failed check names a tool."""
@@ -125,7 +130,7 @@ def test_failed_check_tool_names_only_the_tool_of_a_failed_check(error, tool):
     [
         (RuntimeError("guardrail rejected: no"), "no"),
         (RuntimeError("something else"), None),
-        (RuntimeError("internal error: NeMo Guardrails check failed for tool call 'read_log': refused"), None),
+        (RuntimeError(FAILED_CHECK), None),
         (ValueError("guardrail rejected: no"), None),
     ],
     ids=["rejection", "other-error", "failed-check", "not-a-runtime-error"],

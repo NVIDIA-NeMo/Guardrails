@@ -32,7 +32,10 @@ PLUGIN_ID = "nvidia.nemo_guardrails"
 
 # Relay raises a plain RuntimeError when the plugin's check fails (an unreachable server, a timeout, an error status),
 # and the call doesn't run. A deny is also a plain RuntimeError, prefixed "guardrail rejected: " (see deny_feedback).
-_FAILED_CHECK = re.compile(r"internal error: NeMo Guardrails check failed for tool call '(?P<tool>[^']*)': ")
+_FAILED_CHECK = re.compile(
+    rf"internal error: Reported by plugin '{re.escape(PLUGIN_ID)}': "
+    r"NeMo Guardrails check failed for tool call '(?P<tool>[^']*)': "
+)
 
 
 def plugins_toml(bundle: Path, endpoint: str, *, timeout_millis: int = 25000) -> str:
