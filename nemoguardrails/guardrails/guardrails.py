@@ -146,12 +146,13 @@ class Guardrails(BaseGuardrails):
             configure_logging(logging.DEBUG)
 
         if use_iorails:
-            fallback_reason = IORails.unsupported_reason(config, llm)
-            if fallback_reason is None:
+            selection = IORails._prepare_config(config, llm)
+            if not isinstance(selection, str):
                 _warn_about_what_iorails_ignores(config)
-                self._rails_engine = IORails(config, llm=llm)
+                self._rails_engine = IORails(config, llm=llm, _plans=selection)
                 self.use_iorails_engine = True
             else:
+                fallback_reason = selection
                 if config.selects_application_rail():
                     raise ValueError(f"IORails cannot run the configured application rail: {fallback_reason}")
                 if config.rails.tool_call.per_tool or config.rails.tool_result.per_tool:

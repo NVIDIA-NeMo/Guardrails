@@ -281,15 +281,14 @@ def test_inline_reasoning_folds_only_into_the_assistant_message():
 
 
 @pytest.fixture
-def guardrails_over_llmrails(monkeypatch, iorails_compatible_config):
-    """Alias LLMRails->Guardrails but force the wrapper onto its LLMRails fallback engine.
-
-    `Guardrails` falls back to LLMRails whenever `IORails.unsupported_reason` returns a reason,
-    so the server can hold a `Guardrails` that is not IORails-backed.
-    """
+def guardrails_over_llmrails(monkeypatch):
+    """Serve a Colang-only flow through the wrapper's LLMRails fallback."""
+    config = RailsConfig.from_content(
+        colang_content="define flow welcome\n  bot express greeting",
+        config={"rails": {"input": {"flows": ["welcome"]}}},
+    )
     monkeypatch.setattr(api, "LLMRails", Guardrails)
-    monkeypatch.setattr(api.RailsConfig, "from_path", staticmethod(lambda full_path: iorails_compatible_config))
-    monkeypatch.setattr(IORails, "unsupported_reason", classmethod(lambda cls, config, llm=None: "forced fallback"))
+    monkeypatch.setattr(api.RailsConfig, "from_path", staticmethod(lambda full_path: config))
     monkeypatch.setattr("nemoguardrails.rails.llm.llmrails.LLMRails", _StubLLMRails)
     yield
 

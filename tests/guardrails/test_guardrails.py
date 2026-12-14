@@ -31,7 +31,6 @@ from nemoguardrails.guardrails.compiled_rail import RailCompilationError, _is_in
 from nemoguardrails.guardrails.iorails import (
     REFUSAL_MESSAGE,
     IORails,
-    _compile_only_deps,
     _duplicate_flows_reason,
     _unsupported_flows_reason,
 )
@@ -374,17 +373,12 @@ class TestGuardrailsInit:
         assert guardrails.verbose is True
         assert guardrails.rails_engine == mock_llmrails_instance
 
-    @patch.object(IORails, "__init__", return_value=None)
-    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
-    def test_init_with_supported_llm_uses_iorails(
-        self, mock_llmrails_class, mock_iorails_init, _content_safety_rails_config
-    ):
+    def test_init_with_supported_llm_uses_iorails(self, _content_safety_rails_config):
         """A protocol model overrides main without forcing a legacy runtime."""
         llm = FakeLLMModel(responses=[])
         rails = Guardrails(config=_content_safety_rails_config, llm=llm, use_iorails=True)
         assert isinstance(rails.rails_engine, IORails)
-        mock_llmrails_class.assert_not_called()
-        mock_iorails_init.assert_called_once_with(_content_safety_rails_config, llm=llm)
+        assert rails.llm is llm
 
     @patch.object(IORails, "__init__", return_value=None)
     @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
@@ -397,12 +391,10 @@ class TestGuardrailsInit:
         mock_llmrails_class.assert_called_once_with(_content_safety_rails_config, mock_llm, False)
         mock_iorails_init.assert_not_called()
 
-    @patch.object(IORails, "__init__", return_value=None)
-    def test_init_without_llm_uses_iorails(self, mock_iorails_init, _content_safety_rails_config):
+    def test_init_without_llm_uses_iorails(self, _content_safety_rails_config):
         """Omitting `llm` (the default) selects IORails on an IORails-compatible config."""
         guardrails = Guardrails(config=_content_safety_rails_config, use_iorails=True)
         assert isinstance(guardrails.rails_engine, IORails)
-        mock_iorails_init.assert_called_once_with(_content_safety_rails_config, llm=None)
 
 
 class TestConstructionLoggingSideEffects:
@@ -474,7 +466,7 @@ class TestIORailsUnsupportedReason:
         def refuse(flow, direction, deps, catalog=None):
             raise RailCompilationError(f"{flow!r} cannot compile")
 
-        monkeypatch.setattr("nemoguardrails.guardrails.iorails.prepare_rail", refuse)
+        monkeypatch.setattr("nemoguardrails.guardrails.rails_manager.prepare_rail", refuse)
 
         reason = IORails.unsupported_reason(_content_safety_rails_config, llm=None)
 
@@ -1786,8 +1778,7 @@ class TestGuardrailsPickle:
         assert guardrails.use_iorails_engine is True
         assert isinstance(guardrails.rails_engine, IORails)
 
-    @patch.object(IORails, "__init__", return_value=None)
-    def test_setstate_rebuilds_from_in_memory_config_iorails(self, mock_iorails_init, _nemoguards_rails_config):
+    def test_setstate_rebuilds_from_in_memory_config_iorails(self, _nemoguards_rails_config):
         """__setstate__ uses the pickled config directly when config_path is unset
         (in-memory configs from RailsConfig.from_content). NEMOGUARDS_CONFIG is
         IORails-compatible and __setstate__ uses the default use_iorails=True, so
@@ -1799,7 +1790,6 @@ class TestGuardrailsPickle:
         assert guardrails.verbose is False
         # __init__ runs and routes to IORails for this config
         assert isinstance(guardrails.rails_engine, IORails)
-        mock_iorails_init.assert_called_once_with(_nemoguards_rails_config, llm=None)
 
     @patch.object(LLMRails, "__init__", return_value=None)
     def test_setstate_rebuilds_from_in_memory_config_llmrails(self, mock_llmrails_init):
@@ -2279,8 +2269,9 @@ class TestScopeGateCharacterization:
     @staticmethod
     def _gate_reason(flow: str, direction: SurfaceDirection):
         """Why the whole selection gate rejects a flow, compilation included."""
-        deps = _compile_only_deps(_make_iorails_config(rails=_IORAILS_BASE_RAILS))
-        return IORails._unservable_rails_reason([flow], direction, deps)
+        config = _make_iorails_config(rails={})
+        getattr(config.rails, direction.value).flows = [flow]
+        return IORails.unsupported_reason(config)
 
     def test_the_admitted_surfaces_are_exactly_the_pinned_set(self):
         """Every catalog surface in scope is one of the 68 named here, and vice versa."""

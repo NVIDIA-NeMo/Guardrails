@@ -27,7 +27,8 @@ from nemoguardrails import Guardrails, RailsConfig
 from nemoguardrails.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.exceptions import InvalidRailsConfigurationError
-from nemoguardrails.guardrails.compiled_rail import RailCompilationError
+from nemoguardrails.guardrails import compiled_rail
+from nemoguardrails.guardrails.compiled_rail import RailCompilationError, RailPlan
 from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.manifests import ActionRef, Binding, RailActions, RailManifest, RailSpec, RailSurface
 from nemoguardrails.rails.llm.options import RailStatus, RailType, ToolViolationType
@@ -175,6 +176,92 @@ async def test_inflight_override_and_multiple_rails(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_queued_request_keeps_the_action_registered_at_admission(tmp_path, monkeypatch):
+    monkeypatch.setattr("nemoguardrails.guardrails.iorails.NONSTREAM_MAX_CONCURRENCY", 1)
+    manifest(tmp_path)
+    write_config(tmp_path)
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def check(text):
+        entered.set()
+        await resume.wait()
+        return RailOutcome.allow()
+
+    app.register_action(check, "check_case_reference")
+    async with app:
+        first = asyncio.create_task(app.check_async(message("first")))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            queued = asyncio.create_task(app.check_async(message("second")))
+            await asyncio.sleep(0)
+            assert app.rails_engine._generate_async_queue.num_pending() == 1
+            app.register_action(lambda text: RailOutcome.block(), "check_case_reference")
+        finally:
+            resume.set()
+        assert (await first).status == RailStatus.PASSED
+        assert (await queued).status == RailStatus.PASSED
+        assert (await app.check_async(message("third"))).status == RailStatus.BLOCKED
+
+
+@pytest.mark.asyncio
+async def test_registration_rebinds_only_rails_that_use_the_action_or_parameter(tmp_path, monkeypatch):
+    manifest(tmp_path, "first policy", "first")
+    manifest(tmp_path, "second policy", "second")
+    write_config(tmp_path, inputs=("first policy", "second policy"))
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+
+    bound = []
+    bind = RailPlan.bind
+
+    def record_binding(plan, *args, **kwargs):
+        bound.append(plan.flow)
+        return bind(plan, *args, **kwargs)
+
+    monkeypatch.setattr(RailPlan, "bind", record_binding)
+    app.register_action(lambda text: RailOutcome.allow(), "first")
+    app.register_action(lambda text: RailOutcome.allow(), "second")
+    async with app:
+        assert bound == ["first policy", "second policy"]
+        bound.clear()
+        app.register_action_param("blocked_text", "A")
+        app.register_action(lambda: RailOutcome.block(), "unused")
+        assert bound == []
+
+        def replacement(text, blocked_text):
+            return RailOutcome.block() if text == blocked_text else RailOutcome.allow()
+
+        app.register_action(replacement, "second")
+        assert bound == ["second policy"]
+        assert (await app.check_async(message("A"))).status == RailStatus.BLOCKED
+        bound.clear()
+        app.register_action_param("blocked_text", "B")
+        assert bound == ["second policy"]
+        assert (await app.check_async(message("A"))).status == RailStatus.PASSED
+
+
+def test_a_rail_selected_for_two_tools_is_prepared_once(tmp_path, monkeypatch):
+    manifest(tmp_path, "tool policy", "inspect_call", "tool_call", bindings={"call": "tool_call"})
+    routes = {"get_weather": ["tool policy"], "get_forecast": ["tool policy"]}
+    write_config(tmp_path, extra={"rails": {"tool_call": {"per_tool": routes}}})
+    prepared = []
+    resolve_surface = compiled_rail._resolve_surface
+
+    def record_surface(flow, direction, catalog):
+        prepared.append((flow, direction.value))
+        return resolve_surface(flow, direction, catalog)
+
+    monkeypatch.setattr(compiled_rail, "_resolve_surface", record_surface)
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert prepared == [("tool policy", "tool_call")]
+    app.register_action(lambda call: RailOutcome.allow(), "inspect_call")
+    for tool in routes:
+        result = app.check(tool_call_turn(wire_tool_call(tool)), rail_types=[RailType.TOOL_CALL])
+        assert result.status == RailStatus.PASSED
+    assert prepared == [("tool policy", "tool_call")]
+
+
+@pytest.mark.asyncio
 async def test_per_tool_hook_checks_calls_and_linked_results(tmp_path):
     manifest(
         tmp_path, "allowed city", "check_city", "tool_call", bindings={"call": "tool_call", "tool": "tool_definition"}
@@ -316,12 +403,18 @@ def test_per_tool_registration_binding_and_placement_errors(tmp_path):
         configure("tool_call", {"flows": ["city policy"]})
     with pytest.raises(ValueError, match="city policy.*direction TOOL_RESULT.*TOOL_CALL"):
         configure("tool_result", {"per_tool": {"get_weather": ["city policy"]}})
-    app = configure("tool_call", {"per_tool": {"get_weather": ["city policy"]}})
+    with pytest.raises(ValueError, match="city policy.*tool_result.*tool_call"):
+        configure("tool_call", {"per_tool": {"get_weather": ["city policy"]}})
+
+
+def test_valid_tool_rail_can_be_registered_after_construction(tmp_path):
+    manifest(tmp_path, "city policy", "check_city", "tool_call", bindings={"call": "tool_call"})
+    write_config(tmp_path, extra={"rails": {"tool_call": {"per_tool": {"get_weather": ["city policy"]}}}})
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
     with pytest.raises(RailCompilationError, match="city policy.*check_city"):
         app.check(tool_call_turn(wire_tool_call()), rail_types=[RailType.TOOL_CALL])
-    app.register_action(lambda result: RailOutcome.allow(), "check_city")
-    with pytest.raises(RailCompilationError, match="city policy.*tool_result.*tool_call"):
-        app.check(tool_call_turn(wire_tool_call()), rail_types=[RailType.TOOL_CALL])
+    app.register_action(lambda call: RailOutcome.allow(), "check_city")
+    assert app.check(tool_call_turn(wire_tool_call()), rail_types=[RailType.TOOL_CALL]).status == RailStatus.PASSED
 
 
 def test_global_validator_does_not_select_local_surface_of_the_same_name(tmp_path):
@@ -602,8 +695,9 @@ async def test_registered_action_model_calls_and_totals(tmp_path):
         return RailOutcome.block()
 
     app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
-    app.register_action(judge, "check_case_reference").register_action_param("check_case_reference_llm", model)
+    app.register_action(judge, "check_case_reference")
     async with app:
+        app.register_action_param("check_case_reference_llm", model)
         response = await app.generate_async(
             messages=message("A"), options={"log": {"llm_calls": True, "activated_rails": True}}
         )

@@ -16,10 +16,9 @@
 """Manifest-driven rail execution for IORails.
 
 A ``CompiledRail`` is the executable unit behind one configured flow string. It is built
-once, at engine construction. It resolves the flow's ``RailSurface`` from the manifest
-catalog, imports the library action the surface declares, and freezes a plan for filling
-that action's parameters. Thereafter each request is one ``await action(**kwargs)`` and
-the returned ``RailOutcome`` is passed back to the caller unchanged.
+in two steps. At engine construction, the manifest determines which request data the
+rail needs. At startup, the registered action or import target supplies the callable.
+Each request uses the actions that were bound when the engine admitted it.
 """
 
 from __future__ import annotations
@@ -95,6 +94,7 @@ class RailExecution:
 
     outcome: RailOutcome
     llm_calls: tuple["LLMCallInfo", ...] = ()
+    action_name: Optional[str] = None
 
 
 _USER_MESSAGE_EVENT = "UserMessage"
@@ -160,13 +160,13 @@ class _ContextParameter:
     key: str
 
 
-_APPLICATION_CONTEXT = {
+_CONTEXT_BY_DIRECTION = {
     RailDirection.INPUT: {"user_message"},
     RailDirection.OUTPUT: {"user_message", "bot_message"},
     RailDirection.TOOL_CALL: {"tool_call", "tool_definition"},
     RailDirection.TOOL_RESULT: {"tool_call", "tool_result"},
 }
-_CONTEXT_KEYS = frozenset().union(*_APPLICATION_CONTEXT.values())
+_CONTEXT_KEYS = frozenset().union(*_CONTEXT_BY_DIRECTION.values())
 
 
 def _request_context(
@@ -199,7 +199,7 @@ class CompiledRail:
         context_bound: tuple[_ContextParameter, ...],
         deps: RailDependencies,
         accepted: frozenset[str],
-        application_rail: bool = False,
+        is_application_action: bool = False,
     ) -> None:
         """Store the frozen execution plan. Build through :func:`compile_rail`.
 
@@ -213,7 +213,8 @@ class CompiledRail:
         self._context_bound = context_bound
         self._deps = deps
         self._accepted = accepted
-        self._application_rail = application_rail
+        self._registration_params = accepted.difference(p.action_param for p in (*bound, *context_bound))
+        self._is_application_action = is_application_action
 
     def with_runtime_dependencies(self, deps: RailDependencies) -> "CompiledRail":
         """Return the same execution plan with its runtime collaborators finalized."""
@@ -225,7 +226,7 @@ class CompiledRail:
             context_bound=self._context_bound,
             deps=deps,
             accepted=self._accepted,
-            application_rail=self._application_rail,
+            is_application_action=self._is_application_action,
         )
 
     def _bind_application_params(self, params: Mapping[str, Any]) -> None:
@@ -233,14 +234,17 @@ class CompiledRail:
         scoped_model = f"{self.surface.action.name}_llm"
         if scoped_model in params:
             params = {**params, "llm": params[scoped_model]}
-        explicit = {p.action_param for p in (*self._bound, *self._context_bound)}
-        self._bound += tuple(
-            _BoundParameter(k, v) for k, v in params.items() if k in self._accepted and k not in explicit
-        )
+        self._bound += tuple(_BoundParameter(k, v) for k, v in params.items() if k in self._registration_params)
         try:
             inspect.signature(self._action).bind(**self._call_kwargs([], None))
         except TypeError as exc:
             raise RailCompilationError(f"{self.flow!r} cannot bind action {self.surface.action.name!r}: {exc}") from exc
+
+    def accepts_registered_param(self, name: str, params: Mapping[str, Any]) -> bool:
+        scoped_model = f"{self.surface.action.name}_llm"
+        if name == "llm" and scoped_model in params:
+            return False
+        return name in self._registration_params or (name == scoped_model and "llm" in self._registration_params)
 
     @property
     def surface_name(self) -> str:
@@ -276,8 +280,8 @@ class CompiledRail:
         sink: list[dict[str, Any]] = []
         token = processing_log_var.set(sink)
         try:
-            action_name = self.surface.action.name if self._application_rail else self.surface_name
-            with action_span(self._deps.tracer, action_name) as span:
+            action_name = self.surface.action.name if self._is_application_action else None
+            with action_span(self._deps.tracer, action_name or self.surface_name) as span:
                 try:
                     outcome = require_rail_outcome(
                         await self._invoke(messages, bot_response, tool_call, tool_result, tool_definition)
@@ -289,7 +293,7 @@ class CompiledRail:
         finally:
             processing_log_var.reset(token)
 
-        return RailExecution(outcome=outcome, llm_calls=_llm_calls_from(sink))
+        return RailExecution(outcome=outcome, llm_calls=_llm_calls_from(sink), action_name=action_name)
 
     async def _invoke(
         self,
@@ -319,7 +323,7 @@ class CompiledRail:
     ) -> dict[str, Any]:
         """Assemble the action's arguments from its declared parameters and the manifest."""
         context = _request_context(messages, bot_response, tool_call, tool_result, tool_definition)
-        if self._application_rail and tool_call is not None:
+        if self._is_application_action and tool_call is not None:
             # A check may inspect mutable arguments or result blocks. Its edits must stay local to the action.
             context = deepcopy(context)
         kwargs = {name: value for name, value in self._request_dependencies(messages).items() if name in self._accepted}
@@ -411,14 +415,13 @@ def _frozen_parameters(surface: RailSurface, params: Mapping[str, str], flow: st
     return tuple(bound)
 
 
-def _context_parameters(surface: RailSurface, flow: str, *, application_rail: bool) -> tuple[_ContextParameter, ...]:
+def _context_parameters(surface: RailSurface, flow: str) -> tuple[_ContextParameter, ...]:
     """Plan the bindings filled from the request's own conversation variables.
 
     A context binding maps one variable onto a specific action parameter, which is not the
     same as injecting the whole ``context`` dict: ``user_message`` reaches an action that
     calls the parameter ``text`` or ``user_prompt``.
     """
-    available = _APPLICATION_CONTEXT[surface.direction] if application_rail else _CONTEXT_KEYS
     bound: list[_ContextParameter] = []
     for binding in surface.bindings:
         if binding.kind != "context":
@@ -426,10 +429,6 @@ def _context_parameters(surface: RailSurface, flow: str, *, application_rail: bo
         key = _binding_source_key(binding, flow)
         if not binding.required and key not in _CONTEXT_KEYS:
             continue
-        if binding.required and key not in available:
-            raise RailCompilationError(
-                f"{flow!r} cannot bind {key!r} on a rail with direction {surface.direction.value!r}"
-            )
         bound.append(_ContextParameter(binding.action_param, key))
     return tuple(bound)
 
@@ -454,25 +453,20 @@ def _unapplicable_transform_reason(surface: RailSurface) -> Optional[str]:
     return f"rewrites {surface.transform_target.value!r}, which a {surface.direction.value} rail cannot apply here"
 
 
-def _unsupported_context_keys(surface: RailSurface) -> tuple[str, ...]:
-    """Return declared context variables that IORails cannot construct."""
-    keys = {
+def _unsupported_context_reason(surface: RailSurface) -> Optional[str]:
+    """Report required request data that the engine cannot supply to this direction."""
+    required = {
         binding.key
         for binding in surface.bindings
-        if binding.kind == "context"
-        and binding.required
-        and binding.key is not None
-        and binding.key not in _CONTEXT_KEYS
+        if binding.kind == "context" and binding.required and binding.key is not None
     }
-    return tuple(sorted(keys))
-
-
-def _unsupported_context_reason(surface: RailSurface) -> Optional[str]:
-    """Report context requirements outside IORails' request contract."""
-    keys = _unsupported_context_keys(surface)
-    if not keys:
-        return None
-    return f"needs context variable(s) {', '.join(repr(key) for key in keys)}, which IORails does not supply"
+    unknown = sorted(required - _CONTEXT_KEYS)
+    if unknown:
+        return f"needs context variable(s) {', '.join(repr(key) for key in unknown)}, which IORails does not supply"
+    unavailable = sorted(required - _CONTEXT_BY_DIRECTION.get(surface.direction, _CONTEXT_KEYS))
+    if unavailable:
+        return f"cannot bind {unavailable[0]!r} on a rail with direction {surface.direction.value!r}"
+    return None
 
 
 def _unsupported_rail_reason(surface: RailSurface) -> Optional[str]:
@@ -728,6 +722,8 @@ class RailPlan:
     flow: str
     surface: RailSurface
     bound: tuple[_BoundParameter, ...]
+    context_bound: tuple[_ContextParameter, ...]
+    from_application_manifest: bool
 
     @property
     def transform_target(self) -> Optional[TransformTarget]:
@@ -739,13 +735,14 @@ class RailPlan:
         *,
         actions: Optional[Mapping[str, Callable[..., Any]]] = None,
         action_params: Optional[Mapping[str, Any]] = None,
-        application_rail: bool = False,
+        is_application_action: bool = False,
     ) -> CompiledRail:
+        is_application_action = is_application_action or self.from_application_manifest
         flow, surface = self.flow, self.surface
         ref = surface.action
         if actions is not None and ref.name in actions:
             action = actions[ref.name]
-            application_rail = True
+            is_application_action = True
         elif ref.target is None:
             raise RailCompilationError(f"{flow!r} requires registered action {ref.name!r}")
         else:
@@ -763,11 +760,10 @@ class RailPlan:
             accepted = _accepted_parameters(action)
         except (TypeError, ValueError) as exc:
             raise RailCompilationError(f"{flow!r} cannot inspect action {surface.action.name!r}: {exc}") from exc
-        context_bound = _context_parameters(surface, flow, application_rail=application_rail)
         _reject_unaccepted_bindings(
             surface,
             action,
-            [param.action_param for param in self.bound] + [param.action_param for param in context_bound],
+            [param.action_param for param in (*self.bound, *self.context_bound)],
             accepted,
             flow,
         )
@@ -776,12 +772,12 @@ class RailPlan:
             surface=surface,
             action=action,
             bound=self.bound,
-            context_bound=context_bound,
+            context_bound=self.context_bound,
             deps=deps,
             accepted=accepted,
-            application_rail=application_rail,
+            is_application_action=is_application_action,
         )
-        if application_rail or action_params:
+        if is_application_action or action_params:
             compiled._bind_application_params(action_params or {})
         return compiled
 
@@ -803,7 +799,11 @@ def prepare_rail(
     _reject_unconfigured_models(bound, deps, flow)
     _reject_missing_dependencies(surface, catalog, flow, deps.config, params)
     _reject_invalid_tool_safety_check_prompt(surface, catalog, flow, deps, params)
-    return RailPlan(flow, surface, bound)
+    application = getattr(deps.config, "application_rails", None)
+    local = (
+        application is not None and catalog is application.catalog and (direction, surface.name) in application.surfaces
+    )
+    return RailPlan(flow, surface, bound, _context_parameters(surface, flow), from_application_manifest=local)
 
 
 def compile_rail(
@@ -820,5 +820,5 @@ def compile_rail(
         deps,
         actions=actions,
         action_params=action_params,
-        application_rail=action_params is not None,
+        is_application_action=action_params is not None,
     )
