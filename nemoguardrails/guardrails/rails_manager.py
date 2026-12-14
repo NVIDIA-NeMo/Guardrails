@@ -335,10 +335,10 @@ def _rail_call_record(
     record = _model_free_record(flow, rail_type, result, tool_name)
     if not calls:
         return record
-    if len(calls) > 1:
-        # RailCallRecord holds one call. No in-scope rail makes two, so say so rather than drop silently.
-        log.warning("[%s] rail %s made %d model calls; recording only the last", get_request_id(), flow, len(calls))
-    return _merge_llm_call_info(record, calls[-1])
+    summary = _merge_llm_call_info(record, calls[-1])
+    if len(calls) == 1:
+        return summary
+    return replace(summary, llm_calls=tuple(calls))
 
 
 class RailsManager:
