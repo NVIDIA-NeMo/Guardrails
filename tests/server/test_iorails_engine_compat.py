@@ -31,7 +31,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from nemoguardrails import Guardrails, RailsConfig
-from nemoguardrails.guardrails import guardrails as guardrails_module
 from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
 from nemoguardrails.llm.models.openai_chat import OpenAIChatModel
 from nemoguardrails.rails.llm.llmrails import LLMRails
@@ -291,7 +290,7 @@ def guardrails_over_llmrails(monkeypatch, iorails_compatible_config):
     monkeypatch.setattr(api, "LLMRails", Guardrails)
     monkeypatch.setattr(api.RailsConfig, "from_path", staticmethod(lambda full_path: iorails_compatible_config))
     monkeypatch.setattr(IORails, "unsupported_reason", classmethod(lambda cls, config, llm=None: "forced fallback"))
-    monkeypatch.setattr(guardrails_module, "LLMRails", _StubLLMRails)
+    monkeypatch.setattr("nemoguardrails.rails.llm.llmrails.LLMRails", _StubLLMRails)
     yield
 
 

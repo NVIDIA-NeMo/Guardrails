@@ -13,7 +13,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from typing import TYPE_CHECKING
+
 from .llm.config import RailsConfig
-from .llm.llmrails import LLMRails
+
+if TYPE_CHECKING:
+    from .llm.llmrails import LLMRails
+
+
+def __dir__():
+    return sorted(set(globals()) | {"LLMRails"})
+
+
+def __getattr__(name: str):
+    if name == "LLMRails":
+        from .llm.llmrails import LLMRails
+
+        return LLMRails
+    raise AttributeError(name)
+
 
 __all__ = ["RailsConfig", "LLMRails"]
