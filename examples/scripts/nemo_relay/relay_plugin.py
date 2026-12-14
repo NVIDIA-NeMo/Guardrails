@@ -48,11 +48,17 @@ def plugins_toml(bundle: Path, endpoint: str, *, timeout_millis: int = 25000) ->
         'startup = "required"\n'
         'attestation = "integrity_only"\n\n'
         "[[plugins.dynamic]]\n"
-        f"manifest = {json.dumps(str(manifest))}\n\n"
+        f"manifest = {_toml_string(str(manifest))}\n\n"
         "[plugins.dynamic.config]\n"
-        f"endpoint = {json.dumps(endpoint)}\n"
+        f"endpoint = {_toml_string(endpoint)}\n"
         f"timeout_millis = {int(timeout_millis)}\n"
     )
+
+
+def _toml_string(value: str) -> str:
+    # JSON escapes characters past U+FFFF as UTF-16 surrogate pairs, which TOML rejects; written as they are, a JSON
+    # string is also a TOML string.
+    return json.dumps(value, ensure_ascii=False)
 
 
 @asynccontextmanager
@@ -62,7 +68,7 @@ async def activate(bundle: Path, endpoint: str, *, timeout_millis: int = 25000) 
         raise FileNotFoundError(f"no NeMo Guardrails Relay plugin bundle at {bundle}")
     with tempfile.TemporaryDirectory(prefix="nemo-relay-plugins-") as directory:
         path = Path(directory) / "plugins.toml"
-        path.write_text(plugins_toml(bundle, endpoint, timeout_millis=timeout_millis))
+        path.write_text(plugins_toml(bundle, endpoint, timeout_millis=timeout_millis), encoding="utf-8")
         async with nemo_relay.plugin.activate({}, str(path)) as activation:
             report = activation.report
             loaded = {entry["plugin_id"] for entry in report["dynamic_plugins"] if entry["selected"]}

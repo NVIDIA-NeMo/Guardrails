@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 import nemo_relay
 import relay_plugin
 from deepagents import create_deep_agent
+from deepagents.backends import StateBackend
 from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
 from deny_feedback import DenyFeedbackMiddleware
 from langchain_core.language_models import BaseChatModel
@@ -95,7 +96,14 @@ def build_agent(
     integration only instruments subagents passed to it, so the subagent is passed explicitly here. Without it,
     the subagent's tool calls would run unchecked. *on_rejection* is called with the tool name and reason of each
     call a guardrail rejects.
+
+    Raises ValueError for a subagent or backend whose tool calls the policy can't keep safe: see
+    `check_subagents` and `check_backend`.
     """
+    subagents = list(deep_agent_kwargs.pop("subagents", []))
+    check_subagents(subagents)
+    backend = deep_agent_kwargs.pop("backend", None) or StateBackend()
+    check_backend(backend)
     general_purpose = {**GENERAL_PURPOSE_SUBAGENT, "middleware": [DenyFeedbackMiddleware(on_rejection=on_rejection)]}
     kwargs = add_nemo_relay_integration(
         model=model,
@@ -104,11 +112,44 @@ def build_agent(
         name=name,
         # DenyFeedback first, so it wraps Relay and sees its rejections.
         middleware=[DenyFeedbackMiddleware(on_rejection=on_rejection)],
-        subagents=[general_purpose, *deep_agent_kwargs.pop("subagents", [])],
+        subagents=[general_purpose, *subagents],
+        backend=backend,
         position="inner",
         **deep_agent_kwargs,
     )
     return create_deep_agent(**kwargs)
+
+
+def check_subagents(subagents: Sequence[Any]) -> None:
+    """Raise ValueError unless every subagent is a declarative spec, the only kind Relay can instrument.
+
+    Relay adds its middleware to each subagent spec, but Deep Agents runs a compiled subagent's `runnable` as it is
+    and a remote one's `graph_id` in another process, so neither would see the middleware: their tool calls would
+    run unchecked. Pass each subagent as a spec with a `system_prompt`, and Deep Agents compiles it with Relay.
+    """
+    for subagent in subagents:
+        if not isinstance(subagent, dict):
+            raise ValueError(f"subagent {subagent!r} isn't a subagent spec, so Relay can't check its tool calls")
+        name = subagent.get("name")
+        if "runnable" in subagent:
+            raise ValueError(
+                f"subagent {name!r} is compiled, so Relay can't check its tool calls: pass it as a spec instead"
+            )
+        if "graph_id" in subagent:
+            raise ValueError(f"subagent {name!r} is remote, so Relay can't check the tool calls it runs elsewhere")
+
+
+def check_backend(backend: Any) -> None:
+    """Raise ValueError for any backend but `StateBackend`, which keeps the agent's files in its state.
+
+    The policy allows the file tools with any path. That's safe only while the files are the agent's own, in memory:
+    with a `FilesystemBackend`, the same calls would read and write anywhere on disk the process can. Before using
+    another backend, add CEL rules that limit each file tool's `file_path` and `path` to a directory of your choice.
+    """
+    if not isinstance(backend, StateBackend):
+        raise ValueError(
+            f"backend {type(backend).__name__} isn't StateBackend: the policy doesn't limit the file tools' paths"
+        )
 
 
 def print_rejection(tool_name: str, reason: str) -> None:

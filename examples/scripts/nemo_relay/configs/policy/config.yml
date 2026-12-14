@@ -9,6 +9,11 @@ models: []
 hooks_server:
   # Deep Agents adds its own tools to the agent's, so they are listed too. `execute` (a shell) and `delete` are
   # left out, so with `allow_unlisted_tools: false` every call to them is denied.
+  #
+  # The file tools (ls through grep) are allowed with any path. That's safe only with Deep Agents' StateBackend,
+  # which keeps the agent's files in its state, in memory, and agent.build_agent refuses any other backend. With a
+  # FilesystemBackend, the same calls would read and write anywhere on disk: add CEL rules that limit their paths
+  # first.
   allowed_tools:
     - name: search_runbooks
       arguments: [query]

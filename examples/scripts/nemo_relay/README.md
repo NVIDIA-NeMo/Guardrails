@@ -179,6 +179,10 @@ build the bundle yourself from a commit you trust, and keep it where only you ca
 `agent.build_agent` adds Relay's Deep Agents integration to the agent:
 
 ```python
+subagents = list(deep_agent_kwargs.pop("subagents", []))
+check_subagents(subagents)
+backend = deep_agent_kwargs.pop("backend", None) or StateBackend()
+check_backend(backend)
 general_purpose = {**GENERAL_PURPOSE_SUBAGENT, "middleware": [DenyFeedbackMiddleware(on_rejection=on_rejection)]}
 kwargs = add_nemo_relay_integration(
     model=model,
@@ -186,7 +190,8 @@ kwargs = add_nemo_relay_integration(
     system_prompt=system_prompt,
     name=name,
     middleware=[DenyFeedbackMiddleware(on_rejection=on_rejection)],
-    subagents=[general_purpose, *deep_agent_kwargs.pop("subagents", [])],
+    subagents=[general_purpose, *subagents],
+    backend=backend,
     position="inner",
     **deep_agent_kwargs,
 )
@@ -200,6 +205,17 @@ un-scoped privilege inheritance of
 [ASI03 Identity and Privilege Abuse](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
 `build_agent` passes the `general-purpose` subagent explicitly, and the integration test checks that its calls are
 denied too.
+
+**Pass subagents as specs, not compiled.** Relay instruments a subagent by adding its middleware to the subagent's
+spec, and Deep Agents compiles the spec with it. A compiled subagent's `runnable` is used as it is, and a remote
+subagent's `graph_id` runs in another process, so neither sees the middleware. `build_agent` raises `ValueError` for
+either, instead of letting their tool calls run unchecked.
+
+**Keep the agent's files in memory.** The policy allows Deep Agents' file tools with any path. With the default
+`StateBackend`, the files are the agent's own, kept in its state, so that is safe. With a `FilesystemBackend`, the same
+calls would read and write anywhere on disk the process can. `build_agent` raises `ValueError` for any backend but
+`StateBackend`. To use another, first add CEL rules that limit each file tool's `file_path` and `path` arguments to a
+directory you choose, then relax `check_backend`.
 
 ## Step 4: Hand Denies Back to the Model
 
@@ -283,7 +299,8 @@ What each control in this example addresses, from the
 | Argument allowlist | `hooks_server.allowed_tools` | ASI02 |
 | Argument limits and egress allowlist | CEL rules | LLM02, ASI02 |
 | Secrets in allowed requests | Tool safety check, `configs/policy_judge` | LLM02 |
-| Subagents checked too | `agent.build_agent` | ASI03 |
+| Subagents checked too; compiled and remote subagents refused | `agent.build_agent` | ASI03 |
+| File tools kept off the disk: `StateBackend` only | `agent.check_backend` | ASI02 |
 | Fail closed on a failed check, or a plugin that doesn't load | Relay, `startup = "required"` | ASI05 |
 | Plugin attestation | `relay_plugin.plugins_toml` | ASI04 |
 
