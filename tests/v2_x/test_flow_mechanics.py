@@ -17,8 +17,10 @@
 
 import logging
 
+import pytest
 from rich.logging import RichHandler
 
+from nemoguardrails.colang.v2_x.runtime.errors import ColangRuntimeError
 from nemoguardrails.colang.v2_x.runtime.statemachine import (
     InternalEvent,
     run_to_completion,
@@ -447,6 +449,53 @@ def test_flow_parameters_positional_parameter():
             },
         ],
     )
+
+
+@pytest.mark.parametrize("parameters", ["", "$value", "$first $second", "$value=10", "$value -> $result"])
+@pytest.mark.parametrize("extra_count", [1, 2])
+def test_flow_parameters_reject_extra_positional_arguments(parameters, extra_count):
+    parameter_count = parameters.split("->")[0].count("$")
+    arguments = " ".join(str(value) for value in range(1, parameter_count + extra_count + 1))
+    content = f"""
+    flow main
+      start child {arguments}
+      match Never()
+
+    flow child {parameters}
+      match Never()
+    """
+
+    with pytest.raises(ColangRuntimeError, match="To many parameters provided in start of flow 'child'"):
+        run_to_completion(_init_state(content), start_main_flow_event)
+
+
+@pytest.mark.parametrize(
+    "parameters, arguments, expected_context",
+    [
+        ("", "", {}),
+        ("$value", "1", {"value": 1}),
+        ("$first $second", "1 2", {"first": 1, "second": 2}),
+        ("$first $second=10", "1", {"first": 1, "second": 10}),
+        ("$first $second=10", "1 $second=2", {"first": 1, "second": 2}),
+        ("$value=10", "", {"value": 10}),
+        ("$value", "$value=1", {"value": 1}),
+        ("$value -> $result=10", "1", {"value": 1, "result": 10}),
+    ],
+)
+def test_flow_parameters_bind_declared_parameters(parameters, arguments, expected_context):
+    content = f"""
+    flow main
+      start child {arguments}
+      match Never()
+
+    flow child {parameters}
+      match Never()
+    """
+
+    state = run_to_completion(_init_state(content), start_main_flow_event)
+    child = state.flow_id_states["child"][0]
+    assert child.status.value == "started"
+    assert child.context == expected_context
 
 
 def test_flow_parameters_default_parameter():
