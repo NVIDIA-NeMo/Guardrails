@@ -21,14 +21,15 @@ automatically based on config) and provides a streamlined API for generating
 LLM responses with programmable guardrails.
 """
 
+from __future__ import annotations
+
 import logging
 import warnings
-from typing import Any, AsyncIterator, Callable, List, Optional, Tuple, Type, Union, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, List, Optional, Tuple, Type, Union, cast
 
 from typing_extensions import Self
 
 from nemoguardrails.base_guardrails import BaseGuardrails
-from nemoguardrails.colang.runtime import Runtime
 from nemoguardrails.colang.v2_x.runtime.flows import State
 from nemoguardrails.deprecation import warn_at_caller_outside_package
 from nemoguardrails.embeddings.index import EmbeddingsIndex
@@ -39,9 +40,13 @@ from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
 from nemoguardrails.logging.explain import ExplainInfo
 from nemoguardrails.rails.llm.config import ADDED_BY_LLMRAILS, RailsConfig, _iorails_only_tool_settings
 from nemoguardrails.rails.llm.config_hooks import config_py_files
-from nemoguardrails.rails.llm.llmrails import LLMRails
 from nemoguardrails.rails.llm.options import GenerationOptions, GenerationResponse, RailsResult, RailType
 from nemoguardrails.types import LLMModel, ToolCallChunk, ToolCallDeltaChunk
+
+if TYPE_CHECKING:
+    from nemoguardrails.colang.runtime import Runtime
+    from nemoguardrails.rails.llm.llmrails import LLMRails
+
 
 log = logging.getLogger(__name__)
 
@@ -162,9 +167,13 @@ class Guardrails(BaseGuardrails):
                 if require_iorails:
                     raise ValueError(message)
                 log.warning(message)
+                from nemoguardrails.rails.llm.llmrails import LLMRails
+
                 self._rails_engine = LLMRails(config, llm, verbose)
                 self.use_iorails_engine = False
         else:
+            from nemoguardrails.rails.llm.llmrails import LLMRails
+
             self._rails_engine = LLMRails(config, llm, verbose)
             self.use_iorails_engine = False
 
@@ -181,7 +190,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             return self.rails_engine.engine_registry.main_model
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.llm
 
     @property
@@ -190,7 +199,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support runtime attribute access")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.runtime
 
     @property
@@ -209,7 +218,7 @@ class Guardrails(BaseGuardrails):
             DeprecationWarning,
             stacklevel=2,
         )
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails._explain_info
 
     @explain_info.setter
@@ -224,7 +233,7 @@ class Guardrails(BaseGuardrails):
             DeprecationWarning,
             stacklevel=2,
         )
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails._explain_info = value
 
     @property
@@ -237,7 +246,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support passthrough_fn attribute access")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.passthrough_fn
 
     @passthrough_fn.setter
@@ -245,7 +254,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support passthrough_fn attribute access")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.passthrough_fn = fn
 
     @property
@@ -329,7 +338,7 @@ class Guardrails(BaseGuardrails):
             )
             return _with_startup(lambda: iterator)
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return _with_startup(lambda: llmrails.stream_async(messages=stream_messages, **kwargs))
 
     def explain(self) -> ExplainInfo:
@@ -341,7 +350,7 @@ class Guardrails(BaseGuardrails):
             raise NotImplementedError("IORails doesn't support explain()")
 
         # self.rails_engine must be LLMRails since we raise above if we're using IORails
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.explain()
 
     def update_llm(self, llm: LLMModel) -> None:
@@ -352,7 +361,7 @@ class Guardrails(BaseGuardrails):
             raise NotImplementedError("IORails doesn't support update_llm()")
 
         # self.rails_engine must be LLMRails since we raise above if we're using IORails
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.update_llm(llm)
 
     @property
@@ -368,7 +377,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             return {}
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.events_history_cache
 
     @events_history_cache.setter
@@ -376,7 +385,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             return
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.events_history_cache = value
 
     async def generate_events_async(self, events: List[dict]) -> List[dict]:
@@ -386,7 +395,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support generate_events_async()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return await llmrails.generate_events_async(events)
 
     def generate_events(self, events: List[dict]) -> List[dict]:
@@ -396,7 +405,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support generate_events()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.generate_events(events)
 
     async def process_events_async(
@@ -411,7 +420,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support process_events_async()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return await llmrails.process_events_async(events, state, blocking)
 
     def process_events(
@@ -426,7 +435,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support process_events()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         return llmrails.process_events(events, state, blocking)
 
     async def check_async(
@@ -471,7 +480,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_filter()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_filter(filter_fn, name)
         return self
 
@@ -482,7 +491,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_output_parser()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_output_parser(output_parser, name)
         return self
 
@@ -493,7 +502,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_prompt_context()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_prompt_context(name, value_or_fn)
         return self
 
@@ -504,7 +513,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_embedding_search_provider()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_embedding_search_provider(name, cls)
         return self
 
@@ -515,7 +524,7 @@ class Guardrails(BaseGuardrails):
         if isinstance(self.rails_engine, IORails):
             raise NotImplementedError("IORails doesn't support register_embedding_provider()")
 
-        llmrails = cast(LLMRails, self.rails_engine)
+        llmrails = cast("LLMRails", self.rails_engine)
         llmrails.register_embedding_provider(cls, name)
         return self
 

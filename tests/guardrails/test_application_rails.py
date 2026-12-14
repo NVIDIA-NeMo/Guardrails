@@ -275,6 +275,34 @@ def test_custom_output_rewriter_obeys_streaming_config(tmp_path):
         RailsConfig.from_path(str(tmp_path))
 
 
+def test_custom_hook_without_legacy_engine_modules(tmp_path):
+    import subprocess
+    import sys
+
+    manifest(tmp_path)
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text(HOOK)
+    script = dedent("""
+        import importlib.abc
+        import os
+        import sys
+
+        class BlockLegacy(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname in {"nemoguardrails.rails.llm.llmrails", "nemoguardrails.actions.action_dispatcher",
+                                "nemoguardrails.colang.runtime", "nemoguardrails.colang.v1_0.runtime.runtime",
+                                "nemoguardrails.colang.v2_x.runtime.runtime"}:
+                    raise AssertionError(f"Unexpected legacy engine import: {fullname}")
+
+        sys.meta_path.insert(0, BlockLegacy())
+        os.environ["DO_NOT_TRACK"] = "1"
+        from nemoguardrails import Guardrails, RailsConfig
+        app = Guardrails(RailsConfig.from_path(sys.argv[1]), require_iorails=True)
+        assert app.check([{"role": "user", "content": "CASE-99"}]).rail == "case lookup"
+    """)
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], check=True, timeout=60)
+
+
 def test_local_settings_and_composed_configs(tmp_path, monkeypatch):
     folder = tmp_path / "app"
     folder.mkdir()
