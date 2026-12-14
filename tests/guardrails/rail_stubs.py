@@ -23,10 +23,10 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any, Iterator, Optional
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from nemoguardrails.actions.rail_outcome import RailOutcome, TransformTarget
-from nemoguardrails.guardrails.compiled_rail import RailExecution
+from nemoguardrails.guardrails.compiled_rail import RailExecution, RailPlan
 from nemoguardrails.guardrails.guardrails_types import RailDirection, RailResult
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
 
@@ -110,8 +110,11 @@ def declare_masking_rails(engine: Any, *directions: RailDirection) -> None:
 def rails_compiled_as(rails: Mapping[str, StubRail]) -> Iterator[None]:
     """Compile the named flows to their stubs, and every other configured flow to a plain allow."""
 
-    def _compile(flow: str, direction: SurfaceDirection, deps: Any, **kwargs: Any) -> StubRail:
-        return rails.get(flow, StubRail())
+    def prepare(flow: str, direction: SurfaceDirection, deps: Any, catalog: Any) -> Mock:
+        rail = rails.get(flow, StubRail())
+        plan = Mock(spec=RailPlan, transform_target=rail.transform_target, from_application_manifest=False)
+        plan.bind.return_value = rail
+        return plan
 
-    with patch("nemoguardrails.guardrails.rails_manager.compile_rail", side_effect=_compile):
+    with patch("nemoguardrails.guardrails.rails_manager.prepare_rail", side_effect=prepare):
         yield
