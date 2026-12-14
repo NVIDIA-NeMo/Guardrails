@@ -112,7 +112,7 @@ def rails_compiled_as(rails: Mapping[str, StubRail]) -> Iterator[None]:
 
     def prepare(flow: str, direction: SurfaceDirection, deps: Any, catalog: Any) -> Mock:
         rail = rails.get(flow, StubRail())
-        plan = Mock(spec=RailPlan, transform_target=rail.transform_target, from_application_manifest=False)
+        plan = Mock(spec=RailPlan, transform_target=rail.transform_target, from_local_manifest=False)
         plan.bind.return_value = rail
         return plan
 

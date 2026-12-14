@@ -197,7 +197,7 @@ class CompiledRail:
         context_bound: tuple[_ContextParameter, ...],
         deps: RailDependencies,
         accepted: frozenset[str],
-        is_application_action: bool = False,
+        is_custom_action: bool = False,
     ) -> None:
         """Store the frozen execution plan. Build through :func:`compile_rail`.
 
@@ -211,8 +211,8 @@ class CompiledRail:
         self._context_bound = context_bound
         self._deps = deps
         self._accepted = accepted
-        self._registration_params = accepted.difference(p.action_param for p in (*bound, *context_bound))
-        self._is_application_action = is_application_action
+        self._registerable_action_params = accepted.difference(p.action_param for p in (*bound, *context_bound))
+        self._is_custom_action = is_custom_action
 
     def with_runtime_dependencies(self, deps: RailDependencies) -> "CompiledRail":
         """Return the same execution plan with its runtime collaborators finalized."""
@@ -224,15 +224,15 @@ class CompiledRail:
             context_bound=self._context_bound,
             deps=deps,
             accepted=self._accepted,
-            is_application_action=self._is_application_action,
+            is_custom_action=self._is_custom_action,
         )
 
-    def _bind_application_params(self, params: Mapping[str, Any]) -> None:
-        """Freeze application dependencies and validate the complete keyword call before serving."""
+    def _bind_registered_action_params(self, params: Mapping[str, Any]) -> None:
+        """Bind values from ``register_action_param()`` and check that the action can be called with the resulting arguments."""
         scoped_model = f"{self.surface.action.name}_llm"
         if scoped_model in params:
             params = {**params, "llm": params[scoped_model]}
-        self._bound += tuple(_BoundParameter(k, v) for k, v in params.items() if k in self._registration_params)
+        self._bound += tuple(_BoundParameter(k, v) for k, v in params.items() if k in self._registerable_action_params)
         try:
             inspect.signature(self._action).bind(**self._call_kwargs([], None))
         except TypeError as exc:
@@ -242,7 +242,9 @@ class CompiledRail:
         scoped_model = f"{self.surface.action.name}_llm"
         if name == "llm" and scoped_model in params:
             return False
-        return name in self._registration_params or (name == scoped_model and "llm" in self._registration_params)
+        return name in self._registerable_action_params or (
+            name == scoped_model and "llm" in self._registerable_action_params
+        )
 
     @property
     def surface_name(self) -> str:
@@ -278,7 +280,7 @@ class CompiledRail:
         sink: list[dict[str, Any]] = []
         token = processing_log_var.set(sink)
         try:
-            action_name = self.surface.action.name if self._is_application_action else None
+            action_name = self.surface.action.name if self._is_custom_action else None
             with action_span(self._deps.tracer, action_name or self.surface_name) as span:
                 try:
                     outcome = require_rail_outcome(
@@ -321,7 +323,7 @@ class CompiledRail:
     ) -> dict[str, Any]:
         """Assemble the action's arguments from its declared parameters and the manifest."""
         context = _request_context(messages, bot_response, tool_call, tool_result, tool_definition)
-        if self._is_application_action and tool_call is not None:
+        if self._is_custom_action and tool_call is not None:
             # A check may inspect mutable arguments or result blocks. Its edits must stay local to the action.
             context = deepcopy(context)
         kwargs = {name: value for name, value in self._request_dependencies(messages).items() if name in self._accepted}
@@ -424,7 +426,7 @@ def _context_parameters(surface: RailSurface, flow: str) -> tuple[_ContextParame
         if binding.kind != "context":
             continue
         key = _binding_source_key(binding, flow)
-        if not binding.required and key not in _CONTEXT_KEYS:
+        if key not in _CONTEXT_KEYS and not binding.required:
             continue
         bound.append(_ContextParameter(binding.action_param, key))
     return tuple(bound)
@@ -717,7 +719,7 @@ class RailPlan:
     surface: RailSurface
     bound: tuple[_BoundParameter, ...]
     context_bound: tuple[_ContextParameter, ...]
-    from_application_manifest: bool
+    from_local_manifest: bool
 
     @property
     def transform_target(self) -> Optional[TransformTarget]:
@@ -729,14 +731,13 @@ class RailPlan:
         *,
         actions: Optional[Mapping[str, Callable[..., Any]]] = None,
         action_params: Optional[Mapping[str, Any]] = None,
-        is_application_action: bool = False,
     ) -> CompiledRail:
-        is_application_action = is_application_action or self.from_application_manifest
+        is_custom_action = self.from_local_manifest
         flow, surface = self.flow, self.surface
         ref = surface.action
         if actions is not None and ref.name in actions:
             action = actions[ref.name]
-            is_application_action = True
+            is_custom_action = True
         elif ref.target is None:
             raise RailCompilationError(f"{flow!r} requires registered action {ref.name!r}")
         else:
@@ -769,10 +770,10 @@ class RailPlan:
             context_bound=self.context_bound,
             deps=deps,
             accepted=accepted,
-            is_application_action=is_application_action,
+            is_custom_action=is_custom_action,
         )
-        if is_application_action or action_params:
-            compiled._bind_application_params(action_params or {})
+        if is_custom_action or action_params:
+            compiled._bind_registered_action_params(action_params or {})
         return compiled
 
 
@@ -793,11 +794,13 @@ def prepare_rail(
     _reject_unconfigured_models(bound, deps, flow)
     _reject_missing_dependencies(surface, catalog, flow, deps.config, params)
     _reject_invalid_tool_safety_check_prompt(surface, catalog, flow, deps, params)
-    application = getattr(deps.config, "application_rails", None)
+    local_manifests = getattr(deps.config, "local_rail_manifests", None)
     local = (
-        application is not None and catalog is application.catalog and (direction, surface.name) in application.surfaces
+        local_manifests is not None
+        and catalog is local_manifests.catalog
+        and (direction, surface.name) in local_manifests.surfaces
     )
-    return RailPlan(flow, surface, bound, _context_parameters(surface, flow), from_application_manifest=local)
+    return RailPlan(flow, surface, bound, _context_parameters(surface, flow), from_local_manifest=local)
 
 
 def compile_rail(
@@ -810,9 +813,4 @@ def compile_rail(
     action_params: Optional[Mapping[str, Any]] = None,
 ) -> CompiledRail:
     """Prepare and immediately bind a rail for callers with all dependencies available."""
-    return prepare_rail(flow, direction, deps, catalog).bind(
-        deps,
-        actions=actions,
-        action_params=action_params,
-        is_application_action=action_params is not None,
-    )
+    return prepare_rail(flow, direction, deps, catalog).bind(deps, actions=actions, action_params=action_params)

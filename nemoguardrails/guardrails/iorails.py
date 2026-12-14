@@ -1238,12 +1238,7 @@ class IORails(BaseGuardrails):
 
         if self._speculative_generation:
             turn = await self._do_generate_speculative(
-                messages,
-                req_id,
-                llm_kwargs,
-                request_span,
-                input_enabled=input_enabled,
-                records_out=records,
+                messages, req_id, llm_kwargs, request_span, input_enabled=input_enabled, records_out=records
             )
         else:
             turn = await self._do_generate_sequential(
