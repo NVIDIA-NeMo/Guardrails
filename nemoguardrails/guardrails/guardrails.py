@@ -571,7 +571,9 @@ class Guardrails(BaseGuardrails):
         elif state["config"].config_path:
             config = RailsConfig.from_path(state["config"].config_path)
         else:
-            config = state["config"]
+            # Older in-memory pickles contain validated fields but predate the manifest and source metadata.
+            saved = state["config"]
+            config = RailsConfig.model_construct(_fields_set=saved.model_fields_set, **dict(saved))
         self.__init__(
             config=config,
             verbose=state.get("verbose", False),
