@@ -129,7 +129,9 @@ async def test_replacement_checker_cancellation_propagates_before_dispatch():
         dispatched.append(request)
 
     view = InspectionView.text(GuardedMessage("user", "question"))
-    operation = BufferedGuardedOperation("example", lambda _: view, lambda _: InspectionView((), ()))
+    operation = BufferedGuardedOperation(
+        "example", lambda _: view, lambda _: InspectionView((), ()), capabilities=TEXT_CHECKS
+    )
     task = asyncio.create_task(
         execute_buffered_operation(operation, WaitingChecker(ContentAllowed()), object(), dispatch)
     )

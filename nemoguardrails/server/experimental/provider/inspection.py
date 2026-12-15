@@ -20,6 +20,11 @@ from typing import Literal
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
+@dataclass(frozen=True, slots=True)
+class ContentInspectionNotApplicable:
+    """Declare that one provider response does not contain guarded output."""
+
+
 class CheckKind(str, Enum):
     INPUT_TEXT = "input"
     OUTPUT_TEXT = "output"

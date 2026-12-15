@@ -27,7 +27,6 @@ from nemoguardrails.server.experimental._buffered_kernel import (
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
-    ContentInspectionNotApplicable,
     InvalidGuardedPayload,
     UnsupportedGuardedPayload,
     UnsupportedGuardedRepresentation,
@@ -53,7 +52,11 @@ from nemoguardrails.server.experimental._streaming_http import (
 )
 from nemoguardrails.server.experimental.provider.endpoint import GuardedJsonEndpoint
 from nemoguardrails.server.experimental.provider.errors import ProviderErrorMapping
-from nemoguardrails.server.experimental.provider.inspection import InspectionView, RequestInspection
+from nemoguardrails.server.experimental.provider.inspection import (
+    ContentInspectionNotApplicable,
+    InspectionView,
+    RequestInspection,
+)
 from nemoguardrails.server.experimental.provider.payload import guarded_schema_error
 from nemoguardrails.server.experimental.provider.projection_policy import PolicyModel, policy_json_schema
 from nemoguardrails.server.experimental.provider.transport import ProviderBindingViolation
@@ -107,6 +110,8 @@ def _prepare_guardable_request(
     try:
         projection = endpoint.guarded_request_model.validate_payload(payload)
         inspection = projection.project_inspection(payload)
+        if isinstance(inspection, ContentInspectionNotApplicable):
+            raise UnsupportedGuardedPayload("Expected a request inspection view.", endpoint.unsupported_request_code)
     except ValidationError as error:
         raise UnsupportedGuardedPayload(
             guarded_schema_error(error, "request"), endpoint.unsupported_request_code
@@ -167,10 +172,7 @@ def create_guarded_http_operation(
         try:
             document = parse_json_object(payload.body)
             projection = endpoint.guarded_response_model.validate_payload(document)
-            inspection = projection.project_inspection(document)
-            if not inspection.subjects:
-                return ContentInspectionNotApplicable()
-            return inspection
+            return projection.project_inspection(document)
         except ValidationError as error:
             raise UnsupportedGuardedPayload(
                 guarded_schema_error(error, "successful response"), endpoint.unsupported_response_code

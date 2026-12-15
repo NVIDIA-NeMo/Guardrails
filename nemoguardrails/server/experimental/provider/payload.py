@@ -23,7 +23,12 @@ from typing import Annotated, ClassVar, Literal, cast
 from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError, ValidationInfo, model_validator
 from typing_extensions import Self
 
-from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, CheckKind, InspectionView
+from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
+    CheckKind,
+    ContentInspectionNotApplicable,
+    InspectionView,
+)
 from nemoguardrails.server.experimental.provider.types import GuardedMessage, JsonObject, UnknownContentFieldPolicy
 
 _UNKNOWN_CONTENT_FIELDS_CONTEXT = "unknown_content_fields"
@@ -354,10 +359,10 @@ class GuardedPayloadModel(GuardedProjectionModel):
     guarded_text_location: ClassVar[GuardedTextLocation | GuardedTextAlternatives | None] = None
     inspection_capabilities: ClassVar[frozenset[CheckKind]] = TEXT_CHECKS
 
-    def project_inspection(self, payload: JsonObject) -> InspectionView:
+    def project_inspection(self, payload: JsonObject) -> InspectionView | ContentInspectionNotApplicable:
         target = self.locate_guarded_message(payload)
         if target.role == "assistant" and not target.has_text:
-            return InspectionView((), ())
+            return ContentInspectionNotApplicable()
         return InspectionView.text(target.message)
 
     @classmethod

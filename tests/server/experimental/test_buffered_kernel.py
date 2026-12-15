@@ -36,9 +36,9 @@ from nemoguardrails.server.experimental._content_checker import (
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
-    ContentInspectionNotApplicable,
     UnsupportedGuardedPayload,
 )
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, ContentInspectionNotApplicable
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
@@ -106,6 +106,7 @@ def operation():
         name="test.buffered",
         input_projection=lambda request: GuardedMessage("user", request.text),
         output_projection=lambda response: GuardedMessage("assistant", response.text),
+        capabilities=TEXT_CHECKS,
     )
 
 
@@ -127,6 +128,7 @@ async def test_no_inspection_validates_input_and_dispatches_original_values():
         name="test.transparent",
         input_projection=project_input,
         output_projection=lambda _response: pytest.fail("output must not be projected"),
+        capabilities=TEXT_CHECKS,
     )
 
     async def dispatch(value):
@@ -282,6 +284,7 @@ async def test_invalid_input_projection_fails_before_dispatch(projection, messag
         name="test.invalid_input",
         input_projection=projection,
         output_projection=lambda response: GuardedMessage("assistant", response.text),
+        capabilities=TEXT_CHECKS,
     )
 
     async def dispatch(_request):
@@ -306,6 +309,7 @@ async def test_invalid_output_projection_fails_after_dispatch(projection, messag
         name="test.invalid_output",
         input_projection=lambda request: GuardedMessage("user", request.text),
         output_projection=projection,
+        capabilities=TEXT_CHECKS,
     )
     request = Request("question")
     response = Response("answer")
@@ -330,6 +334,7 @@ async def test_unsupported_input_payload_fails_before_dispatch():
         name="test.unsupported_input",
         input_projection=projection_raising(failure),
         output_projection=lambda response: GuardedMessage("assistant", response.text),
+        capabilities=TEXT_CHECKS,
     )
 
     async def dispatch(_request):
@@ -350,6 +355,7 @@ async def test_unsupported_output_payload_hides_provider_response():
         name="test.unsupported_output",
         input_projection=lambda request: GuardedMessage("user", request.text),
         output_projection=projection_raising(failure),
+        capabilities=TEXT_CHECKS,
     )
 
     async def dispatch(_request):
@@ -371,6 +377,7 @@ async def test_inapplicable_output_inspection_preserves_provider_response():
         name="test.inapplicable_output",
         input_projection=lambda request: GuardedMessage("user", request.text),
         output_projection=lambda _response: ContentInspectionNotApplicable(),
+        capabilities=TEXT_CHECKS,
     )
 
     async def dispatch(_request):
@@ -390,6 +397,7 @@ async def test_input_inspection_cannot_be_declared_inapplicable():
         name="test.inapplicable_input",
         input_projection=lambda _request: ContentInspectionNotApplicable(),
         output_projection=lambda response: GuardedMessage("assistant", response.text),
+        capabilities=TEXT_CHECKS,
     )
 
     async def dispatch(_request):

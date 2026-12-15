@@ -36,13 +36,13 @@ from nemoguardrails.server.experimental._content_checker import (
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
-    ContentInspectionNotApplicable,
     InspectionProjection,
     UnsupportedGuardedPayload,
 )
 from nemoguardrails.server.experimental.provider.inspection import (
     INPUT_CHECKS,
     OUTPUT_CHECKS,
+    ContentInspectionNotApplicable,
     InspectionCheck,
     InspectionView,
     RequestInspection,
@@ -182,12 +182,13 @@ async def _inspect_view(
     resolved: _ResolvedContentChecker,
     view: InspectionView,
     context: InspectionView | None = None,
-) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | None:
+) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | OperationProjectionFailed | None:
+    if not view.subjects:
+        return OperationProjectionFailed(stage, UnsupportedGuardedPayload("Missing required inspection subject."))
     for subject in view.subjects:
-        if subject.kind in resolved.policy.checks:
-            stopped = await _run_check(stage, lambda: resolved.inspect(InspectionCheck(view, subject, context)))
-            if stopped is not None:
-                return stopped
+        stopped = await _run_check(stage, lambda: resolved.inspect(InspectionCheck(view, subject, context)))
+        if stopped is not None:
+            return stopped
     return None
 
 

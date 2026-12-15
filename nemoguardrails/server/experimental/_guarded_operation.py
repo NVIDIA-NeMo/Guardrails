@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar
 
 from nemoguardrails.server.experimental.provider.inspection import (
-    TEXT_CHECKS,
     CheckKind,
+    ContentInspectionNotApplicable,
     InspectionView,
     RequestInspection,
 )
@@ -55,11 +55,6 @@ class UnsupportedGuardedRepresentation(UnsupportedGuardedPayload):
         super().__init__(message, code)
 
 
-@dataclass(frozen=True, slots=True)
-class ContentInspectionNotApplicable:
-    """Declare that one provider response does not contain guarded output."""
-
-
 class InspectionProjection(Protocol[PayloadT]):
     """Project inspection subjects from a provider-owned value."""
 
@@ -82,7 +77,7 @@ class BufferedGuardedOperation(Generic[RequestT, ResponseT]):
     name: str
     input_projection: RequestInspectionProjection[RequestT]
     output_projection: InspectionProjection[ResponseT]
-    capabilities: frozenset[CheckKind] = TEXT_CHECKS
+    capabilities: frozenset[CheckKind]
 
     def __post_init__(self) -> None:
         """Validate the operation identity and its provider projections."""

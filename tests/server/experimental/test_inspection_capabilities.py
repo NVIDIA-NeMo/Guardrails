@@ -14,10 +14,16 @@
 # limitations under the License.
 
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from nemoguardrails.server.experimental._buffered_kernel import OperationCompleted, execute_buffered_operation
+from nemoguardrails.server.experimental._buffered_kernel import (
+    InspectionStage,
+    OperationCompleted,
+    OperationProjectionFailed,
+    execute_buffered_operation,
+)
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
@@ -26,11 +32,14 @@ from nemoguardrails.server.experimental._content_checker import (
 )
 from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation
 from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
     CheckKind,
     InspectionMessage,
     InspectionSubject,
     InspectionView,
+    RequestInspection,
 )
+from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
 class RecordingChecker:
@@ -63,7 +72,9 @@ async def test_multiple_text_subjects_use_one_kernel_and_stop_at_a_block():
         tuple(InspectionMessage("assistant", text) for text in ("first", "second", "third")),
         tuple(InspectionSubject(CheckKind.OUTPUT_TEXT, (i,)) for i in range(3)),
     )
-    operation = BufferedGuardedOperation("other.text", lambda _: InspectionView((), ()), lambda _: view)
+    operation = BufferedGuardedOperation(
+        "other.text", lambda _: InspectionView((), ()), lambda _: view, capabilities=TEXT_CHECKS
+    )
 
     async def dispatch(_):
         return "original bytes"
@@ -105,3 +116,42 @@ async def test_second_provider_shape_uses_the_same_kernel():
         replace(operation, capabilities=frozenset()), checker, request, dispatch
     )
     assert isinstance(unsupported, ContentCheckerConfigurationUnsupported)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "projection", [RequestInspection(), InspectionView((InspectionMessage("user", "prompt"),), ())]
+)
+async def test_configured_input_without_a_subject_stops_before_dispatch(projection):
+    checker = RecordingChecker(frozenset({CheckKind.INPUT_TEXT}))
+    dispatch = AsyncMock()
+    operation = BufferedGuardedOperation(
+        "example.invoke",
+        lambda _: projection,
+        lambda _: GuardedMessage("assistant", "answer"),
+        capabilities=TEXT_CHECKS,
+    )
+
+    result = await execute_buffered_operation(operation, checker, object(), dispatch)
+
+    assert isinstance(result, OperationProjectionFailed)
+    assert result.stage is InspectionStage.INPUT
+    dispatch.assert_not_awaited()
+    assert checker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_configured_output_without_a_subject_requires_explicit_non_applicability():
+    checker = RecordingChecker(frozenset({CheckKind.OUTPUT_TEXT}))
+    operation = BufferedGuardedOperation(
+        "example.invoke",
+        lambda _: GuardedMessage("user", "prompt"),
+        lambda _: InspectionView((), ()),
+        capabilities=TEXT_CHECKS,
+    )
+
+    result = await execute_buffered_operation(operation, checker, object(), AsyncMock(return_value="private"))
+
+    assert isinstance(result, OperationProjectionFailed)
+    assert result.stage is InspectionStage.OUTPUT
+    assert checker.calls == []

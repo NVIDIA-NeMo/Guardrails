@@ -46,6 +46,7 @@ from nemoguardrails.server.experimental._http_kernel import (
 )
 from nemoguardrails.server.experimental._http_paths import GuardedOperationPath
 from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
     CheckKind,
     InspectionCheck,
     InspectionMessage,
@@ -252,6 +253,7 @@ async def test_input_subject_and_output_context_can_be_different():
         "example.invoke",
         lambda _: RequestInspection(input_view, CONTEXT),
         lambda _: InspectionView.text(GuardedMessage("assistant", "answer")),
+        capabilities=TEXT_CHECKS,
     )
     outcome = await execute_buffered_operation(operation, checker, object(), AsyncMock(return_value=object()))
     assert isinstance(outcome, OperationCompleted)
@@ -266,7 +268,10 @@ async def test_input_subject_does_not_implicitly_satisfy_explicitly_missing_cont
     checker = Checker(OutputContextRequirement.USER_TEXT, checks=frozenset(CheckKind))
     dispatch = AsyncMock()
     operation = BufferedGuardedOperation(
-        "example.invoke", lambda _: RequestInspection(input_view), lambda _: InspectionView((), ())
+        "example.invoke",
+        lambda _: RequestInspection(input_view),
+        lambda _: InspectionView((), ()),
+        capabilities=TEXT_CHECKS,
     )
     outcome = await execute_buffered_operation(operation, checker, object(), dispatch)
     assert isinstance(outcome, ContentCheckerConfigurationUnsupported)
