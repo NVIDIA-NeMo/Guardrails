@@ -174,7 +174,7 @@ async def detect_tool_call_regex_pattern(
             `$argument=` on the flow. Absent, the full arguments dict is checked.
 
     Returns:
-        RailOutcome with RegexDetectionResult fields in metadata (see detect_regex_pattern).
+        RailOutcome with is_match, detections, and source in metadata.
     """
     if source != "tool_call":
         raise ValueError("source must be 'tool_call'")
@@ -208,7 +208,7 @@ async def detect_tool_result_regex_pattern(
         config: The rails configuration object.
 
     Returns:
-        RailOutcome with RegexDetectionResult fields in metadata (see detect_regex_pattern).
+        RailOutcome with is_match, detections, and source in metadata.
     """
     if source != "tool_result":
         raise ValueError("source must be 'tool_result'")

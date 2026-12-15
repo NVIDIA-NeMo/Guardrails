@@ -976,7 +976,8 @@ async def test_tool_call_pattern_matches_each_string_and_the_json_text(arguments
         config=_tool_patterns_config(TOOL_PATTERNS),
     )
 
-    assert (result.is_blocked, result.metadata["detections"]) == (bool(detections), detections)
+    assert result.is_blocked is bool(detections)
+    assert result.metadata == {"is_match": bool(detections), "detections": detections, "source": "tool_call"}
 
 
 @pytest.mark.unit
@@ -1015,7 +1016,12 @@ async def test_tool_result_pattern_matches_raw_text_of_content_parts(content):
         config=_tool_patterns_config(TOOL_PATTERNS),
     )
 
-    assert (result.is_blocked, result.metadata["detections"]) == (True, [r"ssn:\s*\d{3}-\d{2}-\d{4}"])
+    assert result.is_blocked is True
+    assert result.metadata == {
+        "is_match": True,
+        "detections": [r"ssn:\s*\d{3}-\d{2}-\d{4}"],
+        "source": "tool_result",
+    }
 
 
 @pytest.mark.unit
@@ -1030,6 +1036,7 @@ async def test_tool_result_allows_content_parts_without_a_match():
     )
 
     assert result.is_blocked is False
+    assert result.metadata == {"is_match": False, "detections": [], "source": "tool_result"}
 
 
 @pytest.mark.unit
