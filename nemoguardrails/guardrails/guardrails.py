@@ -62,9 +62,15 @@ def _warn_about_what_iorails_ignores(config: RailsConfig) -> None:
     if not ignored_parts:
         return
     location = f" ({config.config_path})" if config.config_path else ""
+    if ignored_parts == [_IGNORED_CONFIG_PY]:
+        guidance = (
+            "IORails runs config.py only when a custom rail is selected. "
+            "To override a built-in action, call register_action() on the instance."
+        )
+    else:
+        guidance = _how_to_keep_ignored_parts(config)
     warn_at_caller_outside_package(
-        f"IORails ignores the following in this config{location}: {', '.join(ignored_parts)}. "
-        f"{_how_to_keep_ignored_parts(config)}",
+        f"IORails ignores the following in this config{location}: {', '.join(ignored_parts)}. {guidance}",
         UserWarning,
     )
 

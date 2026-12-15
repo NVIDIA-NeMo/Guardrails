@@ -779,7 +779,10 @@ class IORails(BaseGuardrails):
 
     @classmethod
     def unsupported_reason(cls, config: RailsConfig, llm: Optional[LLMModel] = None) -> Optional[str]:
-        """Return None if IORails can handle (config, llm), else a human-readable reason."""
+        """Return a planning incompatibility, or None if IORails can plan these rails.
+
+        Register application actions and parameters, then await startup() to verify binding.
+        """
         selection = cls._prepare_config(config, llm)
         return selection if isinstance(selection, str) else None
 

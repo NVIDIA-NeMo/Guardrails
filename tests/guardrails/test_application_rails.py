@@ -17,7 +17,6 @@
 
 import asyncio
 import pickle
-from importlib import import_module
 from textwrap import dedent
 
 import pytest
@@ -1097,44 +1096,58 @@ def test_builtin_needs_only_yaml(tmp_path, app_from_directory):
     assert app.check(message("replacement")).status == RailStatus.PASSED
 
 
-@pytest.mark.parametrize("registration", ["embedded", "config.py"])
-def test_builtin_override_reuses_shipped_manifest_and_yaml(tmp_path, app_from_directory, registration, monkeypatch):
+def test_builtin_override_on_the_instance_reuses_shipped_manifest_and_yaml(tmp_path, app_from_directory):
     write_builtin_config(tmp_path)
-    (tmp_path / "replacement_policy.py").write_text(
+    other = app_from_directory()
+    app = app_from_directory()
+
+    def replacement(source, text, denied):
+        if source == "input" and text == denied:
+            return RailOutcome.block()
+        return RailOutcome.allow()
+
+    app.register_action(replacement, name="detect_regex_pattern")
+    app.register_action_param("denied", "replacement")
+    assert app.check(message("original")).status == RailStatus.PASSED
+    assert app.check(message("replacement")).status == RailStatus.BLOCKED
+    assert other.check(message("original")).status == RailStatus.BLOCKED
+
+
+def test_iorails_skips_config_py_when_only_builtin_rails_are_selected(tmp_path):
+    write_builtin_config(tmp_path)
+    manifest(tmp_path)
+    (tmp_path / "config.py").write_text("raise AssertionError('unexpected hook import')")
+    with pytest.warns(UserWarning, match=r"config.py.*register_action"):
+        app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert app.check(message("original")).status == RailStatus.BLOCKED
+
+
+def test_llmrails_still_runs_config_py_for_builtin_overrides(tmp_path):
+    write_builtin_config(tmp_path)
+    (tmp_path / "config.py").write_text(
         dedent("""
         from nemoguardrails.actions.rail_outcome import RailOutcome
 
         def replacement(source, text, denied):
-            if source == "input" and text == denied:
-                return RailOutcome.block()
-            return RailOutcome.allow()
-    """)
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    other = app_from_directory()
-    if registration == "config.py":
-        (tmp_path / "config.py").write_text(
-            dedent("""
-            from pathlib import Path
-            from replacement_policy import replacement
+            return RailOutcome.block() if text == denied else RailOutcome.allow()
 
-            def init(app):
-                with Path(__file__).with_name("hook-calls").open("a") as log:
-                    log.write("x")
-                app.register_action(replacement, name="detect_regex_pattern")
-                app.register_action_param("denied", "replacement")
+        def init(app):
+            app.register_action(replacement, name="detect_regex_pattern")
+            app.register_action_param("denied", "replacement")
         """)
-        )
-        app = app_from_directory()
-    else:
-        app = app_from_directory()
-        app.register_action(import_module("replacement_policy").replacement, name="detect_regex_pattern")
-        app.register_action_param("denied", "replacement")
+    )
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), use_iorails=False, llm=FakeLLMModel(responses=[]))
     assert app.check(message("original")).status == RailStatus.PASSED
     assert app.check(message("replacement")).status == RailStatus.BLOCKED
-    assert other.check(message("original")).status == RailStatus.BLOCKED
-    if registration == "config.py":
-        assert (tmp_path / "hook-calls").read_text() == "x"
+
+
+def test_hook_error_identifies_unsupported_registration_method(tmp_path):
+    manifest(tmp_path)
+    write_config(tmp_path)
+    (tmp_path / "config.py").write_text("def init(app): app.register_filter(str)")
+    with pytest.raises(RuntimeError, match="config.py.*IORails.*register_filter") as error:
+        Guardrails(RailsConfig.from_path(str(tmp_path)))
+    assert isinstance(error.value.__cause__, AttributeError)
 
 
 def test_imported_action_in_configuration_directory(tmp_path, monkeypatch):

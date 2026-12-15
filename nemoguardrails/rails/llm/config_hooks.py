@@ -61,4 +61,7 @@ def initialize_config_modules(config_modules: list[tuple[ModuleType, str]], app:
             try:
                 config_module.init(app)
             except Exception as exc:
-                raise RuntimeError(f"Failed to initialize configuration module at {filepath}.") from exc
+                message = f"Failed to initialize configuration module at {filepath}."
+                if isinstance(exc, AttributeError) and exc.obj is app and exc.name and exc.name.startswith("register_"):
+                    message += f" {type(app).__name__} does not support {exc.name}(). Check the engine-specific registration API."
+                raise RuntimeError(message) from exc
