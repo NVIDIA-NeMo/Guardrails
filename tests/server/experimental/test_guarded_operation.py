@@ -53,6 +53,12 @@ def test_buffered_operation_rejects_invalid_names(name):
         )
 
 
+@pytest.mark.parametrize("capabilities", [set(TEXT_CHECKS), frozenset({"input"})])
+def test_buffered_operation_rejects_invalid_capabilities(capabilities):
+    with pytest.raises(TypeError, match="frozenset of CheckKind"):
+        BufferedGuardedOperation("test.operation", project_input, project_output, capabilities)
+
+
 @pytest.mark.parametrize("field", ["input_projection", "output_projection"])
 def test_buffered_operation_rejects_non_callable_projections(field):
     """Require both provider projection hooks to be callable."""

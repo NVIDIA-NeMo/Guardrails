@@ -153,6 +153,12 @@ def test_content_modification_is_explicitly_unsupported():
         validate_content_check_decision(ContentAllowed(replacement="modified"))
 
 
+@pytest.mark.parametrize("checks", [set(TEXT_CHECKS), frozenset({"output"})])
+def test_inspection_policy_rejects_invalid_checks(checks):
+    with pytest.raises(TypeError, match="frozenset of CheckKind"):
+        InspectionPolicy(checks)
+
+
 def test_stream_buffering_policy_is_part_of_output_inspection():
     buffering = StreamBufferingPolicy(chunk_size=2, context_size=1)
 

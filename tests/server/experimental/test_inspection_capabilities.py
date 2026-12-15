@@ -31,6 +31,7 @@ from nemoguardrails.server.experimental._inspection import InspectionStage, Oper
 from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,
     CheckKind,
+    InspectionCheck,
     InspectionContext,
     InspectionMessage,
     InspectionSubject,
@@ -86,6 +87,48 @@ async def test_multiple_text_subjects_use_one_kernel_and_stop_at_a_block():
 def test_text_subject_requires_one_nonnegative_index(index):
     with pytest.raises(ValueError, match="index"):
         InspectionSubject(CheckKind.INPUT_TEXT, index)
+
+
+@pytest.mark.parametrize("kind", ["input", "output"])
+def test_subject_requires_a_typed_check_kind(kind):
+    with pytest.raises(TypeError, match="CheckKind"):
+        InspectionSubject(kind, 0)
+
+
+def test_view_rejects_duplicate_subjects():
+    view = InspectionView.user_text("question")
+    with pytest.raises(ValueError, match="same subject twice"):
+        InspectionView(view.messages, view.subjects * 2)
+
+
+def test_view_rejects_out_of_bounds_subject():
+    messages = (InspectionMessage("user", "question"),)
+    with pytest.raises(ValueError, match="missing message"):
+        InspectionView(messages, (InspectionSubject(CheckKind.INPUT_TEXT, len(messages)),))
+
+
+def test_check_rejects_unselected_message_even_when_present():
+    view = InspectionView((InspectionMessage("user", "history"),), ())
+    with pytest.raises(ValueError, match="must belong"):
+        InspectionCheck(view, InspectionSubject(CheckKind.INPUT_TEXT, 0))
+
+
+@pytest.mark.parametrize("messages", [[InspectionMessage("user", "question")], ("question",)])
+def test_context_requires_an_immutable_sequence_of_inspection_messages(messages):
+    with pytest.raises(TypeError, match="tuple of inspection messages"):
+        InspectionContext(messages)
+
+
+@pytest.mark.parametrize(
+    "field, value, error",
+    [
+        ("input_view", InspectionContext(), "input view"),
+        ("output_context", InspectionView.user_text("question"), "InspectionContext"),
+    ],
+)
+def test_request_rejects_swapped_view_and_context(field, value, error):
+    with pytest.raises(TypeError, match=error):
+        RequestInspection(**{field: value})
 
 
 def test_view_rejects_a_subject_that_does_not_match_its_content():

@@ -104,6 +104,26 @@ def test_guarded_text_alternatives_select_one_root_model_representation(projecti
     assert target.text == "hello"
 
 
+@pytest.mark.parametrize(
+    "project, role, expected",
+    [
+        (GuardedRequestModel.project_request, "assistant", "user"),
+        (GuardedRequestModel.project_response, "user", "assistant"),
+    ],
+)
+def test_default_projection_rejects_wrong_target_role(project, role, expected):
+    class WrongRoleProjection(GuardedRequestModel):
+        content: str
+        guarded_text_location = GuardedTextLocation(
+            role=role, object_path=(), member="content", allows_replacement=False
+        )
+
+    payload = {"content": "text"}
+    projection = WrongRoleProjection.validate_payload(payload)
+    with pytest.raises(ValueError, match=f"must select {expected} text"):
+        project(projection, payload)
+
+
 def test_guarded_array_selection_requires_exactly_one_discriminator_match():
     """Array selection fails unless exactly one item matches its discriminator."""
     selection = GuardedArraySelection(match=(("type", "text"),), cardinality="exactly_one")
