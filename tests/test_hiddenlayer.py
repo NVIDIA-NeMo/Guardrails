@@ -45,6 +45,7 @@ from nemoguardrails.library.hiddenlayer.request import (
     _REQUEST_PATH,
     _RESPONSE_PATH,
 )
+from nemoguardrails.manifests import RailDirection
 from nemoguardrails.testing import RecordingHTTPClient
 from nemoguardrails.types import ToolCall, ToolCallFunction
 from tests.hiddenlayer_fixtures import (
@@ -981,15 +982,15 @@ class TestRailsConfigPrecedence:
 
 
 class TestExampleConfig:
-    def test_guardrails_selects_iorails_and_compiles_all_four_surfaces(self, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_guardrails_selects_iorails_and_compiles_all_four_surfaces(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "test-key")
 
-        rails = Guardrails(RailsConfig.from_path(str(EXAMPLE_CONFIG)), require_iorails=True)
-
-        assert rails.use_iorails_engine
-        manager = rails.rails_engine.rails_manager
-        assert {flow for _, flow in manager._rails} == {"hiddenlayer check input", "hiddenlayer check output"}
-        assert {flow for _, flow in manager._per_tool_rails} == {
-            "hiddenlayer check tool call",
-            "hiddenlayer check tool result",
-        }
+        async with Guardrails(RailsConfig.from_path(str(EXAMPLE_CONFIG)), require_iorails=True) as rails:
+            assert rails.use_iorails_engine
+            assert set(rails.rails_engine.rails_manager.bindings) == {
+                (RailDirection.INPUT, "hiddenlayer check input"),
+                (RailDirection.OUTPUT, "hiddenlayer check output"),
+                (RailDirection.TOOL_CALL, "hiddenlayer check tool call"),
+                (RailDirection.TOOL_RESULT, "hiddenlayer check tool result"),
+            }
