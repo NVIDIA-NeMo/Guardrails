@@ -34,7 +34,7 @@ from nemoguardrails.manifests.surface_reference import parse_configured_surface
 def _manifest(
     direction: RailDirection,
     name: str,
-    action: str,
+    action: str | None,
     bindings: Mapping[str, str],
     target: str | None,
     transform_target: str | None = None,
@@ -42,7 +42,7 @@ def _manifest(
     surface_name, params = parse_configured_surface(name)
     if params or surface_name != name:
         raise ValueError("A rail name must have no surrounding whitespace or flow parameters.")
-    ref = ActionRef(name=action, target=target)
+    ref = ActionRef(name=name if action is None else action, target=target)
     surface = RailSurface(
         name=name,
         direction=direction,
@@ -56,7 +56,8 @@ def _manifest(
 class Rail:
     """Declare a custom rail for a configuration directory or the rail_manifests argument.
 
-    Use name in the guardrails configuration and action in register_action().
+    Use name in the guardrails configuration. The action name defaults to the
+    exact rail name. Set action when the registered name differs.
     An optional target supplies an importable default in module:function form.
     Explicit bindings replace the default and map action parameters to request variables.
     """
@@ -65,7 +66,7 @@ class Rail:
     def input(
         name: str,
         *,
-        action: str,
+        action: str | None = None,
         bindings: Mapping[str, str] | None = None,
         target: str | None = None,
         transform_target: Literal["user_message"] | None = None,
@@ -79,7 +80,7 @@ class Rail:
     def output(
         name: str,
         *,
-        action: str,
+        action: str | None = None,
         bindings: Mapping[str, str] | None = None,
         target: str | None = None,
         transform_target: Literal["bot_message"] | None = None,
@@ -93,7 +94,7 @@ class Rail:
     def tool_call(
         name: str,
         *,
-        action: str,
+        action: str | None = None,
         bindings: Mapping[str, str] | None = None,
         target: str | None = None,
     ) -> RailManifest:
@@ -106,7 +107,7 @@ class Rail:
     def tool_result(
         name: str,
         *,
-        action: str,
+        action: str | None = None,
         bindings: Mapping[str, str] | None = None,
         target: str | None = None,
     ) -> RailManifest:

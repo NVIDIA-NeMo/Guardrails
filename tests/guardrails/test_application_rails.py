@@ -612,6 +612,29 @@ def test_input_factory_in_a_configuration_directory(tmp_path):
     assert (result.status, result.rail) == (RailStatus.BLOCKED, "limit message length")
 
 
+@pytest.mark.parametrize("factory", [Rail.input, Rail.output, Rail.tool_call, Rail.tool_result])
+def test_action_name_defaults_to_the_exact_rail_name(factory):
+    assert factory("check policy") == factory("check policy", action="check policy")
+
+
+def test_rail_and_registered_function_can_share_a_name():
+    config = RailsConfig.from_content(
+        yaml_content="rails: {input: {flows: [check_length]}}",
+        rail_manifests=[Rail.input("check_length")],
+    )
+    assert IORails.unsupported_reason(config) is None
+    app = Guardrails(config, require_iorails=True)
+    with pytest.raises(RailCompilationError, match="requires registered action 'check_length'"):
+        app.check(message("short"))
+
+    def check_length(user_message):
+        return RailOutcome.block() if len(user_message) > 5 else RailOutcome.allow()
+
+    app.register_action(check_length)
+    assert app.check(message("short")).status == RailStatus.PASSED
+    assert app.check(message("longer")).status == RailStatus.BLOCKED
+
+
 def test_input_rail_cannot_run_on_output_even_when_the_user_message_is_available():
     rail = Rail.input("limit message length", action="check_length", bindings={"text": "user_message"})
     config = RailsConfig.from_content(
