@@ -86,7 +86,7 @@ async fn schema_rejects_config_without_endpoint() {
 
     let error = initialize_error(bundle.plugins_toml(json!({"timeout_millis": 1500}))).await;
 
-    assert!(error.contains("configuration does not satisfy"), "{error}");
+    assert!(error.contains("does not satisfy"), "{error}");
     assert!(error.contains("endpoint"), "{error}");
     assert!(!list_plugin_kinds().contains(&PLUGIN_ID.to_owned()));
 }
@@ -104,7 +104,7 @@ async fn schema_rejects_unknown_field() {
     })))
     .await;
 
-    assert!(error.contains("configuration does not satisfy"), "{error}");
+    assert!(error.contains("does not satisfy"), "{error}");
     assert!(error.contains("config_id"), "{error}");
     assert!(!list_plugin_kinds().contains(&PLUGIN_ID.to_owned()));
 }
@@ -121,7 +121,7 @@ async fn schema_rejects_priority_outside_32_bits() {
     })))
     .await;
 
-    assert!(error.contains("configuration does not satisfy"), "{error}");
+    assert!(error.contains("does not satisfy"), "{error}");
     assert!(error.contains("priority"), "{error}");
     assert!(!list_plugin_kinds().contains(&PLUGIN_ID.to_owned()));
 }

@@ -434,15 +434,15 @@ langsmith==0.14.11 \
     # via
     #   langchain-core
     #   nemo-relay
-nemo-relay==1.0.0rc5 \
-    --hash=sha256:1601ffb67351a4b21ae3b423b04c980dba6b8f593efcec36b46e35739552fa08 \
-    --hash=sha256:173999f88b477a403229e0fe55dd0cc579d3f5b60a51c173a5d22b8a5e68ddd3 \
-    --hash=sha256:1f70a1d88a9012e72c8b60a51e05b338515b6cd550d124c155d381a1fe5d00ab \
-    --hash=sha256:2c5bbf2f4eace5458aefa4c9fda3a142d86c76532927b601f947ec06d0c9a58d \
-    --hash=sha256:59402417555fbc282e4e3b31ba66361c3385dac15a9a7cbd57d5baaec6c06d56 \
-    --hash=sha256:60a25a52fb5129e23e29ed1ff476db32d197ba09241ccc13cfcdaca3d83900b8 \
-    --hash=sha256:66e923e7539b4b5da9093e3044fd2ee052745c9d5429b058a1ca3577b5642ddb \
-    --hash=sha256:e9453d924996981bed14587938b70b810e042040afda1a853bc159222804ef82
+nemo-relay==1.0.0 \
+    --hash=sha256:27cedc55f2b089d9ba5c9fe8be42bc47fc600c5cfee2623de112f2d5b6b9b64a \
+    --hash=sha256:7cb8951b66b79216899d07d6d8f892e8a3b8bad130c502e75078c523d86f0ff3 \
+    --hash=sha256:852e51a38a85fdab992588cb330cf2146bfec5e1a4ecbb755a5ae1b4c1023f4a \
+    --hash=sha256:8c068bdadd3c7ab360f0724b012927fa87815b9f0e6d103e5ab957eaac77059b \
+    --hash=sha256:9a0cd9d197a9b5de137d2a1d7cf69f8b92656420138591bef146f2898e74dca5 \
+    --hash=sha256:d47444e31347e5e5e013824b2cb102d956e03966ad1868e2a0bcfd0a276fd0f4 \
+    --hash=sha256:df43c15bb26510b69b644bfa01227d2b9e846249b79a92cfcf5539bd0372ec1b \
+    --hash=sha256:f337ea717ec76bfd806f8d408a947a9e2b355901624ea349dc5918e4794e4c2f
     # via -r integration_tests/relay_plugin/requirements.in
 opentelemetry-api==1.45.1 \
     --hash=sha256:aa38ed19bcc084ba42782a73255b3582283eced7ad6dddbd6695189e69adfb75 \
