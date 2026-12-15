@@ -33,7 +33,7 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
-    ContentInspectionPolicy,
+    InspectionPolicy,
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
@@ -55,7 +55,11 @@ from nemoguardrails.server.experimental._http_kernel import (
     _request_path,
     create_http_proxy_router,
 )
-from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, ContentInspectionNotApplicable
+from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
+    CheckKind,
+    ContentInspectionNotApplicable,
+)
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
@@ -89,15 +93,11 @@ class StaticChecker:
 
     def inspection_policy(self):
         self.policy_reads += 1
-        return ContentInspectionPolicy(True, True)
+        return InspectionPolicy(TEXT_CHECKS)
 
-    async def check_input(self, check):
-        self.calls.append(("input", check))
-        return self.input_decision
-
-    async def check_output(self, check):
-        self.calls.append(("output", check))
-        return self.output_decision
+    async def inspect(self, check):
+        self.calls.append((check.kind.value, check))
+        return self.input_decision if check.kind == CheckKind.INPUT_TEXT else self.output_decision
 
 
 def project_request(request):
@@ -216,8 +216,8 @@ async def test_guarded_route_checks_content_and_preserves_provider_response(prox
     assert dispatched[0].body == body
     assert (b"x-provider-option", b"opaque") in dispatched[0].headers
     assert [call[0] for call in checker.calls] == ["input", "output"]
-    assert checker.calls[0][1].message.content == "question"
-    assert checker.calls[1][1].output_content == "answer"
+    assert checker.calls[0][1].text == "question"
+    assert checker.calls[1][1].text == "answer"
 
 
 @pytest.mark.asyncio
@@ -463,10 +463,10 @@ class PolicyChecker(StaticChecker):
 @pytest.mark.parametrize(
     ("policy", "path", "expected"),
     [
-        (ContentInspectionPolicy(True, True), "/v1/generate", [b"identity"]),
-        (ContentInspectionPolicy(True, False), "/v1/generate", [b"gzip, br"]),
-        (ContentInspectionPolicy(False, False), "/v1/generate", [b"gzip, br"]),
-        (ContentInspectionPolicy(True, True), "/v1/provider-owned", [b"gzip, br"]),
+        (InspectionPolicy(TEXT_CHECKS), "/v1/generate", [b"identity"]),
+        (InspectionPolicy(frozenset({CheckKind.INPUT_TEXT})), "/v1/generate", [b"gzip, br"]),
+        (InspectionPolicy(frozenset()), "/v1/generate", [b"gzip, br"]),
+        (InspectionPolicy(TEXT_CHECKS), "/v1/provider-owned", [b"gzip, br"]),
     ],
 )
 async def test_identity_encoding_is_requested_only_for_inspected_output(guarded_operation, policy, path, expected):

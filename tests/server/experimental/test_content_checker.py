@@ -21,17 +21,21 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
-    ContentInspectionPolicy,
-    InputContentCheck,
+    InspectionPolicy,
     InvalidContentChecker,
-    OutputContentCheck,
     StreamBufferingPolicy,
     UnsupportedContentCheckerConfiguration,
     UnsupportedContentModification,
     validate_content_check_decision,
     validate_content_checker,
 )
-from nemoguardrails.server.experimental.provider.inspection import InspectionCheck, InspectionView
+from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
+    CheckKind,
+    InspectionCheck,
+    InspectionMessage,
+    InspectionView,
+)
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
@@ -43,12 +47,9 @@ class StaticChecker:
 
     def inspection_policy(self):
         self.policy_reads += 1
-        return ContentInspectionPolicy(True, True)
+        return InspectionPolicy(TEXT_CHECKS)
 
-    async def check_input(self, check):
-        return ContentAllowed()
-
-    async def check_output(self, check):
+    async def inspect(self, check):
         return ContentAllowed()
 
 
@@ -78,13 +79,10 @@ def test_guarded_message_rejects_non_string_content(content):
 def test_output_check_preserves_source_contract():
     """Carry effective input context alongside generated output text."""
 
-    check = OutputContentCheck(
-        input_message=GuardedMessage("user", "question"),
-        output_content="answer",
-    )
-
-    assert check.input_message.content == "question"
-    assert check.output_content == "answer"
+    view = InspectionView.text(GuardedMessage("assistant", "answer"))
+    check = InspectionCheck(view, view.subjects[0], (InspectionMessage("user", "question"),))
+    assert check.context[0].content == "question"
+    assert check.text == "answer"
 
 
 def test_checker_validation_propagates_unsupported_configuration():
@@ -113,11 +111,11 @@ async def test_static_checker_is_validated_once_without_a_resolver():
 
     view = InspectionView.text(GuardedMessage("user", "question"))
     assert await validated.inspect(InspectionCheck(view, view.subjects[0])) == ContentAllowed()
-    assert validated.policy == ContentInspectionPolicy(True, True).as_inspection_policy()
+    assert validated.policy == InspectionPolicy(TEXT_CHECKS)
     assert checker.policy_reads == 1
 
 
-@pytest.mark.parametrize("missing_method", ["inspection_policy", "check_input", "check_output"])
+@pytest.mark.parametrize("missing_method", ["inspection_policy", "inspect"])
 def test_checker_validation_rejects_missing_methods(missing_method):
     """Reject objects missing any required checker operation."""
 
@@ -134,7 +132,7 @@ def test_checker_validation_rejects_unknown_policy():
     checker = StaticChecker()
     checker.inspection_policy = lambda: object()
 
-    with pytest.raises(InvalidContentChecker, match="ContentInspectionPolicy"):
+    with pytest.raises(InvalidContentChecker, match="InspectionPolicy"):
         validate_content_checker(checker)
 
 
@@ -155,18 +153,10 @@ def test_content_modification_is_explicitly_unsupported():
         validate_content_check_decision(ContentAllowed(replacement="modified"))
 
 
-def test_input_check_carries_the_guarded_message():
-    """Pass the projected provider input to the checker unchanged."""
-
-    message = GuardedMessage("user", "question")
-
-    assert InputContentCheck(message).message is message
-
-
 def test_stream_buffering_policy_is_part_of_output_inspection():
     buffering = StreamBufferingPolicy(chunk_size=2, context_size=1)
 
-    assert ContentInspectionPolicy(True, True, buffering).stream_buffering is buffering
+    assert InspectionPolicy(TEXT_CHECKS, buffering).stream_buffering is buffering
 
 
 @pytest.mark.parametrize(
@@ -183,10 +173,10 @@ def test_stream_buffering_policy_rejects_invalid_values(buffering):
 
 
 def test_stream_buffering_requires_output_inspection():
-    with pytest.raises(ValueError, match="requires output inspection"):
-        ContentInspectionPolicy(True, False, StreamBufferingPolicy(1, 0))
+    with pytest.raises(ValueError, match="requires output text inspection"):
+        InspectionPolicy(frozenset({CheckKind.INPUT_TEXT}), StreamBufferingPolicy(1, 0))
 
 
 def test_stream_buffering_must_be_a_buffering_policy():
     with pytest.raises(TypeError, match="StreamBufferingPolicy"):
-        ContentInspectionPolicy(True, True, {"chunk_size": 1})
+        InspectionPolicy(TEXT_CHECKS, {"chunk_size": 1})

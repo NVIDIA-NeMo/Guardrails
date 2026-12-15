@@ -27,6 +27,7 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentCheckFailed,
     InspectionPolicy,
     StreamBufferingPolicy,
+    validate_content_checker,
 )
 from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
@@ -98,7 +99,7 @@ async def test_replacement_checker_preserves_server_enforcement_and_transport(st
     assert forwarded[0].body == body
     assert checker.policy_reads == 1
     assert [check.kind for check in checker.calls] == [CheckKind.INPUT_TEXT, CheckKind.OUTPUT_TEXT]
-    assert checker.calls[1].context == checker.calls[0].view
+    assert checker.calls[1].context == checker.calls[0].view.messages
     if code is None:
         assert response.status_code == 200
         assert response.content == (stream_body if streaming else buffered_body)
@@ -133,7 +134,9 @@ async def test_replacement_checker_cancellation_propagates_before_dispatch():
         "example", lambda _: view, lambda _: InspectionView((), ()), capabilities=TEXT_CHECKS
     )
     task = asyncio.create_task(
-        execute_buffered_operation(operation, WaitingChecker(ContentAllowed()), object(), dispatch)
+        execute_buffered_operation(
+            operation, validate_content_checker(WaitingChecker(ContentAllowed())), object(), dispatch
+        )
     )
     try:
         await asyncio.wait_for(entered.wait(), timeout=1)
@@ -166,7 +169,7 @@ async def test_library_adapter_owns_target_selection_and_rail_translation(kind, 
         ),
         (subject,),
     )
-    context = InspectionView.text(GuardedMessage("user", "original request"))
+    context = (InspectionMessage("user", "original request"),)
     decision = await GuardrailsChecker(rails).inspect(InspectionCheck(view, subject, context))
     assert isinstance(decision, ContentAllowed)
     rails.check_async.assert_awaited_once_with(

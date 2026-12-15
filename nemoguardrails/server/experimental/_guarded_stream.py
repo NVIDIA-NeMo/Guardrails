@@ -36,7 +36,7 @@ from nemoguardrails.server.experimental._content_checker import (
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
-from nemoguardrails.server.experimental.provider.inspection import InspectionView
+from nemoguardrails.server.experimental.provider.inspection import InspectionMessage, InspectionView
 from nemoguardrails.server.experimental.provider.sse import (
     AmbiguousServerSentEvent,
     ServerSentEvent,
@@ -132,7 +132,7 @@ class StreamInspection:
     """Validate a resolved policy and its context before opening the upstream stream."""
 
     checker: _ResolvedContentChecker
-    context: InspectionView | None
+    context: tuple[InspectionMessage, ...]
 
     def __post_init__(self) -> None:
         policy = self.checker.policy

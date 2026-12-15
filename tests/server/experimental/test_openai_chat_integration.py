@@ -29,7 +29,7 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
-    ContentInspectionPolicy,
+    InspectionPolicy,
 )
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
@@ -41,6 +41,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     create_http_proxy_router,
 )
 from nemoguardrails.server.experimental.provider.errors import ProviderErrorMapping, ProviderErrorResponse
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, CheckKind
 from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
 from nemoguardrails.server.experimental.provider.transport import (
     ExactApiRevision,
@@ -69,17 +70,11 @@ class StaticChecker:
     def inspection_policy(self):
         """Enable both input and output inspection."""
         self.policy_reads += 1
-        return ContentInspectionPolicy(True, True)
+        return InspectionPolicy(TEXT_CHECKS)
 
-    async def check_input(self, check):
-        """Record an input check and return its configured outcome."""
-        self.calls.append(("input", check))
-        return self.input_decision
-
-    async def check_output(self, check):
-        """Record an output check and return its configured outcome."""
-        self.calls.append(("output", check))
-        return self.output_decision
+    async def inspect(self, check):
+        self.calls.append((check.kind.value, check))
+        return self.input_decision if check.kind == CheckKind.INPUT_TEXT else self.output_decision
 
 
 def _request_body():
@@ -129,7 +124,7 @@ def test_buffered_request_preparation_preserves_the_complete_provider_request():
 
     inspection = operation.operation.input_projection(prepared)
     assert inspection.input_view.single_text("user").content == "question"
-    assert inspection.output_context is inspection.input_view
+    assert inspection.output_context is inspection.input_view.messages
     assert operation.forward_request(prepared) is request
 
 
@@ -183,9 +178,9 @@ async def test_openai_chat_passes_checks_without_rewriting_provider_http(proxy_h
     assert dispatched[0].query == b"provider_option=opaque"
     assert (b"x-provider-option", b"preserve") in dispatched[0].headers
     assert [call[0] for call in checker.calls] == ["input", "output"]
-    assert checker.calls[0][1].message.content == "question"
-    assert checker.calls[1][1].input_message.content == "question"
-    assert checker.calls[1][1].output_content == "answer"
+    assert checker.calls[0][1].text == "question"
+    assert checker.calls[1][1].context[0].content == "question"
+    assert checker.calls[1][1].text == "answer"
 
 
 @pytest.mark.asyncio

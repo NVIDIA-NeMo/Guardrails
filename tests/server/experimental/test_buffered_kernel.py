@@ -32,13 +32,19 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
-    ContentInspectionPolicy,
+    InspectionPolicy,
+    validate_content_checker,
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
     UnsupportedGuardedPayload,
 )
-from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, ContentInspectionNotApplicable
+from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
+    CheckKind,
+    ContentInspectionNotApplicable,
+    InspectionMessage,
+)
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
@@ -63,7 +69,7 @@ class StaticChecker:
 
     def __init__(
         self,
-        policy=ContentInspectionPolicy(True, True),
+        policy=InspectionPolicy(TEXT_CHECKS),
         input_decision=ContentAllowed(),
         output_decision=ContentAllowed(),
         input_error=None,
@@ -80,14 +86,12 @@ class StaticChecker:
         self.calls.append("policy")
         return self.policy
 
-    async def check_input(self, check):
-        self.calls.append(("input", check))
-        if self.input_error is not None:
-            raise self.input_error
-        return self.input_decision
-
-    async def check_output(self, check):
-        self.calls.append(("output", check))
+    async def inspect(self, check):
+        self.calls.append((check.kind.value, check))
+        if check.kind == CheckKind.INPUT_TEXT:
+            if self.input_error is not None:
+                raise self.input_error
+            return self.input_decision
         if self.output_error is not None:
             raise self.output_error
         return self.output_decision
@@ -114,7 +118,7 @@ def operation():
 async def test_no_inspection_validates_input_and_dispatches_original_values():
     """Preserve opaque request and response values when checks are disabled."""
 
-    checker = StaticChecker(ContentInspectionPolicy(False, False))
+    checker = StaticChecker(InspectionPolicy(frozenset()))
     request = Request("question")
     response = Response("answer")
     dispatched = []
@@ -135,7 +139,7 @@ async def test_no_inspection_validates_input_and_dispatches_original_values():
         dispatched.append(value)
         return response
 
-    result = await execute_buffered_operation(operation, checker, request, dispatch)
+    result = await execute_buffered_operation(operation, validate_content_checker(checker), request, dispatch)
 
     assert result == OperationCompleted(response)
     assert result.response is response
@@ -158,36 +162,38 @@ async def test_input_and_output_checks_share_one_checker_and_context(operation):
         checker.calls.append("dispatch")
         return response
 
-    result = await execute_buffered_operation(operation, checker, request, dispatch)
+    result = await execute_buffered_operation(operation, validate_content_checker(checker), request, dispatch)
 
     assert result.response is response
     assert checker.calls[0] == "policy"
     assert checker.calls[1][0] == "input"
-    assert checker.calls[1][1].message == GuardedMessage("user", "question")
+    assert checker.calls[1][1].text == "question"
     assert checker.calls[2] == "dispatch"
     assert checker.calls[3][0] == "output"
-    assert checker.calls[3][1].input_message == GuardedMessage("user", "question")
-    assert checker.calls[3][1].output_content == "answer"
+    assert checker.calls[3][1].context == (InspectionMessage("user", "question"),)
+    assert checker.calls[3][1].text == "answer"
 
 
 @pytest.mark.asyncio
 async def test_output_only_inspection_still_projects_effective_input_context(operation):
     """Project input context when only output checking is enabled."""
 
-    checker = StaticChecker(ContentInspectionPolicy(False, True))
+    checker = StaticChecker(InspectionPolicy(frozenset({CheckKind.OUTPUT_TEXT})))
     response = Response("answer")
 
     async def dispatch(_request):
         return response
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert result.response is response
     assert [call if isinstance(call, str) else call[0] for call in checker.calls] == [
         "policy",
         "output",
     ]
-    assert checker.calls[-1][1].input_message.content == "question"
+    assert checker.calls[-1][1].context[0].content == "question"
 
 
 @pytest.mark.asyncio
@@ -203,7 +209,9 @@ async def test_input_stop_prevents_dispatch(operation, decision, outcome_type):
     async def dispatch(_request):
         pytest.fail("a stopped input must not be dispatched")
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert isinstance(result, outcome_type)
     assert result.stage is InspectionStage.INPUT
@@ -230,7 +238,9 @@ async def test_output_stop_does_not_return_provider_response(operation, decision
         dispatch_count += 1
         return response
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert isinstance(result, outcome_type)
     assert result.stage is InspectionStage.OUTPUT
@@ -247,7 +257,9 @@ async def test_input_modification_fails_before_dispatch(operation):
     async def dispatch(_request):
         pytest.fail("a modified input must not be dispatched")
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert isinstance(result, OperationModificationUnsupported)
     assert result.stage is InspectionStage.INPUT
@@ -263,7 +275,9 @@ async def test_output_modification_fails_without_returning_provider_response(ope
     async def dispatch(_request):
         return response
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert isinstance(result, OperationModificationUnsupported)
     assert result.stage is InspectionStage.OUTPUT
@@ -291,7 +305,9 @@ async def test_invalid_input_projection_fails_before_dispatch(projection, messag
         pytest.fail("an invalid projection must not be dispatched")
 
     with pytest.raises((TypeError, ValueError), match=message):
-        await execute_buffered_operation(operation, StaticChecker(), Request("question"), dispatch)
+        await execute_buffered_operation(
+            operation, validate_content_checker(StaticChecker()), Request("question"), dispatch
+        )
 
 
 @pytest.mark.asyncio
@@ -320,7 +336,7 @@ async def test_invalid_output_projection_fails_after_dispatch(projection, messag
         return response
 
     with pytest.raises((TypeError, ValueError), match=message):
-        await execute_buffered_operation(operation, StaticChecker(), request, dispatch)
+        await execute_buffered_operation(operation, validate_content_checker(StaticChecker()), request, dispatch)
 
     assert dispatched == [request]
 
@@ -340,7 +356,9 @@ async def test_unsupported_input_payload_fails_before_dispatch():
     async def dispatch(_request):
         pytest.fail("an unsupported input must not be dispatched")
 
-    result = await execute_buffered_operation(operation, StaticChecker(), Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(StaticChecker()), Request("question"), dispatch
+    )
 
     assert result == OperationProjectionFailed(InspectionStage.INPUT, failure)
 
@@ -361,7 +379,9 @@ async def test_unsupported_output_payload_hides_provider_response():
     async def dispatch(_request):
         return response
 
-    result = await execute_buffered_operation(operation, StaticChecker(), Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(StaticChecker()), Request("question"), dispatch
+    )
 
     assert result == OperationProjectionFailed(InspectionStage.OUTPUT, failure)
     assert not hasattr(result, "response")
@@ -383,7 +403,9 @@ async def test_inapplicable_output_inspection_preserves_provider_response():
     async def dispatch(_request):
         return response
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert result == OperationCompleted(response)
     assert [call if isinstance(call, str) else call[0] for call in checker.calls] == ["policy", "input"]
@@ -404,7 +426,9 @@ async def test_input_inspection_cannot_be_declared_inapplicable():
         pytest.fail("an inapplicable input must not be dispatched")
 
     with pytest.raises(TypeError, match="input projection cannot be inapplicable"):
-        await execute_buffered_operation(operation, StaticChecker(), Request("question"), dispatch)
+        await execute_buffered_operation(
+            operation, validate_content_checker(StaticChecker()), Request("question"), dispatch
+        )
 
 
 @pytest.mark.asyncio
@@ -416,7 +440,9 @@ async def test_unknown_checker_decision_fails_closed_before_dispatch(operation):
     async def dispatch(_request):
         pytest.fail("an unknown checker decision must not be dispatched")
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert isinstance(result, OperationCheckFailed)
     assert result.stage is InspectionStage.INPUT
@@ -439,7 +465,9 @@ async def test_checker_exceptions_become_stage_specific_failures(operation, stag
     async def dispatch(_request):
         return response
 
-    result = await execute_buffered_operation(operation, checker, Request("question"), dispatch)
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), Request("question"), dispatch
+    )
 
     assert isinstance(result, OperationCheckFailed)
     assert result.stage is stage

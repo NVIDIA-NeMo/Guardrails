@@ -98,20 +98,22 @@ class InspectionView:
 @dataclass(frozen=True, slots=True)
 class RequestInspection:
     input_view: InspectionView = InspectionView((), ())
-    output_context: InspectionView | None = None
+    output_context: tuple[InspectionMessage, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.input_view, InspectionView):
             raise TypeError("Request inspection requires an input view.")
-        if self.output_context is not None and not isinstance(self.output_context, InspectionView):
-            raise TypeError("Output checking context must be an inspection view or null.")
+        if not isinstance(self.output_context, tuple) or not all(
+            isinstance(m, InspectionMessage) for m in self.output_context
+        ):
+            raise TypeError("Output context must be a tuple of inspection messages.")
 
 
 @dataclass(frozen=True, slots=True)
 class InspectionCheck:
     view: InspectionView
     subject: InspectionSubject
-    context: InspectionView | None = None
+    context: tuple[InspectionMessage, ...] = ()
 
     def __post_init__(self) -> None:
         if self.subject not in self.view.subjects:

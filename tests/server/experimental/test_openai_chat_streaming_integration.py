@@ -23,12 +23,13 @@ from pydantic import model_validator
 
 from nemoguardrails.server.experimental._content_checker import (
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental._guarded_stream import StreamProcessingFailed
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
 from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, CheckKind
 from nemoguardrails.server.experimental.provider.stream import StreamBinding
 from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import (
     CHAT_COMPLETIONS_ENDPOINT,
@@ -102,7 +103,7 @@ async def test_stream_errors_honor_endpoint_codes(failure, monkeypatch):
     async def dispatch(_request):
         return StreamingHttpResponse(200, tuple(headers), source)
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, None if failure == "missing_dispatch" else dispatch) as client:
         response = await post_stream(client)
     expected = "example_request_shape" if failure == "missing_dispatch" else "example_response_shape"
@@ -138,7 +139,7 @@ async def test_transforming_projection_never_checks_different_text_then_relays_o
     async def dispatch(_request):
         return StreamingHttpResponse(200, ((b"content-type", b"text/event-stream"),), source)
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, dispatch) as client:
         response = await post_stream(client)
 
@@ -174,7 +175,7 @@ async def test_streaming_chat_uses_one_prepared_request_and_preserves_provider_s
             source,
         )
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(2, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(2, 0)))
     body = request_body()
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(
@@ -192,7 +193,7 @@ async def test_streaming_chat_uses_one_prepared_request_and_preserves_provider_s
     assert dispatched[0].query == b"provider=opaque"
     assert (b"x-provider-option", b"preserve") in dispatched[0].headers
     assert [kind for kind, _ in checker.calls] == ["input", "output", "output"]
-    assert [call.output_content for kind, call in checker.calls if kind == "output"] == [
+    assert [call.text for kind, call in checker.calls if kind == "output"] == [
         "safe streamed ",
         "provider response",
     ]
@@ -200,7 +201,7 @@ async def test_streaming_chat_uses_one_prepared_request_and_preserves_provider_s
     assert source.closed is True
     input_check = checker.calls[0][1]
     # Output checks get the message the input rail actually checked, not a re-projection.
-    assert all(call.input_message == input_check.message for kind, call in checker.calls if kind == "output")
+    assert all(call.context == input_check.view.messages for kind, call in checker.calls if kind == "output")
 
 
 @pytest.mark.asyncio
@@ -221,7 +222,7 @@ async def test_non_streaming_request_uses_the_same_operation_and_buffered_dispat
         streamed.append(request)
         raise AssertionError("a buffered request must not use streaming dispatch")
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     payload = json.loads(request_body(stream=selector))
     if selector == "omitted":
         del payload["stream"]
@@ -246,13 +247,13 @@ async def test_streaming_input_block_and_unsupported_policy_stop_before_dispatch
         raise AssertionError("a stopped request must not be dispatched")
 
     blocked = StaticChecker(
-        ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)),
+        InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)),
         input_decision=ContentBlocked("blocked", "policy"),
     )
     async with make_client(blocked, stream_dispatch) as client:
         blocked_response = await post_stream(client)
 
-    unsupported = StaticChecker(ContentInspectionPolicy(True, True))
+    unsupported = StaticChecker(InspectionPolicy(TEXT_CHECKS))
     async with make_client(unsupported, stream_dispatch) as client:
         unsupported_response = await post_stream(client)
 
@@ -272,7 +273,7 @@ async def test_missing_stream_dispatch_does_not_fall_through_to_buffered_dispatc
         buffered.append(request)
         raise AssertionError("a streaming request must not fall through to buffered dispatch")
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, buffered_dispatch=buffered_dispatch) as client:
         response = await post_stream(client)
 
@@ -289,7 +290,7 @@ async def test_unsupported_stream_request_stops_before_stream_dispatch():
         dispatched.append(request)
         raise AssertionError("an unsupported request must not be dispatched")
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(client, request_body(tools=[{"type": "function"}]))
 
@@ -310,7 +311,7 @@ async def test_streaming_output_block_hides_the_pending_provider_window():
         )
 
     checker = StaticChecker(
-        ContentInspectionPolicy(True, True, StreamBufferingPolicy(2, 0)),
+        InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(2, 0)),
         output_decisions=[ContentBlocked("blocked")],
     )
     async with make_client(checker, stream_dispatch) as client:
@@ -330,7 +331,7 @@ async def test_provider_error_event_is_preserved_without_output_check():
     async def stream_dispatch(_request):
         return StreamingHttpResponse(200, ((b"content-type", b"text/event-stream"),), Source([stream]))
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(2, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(2, 0)))
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(client)
 
@@ -346,7 +347,7 @@ async def test_streaming_provider_drift_is_hidden_in_native_error_events():
     async def stream_dispatch(_request):
         return StreamingHttpResponse(200, ((b"content-type", b"text/event-stream"),), Source([event]))
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(client)
 
@@ -367,7 +368,7 @@ async def test_streaming_provider_http_error_is_preserved_and_bounded():
             provider_body,
         )
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(client)
 
@@ -391,7 +392,7 @@ async def test_successful_non_sse_response_fails_before_headers_and_closes_sourc
     async def stream_dispatch(_request):
         return StreamingHttpResponse(200, ((b"content-type", b"application/json"),), source)
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(client)
 
@@ -409,7 +410,7 @@ async def test_stream_without_output_inspection_is_relayed_without_event_parsing
     async def stream_dispatch(_request):
         return StreamingHttpResponse(200, ((b"content-type", b"text/event-stream"),), source)
 
-    checker = StaticChecker(ContentInspectionPolicy(True, False))
+    checker = StaticChecker(InspectionPolicy(frozenset({CheckKind.INPUT_TEXT})))
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(client)
 
@@ -425,7 +426,7 @@ async def test_upstream_iterator_failure_is_encoded_after_streaming_starts():
     async def stream_dispatch(_request):
         return StreamingHttpResponse(200, ((b"content-type", b"text/event-stream"),), source)
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, stream_dispatch) as client:
         response = await post_stream(client)
 
@@ -457,7 +458,7 @@ def test_openapi_documents_chat_success_modes_that_can_be_dispatched(configure_s
     app = FastAPI()
     app.include_router(
         create_openai_chat_router(
-            checker=StaticChecker(ContentInspectionPolicy(True, True)),
+            checker=StaticChecker(InspectionPolicy(TEXT_CHECKS)),
             dispatch=dispatch,
             stream_dispatch=dispatch if configure_stream_dispatch else None,
         )
@@ -486,7 +487,7 @@ async def test_stream_requests_retain_native_route_rejections_before_dispatch(pr
     async def dispatch(_request):
         pytest.fail("a rejected streaming route must not dispatch")
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     app = FastAPI()
     app.include_router(
         create_openai_chat_router(checker=checker, dispatch=dispatch, stream_dispatch=dispatch), prefix=prefix
@@ -514,7 +515,7 @@ async def test_stream_requests_use_shared_request_framing_validation(headers):
     async def dispatch(_request):
         pytest.fail("invalid request framing must stop before dispatch")
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, stream_dispatch=dispatch) as client:
         response = await post_stream(client, headers=headers)
 
@@ -533,7 +534,7 @@ async def test_bodyless_stream_success_fails_natively_before_headers(status):
             status, ((b"content-type", b"text/event-stream"), (b"x-provider-secret", b"hidden")), source
         )
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with make_client(checker, stream_dispatch=dispatch) as client:
         response = await post_stream(client)
 

@@ -24,13 +24,14 @@ from fastapi import FastAPI
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
 from nemoguardrails.server.experimental._http_kernel import create_http_proxy_router
 from nemoguardrails.server.experimental._provider_routes import include_provider_routes
 from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_integration
 from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
@@ -78,9 +79,7 @@ async def post_stream(chunks, checker, *, failure=None):
 
 
 def checker(*, input_decision=ContentAllowed(), output_decisions=()):
-    return StaticChecker(
-        ContentInspectionPolicy(True, True, StreamBufferingPolicy(8, 0)), input_decision, output_decisions
-    )
+    return StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(8, 0)), input_decision, output_decisions)
 
 
 def good_stream():
@@ -107,8 +106,8 @@ async def test_allowed_stream_preserves_exact_bytes_and_checks_original_deltas(f
     assert response.content == wire
     assert len(dispatches) == 1 and source.closed
     assert [kind for kind, _ in inspector.calls] == ["input", "output"]
-    assert inspector.calls[0][1].message.content == "question"
-    assert inspector.calls[1][1].output_content == "answer"
+    assert inspector.calls[0][1].text == "question"
+    assert inspector.calls[1][1].text == "answer"
 
 
 @pytest.mark.asyncio

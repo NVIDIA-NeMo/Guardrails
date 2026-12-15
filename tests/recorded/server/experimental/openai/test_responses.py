@@ -22,10 +22,11 @@ from jsonschema import Draft202012Validator
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.sse import iter_sse_events
 from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_request_jsons
@@ -139,7 +140,9 @@ async def test_native_responses_preserve_policy_and_wire(
     for inspected in (True, False):
         vcr.rewind()
         checker = StaticChecker(
-            ContentInspectionPolicy(inspected, inspected, StreamBufferingPolicy(1, 0) if inspected else None)
+            InspectionPolicy(
+                TEXT_CHECKS if inspected else frozenset(), StreamBufferingPolicy(1, 0) if inspected else None
+            )
         )
         dispatches = []
         async with proxy(openai_api_key, checker, dispatches) as client:
@@ -168,7 +171,7 @@ async def test_native_provider_error_is_preserved(openai_api_key, record_mode, r
     assert_consumed_once(vcr)
     assert cassette_request_jsons(recorded_cassette_path) == [request]
     vcr.rewind()
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     dispatches = []
     async with proxy(openai_api_key, checker, dispatches) as client:
         response = await client.post("/v1/responses", json=request)
@@ -185,7 +188,7 @@ async def test_recorded_buffered_output_is_withheld_on_block(openai_api_key, vcr
     assert_consumed_once(vcr)
     text = assistant_text(upstream.json())
     vcr.rewind()
-    checker = StaticChecker(ContentInspectionPolicy(True, True), output_decisions=[ContentBlocked("blocked by test")])
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS), output_decisions=[ContentBlocked("blocked by test")])
     dispatches = []
     async with proxy(openai_api_key, checker, dispatches) as client:
         response = await client.post("/v1/responses", json=responses_request(False))
@@ -215,7 +218,7 @@ async def test_recorded_stream_releases_only_approved_prefix(
     approved_deltas = allowed_windows * chunk_size
     released_end = text_events[approved_deltas - 1][0] + 1 if approved_deltas else 0
     checker = StaticChecker(
-        ContentInspectionPolicy(True, True, StreamBufferingPolicy(chunk_size, context_size)),
+        InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(chunk_size, context_size)),
         output_decisions=[ContentAllowed()] * allowed_windows + [ContentBlocked("blocked by test")],
     )
     vcr.rewind()

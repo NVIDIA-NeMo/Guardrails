@@ -39,7 +39,10 @@ from nemoguardrails.server.experimental._streaming_http import (
     _ClosingStreamingResponse,
     execute_streaming_http,
 )
-from nemoguardrails.server.experimental.provider.inspection import InspectionMessage, InspectionView
+from nemoguardrails.server.experimental.provider.inspection import (
+    CheckKind,
+    InspectionMessage,
+)
 from nemoguardrails.server.experimental.provider.sse import ServerSentEvent, iter_sse_events
 from nemoguardrails.server.experimental.provider.stream import (
     ClassifiedStreamAdapter,
@@ -158,7 +161,7 @@ async def execute(dispatch, *, policy=StreamBufferingPolicy(1, 0), checker=None,
         REQUEST,
         dispatch=dispatch,
         checker=resolved_stream_checker(checker or Checker(), policy),
-        context=InspectionView((InspectionMessage("user", "question"),), ()),
+        context=(InspectionMessage("user", "question"),),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
         max_event_bytes=limits.get("max_event_bytes", 1024),
@@ -610,7 +613,7 @@ async def test_assistant_input_message_is_rejected_before_dispatch():
             REQUEST,
             dispatch=dispatch,
             checker=resolved_stream_checker(Checker(), StreamBufferingPolicy(1, 0)),
-            context=InspectionView((InspectionMessage("assistant", "question"),), ()),
+            context=(InspectionMessage("assistant", "question"),),
             adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
             render_outcome=render_outcome,
             max_event_bytes=1024,
@@ -711,7 +714,7 @@ async def openai_response(source, checker, policy=StreamBufferingPolicy(2, 0)):
         REQUEST,
         dispatch=dispatch,
         checker=resolved_stream_checker(checker, policy),
-        context=InspectionView((InspectionMessage("user", "question"),), ()),
+        context=(InspectionMessage("user", "question"),),
         adapter=ClassifiedStreamAdapter(STREAM_CLASSIFIER, ChatCompletionsStreamHooks()),
         render_outcome=render_openai_error,
         max_event_bytes=1024,
@@ -852,7 +855,7 @@ async def test_identity_encoding_is_requested_only_for_inspected_streams(policy,
         request,
         dispatch=dispatch,
         checker=resolved_stream_checker(Checker(), policy),
-        context=InspectionView((InspectionMessage("user", "question"),), ()),
+        context=(InspectionMessage("user", "question"),),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
         max_event_bytes=1024,
@@ -1012,7 +1015,6 @@ async def test_unsupported_dispatch_result_is_a_processing_failure():
 @pytest.mark.asyncio
 async def test_required_output_inspection_without_buffering_never_dispatches():
     from nemoguardrails.server.experimental._content_checker import InspectionPolicy, validate_content_checker
-    from nemoguardrails.server.experimental.provider.inspection import CheckKind
 
     class RequiresOutput:
         def inspection_policy(self):
@@ -1028,7 +1030,7 @@ async def test_required_output_inspection_without_buffering_never_dispatches():
         REQUEST,
         dispatch=dispatch,
         checker=validate_content_checker(RequiresOutput()),
-        context=None,
+        context=(),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
         max_event_bytes=1024,

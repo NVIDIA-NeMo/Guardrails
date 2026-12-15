@@ -22,7 +22,7 @@ from typing import Literal
 
 from fastapi import APIRouter
 
-from nemoguardrails.server.experimental._content_checker import ContentChecker, InspectionChecker
+from nemoguardrails.server.experimental._content_checker import InspectionChecker
 from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
 from nemoguardrails.server.experimental._http_kernel import (
     DEFAULT_MAX_REQUEST_BODY_BYTES,
@@ -119,7 +119,7 @@ def create_openai_chat_integration(
 
 def create_openai_chat_router(
     *,
-    checker: ContentChecker | InspectionChecker,
+    checker: InspectionChecker,
     dispatch: HttpDispatch,
     stream_dispatch: StreamingHttpDispatch | None = None,
     reserved_routes: Mapping[str, Collection[str]] | None = None,

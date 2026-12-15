@@ -147,7 +147,7 @@ def create_guarded_http_operation(
 
     def project_request(payload: GuardableProviderRequest) -> RequestInspection:
         """Select the inspection view from a prepared provider request."""
-        return RequestInspection(payload.inspection, payload.inspection)
+        return RequestInspection(payload.inspection, payload.inspection.messages)
 
     def forward_request(request: GuardableProviderRequest) -> BufferedHttpRequest:
         """Forward the original HTTP request without reserializing its body."""

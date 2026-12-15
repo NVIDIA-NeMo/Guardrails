@@ -27,7 +27,6 @@ from nemoguardrails.server.experimental._content_checker import ContentAllowed, 
 from nemoguardrails.server.experimental._guarded_stream import StreamInspection, guard_provider_stream
 from nemoguardrails.server.experimental.provider.inspection import (
     InspectionMessage,
-    InspectionView,
 )
 from nemoguardrails.server.experimental.provider.projection_policy import (
     EXTENSION,
@@ -406,7 +405,7 @@ async def guarded_events(events, chunk_size=1):
                 source(),
                 inspection=StreamInspection(
                     resolved_stream_checker(checker, StreamBufferingPolicy(chunk_size, 0)),
-                    InspectionView((InspectionMessage("user", "question"),), ()),
+                    (InspectionMessage("user", "question"),),
                 ),
                 adapter=ClassifiedStreamAdapter(STREAM_CLASSIFIER, ChatCompletionsStreamHooks()),
                 render_outcome=render_openai_error,

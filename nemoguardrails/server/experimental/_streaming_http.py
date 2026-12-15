@@ -50,7 +50,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     _request_identity_encoding,
 )
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
-from nemoguardrails.server.experimental.provider.inspection import InspectionView
+from nemoguardrails.server.experimental.provider.inspection import InspectionMessage
 from nemoguardrails.server.experimental.provider.stream import ProviderStreamAdapter
 
 
@@ -171,7 +171,7 @@ async def execute_streaming_http(
     *,
     dispatch: StreamingHttpDispatch,
     checker: _ResolvedContentChecker,
-    context: InspectionView | None,
+    context: tuple[InspectionMessage, ...],
     adapter: ProviderStreamAdapter,
     render_outcome: StreamOutcomeRenderer,
     max_event_bytes: int,

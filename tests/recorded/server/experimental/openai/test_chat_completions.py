@@ -35,10 +35,11 @@ from fastapi import FastAPI
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental._provider_transport import ProviderTransport
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
@@ -68,7 +69,7 @@ BLOCKED_ERROR = {
 
 @pytest.fixture
 def checker():
-    return StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    return StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
 
 
 @pytest.fixture(autouse=True)
@@ -178,7 +179,7 @@ async def assert_allowed_relay_is_transparent(
     assert cassette.play_count == 1
     assert cassette.all_played
     cassette.rewind()
-    uninspected_checker = StaticChecker(ContentInspectionPolicy(False, False))
+    uninspected_checker = StaticChecker(InspectionPolicy(frozenset()))
     uninspected_dispatches = []
     async with recorded_proxy(api_key, uninspected_checker, uninspected_dispatches) as client:
         uninspected_response = await client.post("/v1/chat/completions", json=request)
@@ -477,7 +478,7 @@ async def test_recorded_buffered_output_is_withheld_on_block(nvidia_inference_ke
 async def test_recorded_stream_releases_only_approved_prefix(
     nvidia_inference_key, vcr_cassette_dir, checker, allowed_windows, chunk_size, context_size
 ):
-    checker.policy = ContentInspectionPolicy(True, True, StreamBufferingPolicy(chunk_size, context_size))
+    checker.policy = InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(chunk_size, context_size))
     checker.output_decisions = [ContentAllowed()] * allowed_windows + [ContentBlocked("blocked by test")]
     provider_events = recorded_provider_response(Path(vcr_cassette_dir) / STREAMING_RECORDING)["body"]["parsed_body"]
     text_events = [
@@ -502,7 +503,7 @@ async def test_recorded_stream_releases_only_approved_prefix(
         )
         for window in range(allowed_windows + 1)
     ]
-    assert all(check.input_message.content == USER_MESSAGE for kind, check in checker.calls if kind == "output")
+    assert all(check.context[0].content == USER_MESSAGE for kind, check in checker.calls if kind == "output")
     assert response.status_code == 200
     assert response.headers["content-type"].partition(";")[0] == "text/event-stream"
     received = stream_events(response.content)

@@ -28,8 +28,8 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckerConfigurationUnsupported,
-    ContentInspectionPolicy,
     InspectionPolicy,
+    validate_content_checker,
 )
 from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation
 from nemoguardrails.server.experimental.provider.inspection import (
@@ -81,7 +81,7 @@ async def test_multiple_text_subjects_use_one_kernel_and_stop_at_a_block():
     async def dispatch(_):
         return "original bytes"
 
-    outcome = await execute_buffered_operation(operation, checker, object(), dispatch)
+    outcome = await execute_buffered_operation(operation, validate_content_checker(checker), object(), dispatch)
     assert isinstance(outcome, OperationBlocked)
     assert [check.subject.message_index for check in checker.calls] == [0, 1]
 
@@ -116,12 +116,12 @@ async def test_second_provider_shape_uses_the_same_kernel():
         assert value is request
         return response
 
-    outcome = await execute_buffered_operation(operation, checker, request, dispatch)
+    outcome = await execute_buffered_operation(operation, validate_content_checker(checker), request, dispatch)
     assert isinstance(outcome, OperationCompleted)
     assert outcome.response is response
-    assert checker.calls[0].context.messages[0].content == "weather?"
+    assert checker.calls[0].context[0].content == "weather?"
     unsupported = await execute_buffered_operation(
-        replace(operation, capabilities=frozenset()), checker, request, dispatch
+        replace(operation, capabilities=frozenset()), validate_content_checker(checker), request, dispatch
     )
     assert isinstance(unsupported, ContentCheckerConfigurationUnsupported)
 
@@ -140,7 +140,7 @@ async def test_configured_input_without_a_subject_stops_before_dispatch(projecti
         capabilities=TEXT_CHECKS,
     )
 
-    result = await execute_buffered_operation(operation, checker, object(), dispatch)
+    result = await execute_buffered_operation(operation, validate_content_checker(checker), object(), dispatch)
 
     assert isinstance(result, OperationProjectionFailed)
     assert result.stage is InspectionStage.INPUT
@@ -158,7 +158,9 @@ async def test_configured_output_without_a_subject_requires_explicit_non_applica
         capabilities=TEXT_CHECKS,
     )
 
-    result = await execute_buffered_operation(operation, checker, object(), AsyncMock(return_value="private"))
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), object(), AsyncMock(return_value="private")
+    )
 
     assert isinstance(result, OperationProjectionFailed)
     assert result.stage is InspectionStage.OUTPUT
@@ -166,8 +168,8 @@ async def test_configured_output_without_a_subject_requires_explicit_non_applica
 
 
 @pytest.mark.asyncio
-async def test_legacy_callbacks_receive_only_the_selected_text():
-    checker = StaticChecker(ContentInspectionPolicy(True, True))
+async def test_check_exposes_only_the_selected_text():
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS))
 
     def project(kind, role, text):
         return InspectionView(
@@ -175,7 +177,7 @@ async def test_legacy_callbacks_receive_only_the_selected_text():
             (InspectionSubject(kind, 1),),
         )
 
-    context = InspectionView.text(GuardedMessage("user", "context"))
+    context = (InspectionMessage("user", "context"),)
     operation = BufferedGuardedOperation(
         "example.invoke",
         lambda _: RequestInspection(project(CheckKind.INPUT_TEXT, "user", "question"), context),
@@ -183,8 +185,10 @@ async def test_legacy_callbacks_receive_only_the_selected_text():
         capabilities=TEXT_CHECKS,
     )
 
-    result = await execute_buffered_operation(operation, checker, object(), AsyncMock(return_value="original"))
+    result = await execute_buffered_operation(
+        operation, validate_content_checker(checker), object(), AsyncMock(return_value="original")
+    )
 
     assert result == OperationCompleted("original")
     assert checker.text_calls == [("input", "question"), ("output", "answer")]
-    assert checker.calls[1][1].input_message.content == "context"
+    assert checker.calls[1][1].context[0].content == "context"

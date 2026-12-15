@@ -22,15 +22,12 @@ from typing import Generic, Literal, TypeVar
 
 from nemoguardrails.server.experimental._content_checker import (
     ContentBlocked,
-    ContentChecker,
     ContentCheckerConfigurationUnsupported,
     ContentCheckFailed,
-    InspectionChecker,
     UnsupportedContentCheckerConfiguration,
     UnsupportedContentModification,
     _ResolvedContentChecker,
     validate_content_check_decision,
-    validate_content_checker,
     validate_output_context,
 )
 from nemoguardrails.server.experimental._guarded_operation import (
@@ -41,6 +38,7 @@ from nemoguardrails.server.experimental.provider.inspection import (
     CheckKind,
     ContentInspectionNotApplicable,
     InspectionCheck,
+    InspectionMessage,
     InspectionView,
     RequestInspection,
 )
@@ -102,7 +100,7 @@ class PreparedOperationInput(Generic[RequestT]):
 
     request: RequestT
     resolved: _ResolvedContentChecker
-    output_context: InspectionView | None
+    output_context: tuple[InspectionMessage, ...]
 
 
 def _validate_view(
@@ -128,7 +126,7 @@ async def inspect_view(
     stage: InspectionStage,
     resolved: _ResolvedContentChecker,
     view: InspectionView,
-    context: InspectionView | None = None,
+    context: tuple[InspectionMessage, ...] = (),
 ) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | OperationProjectionFailed | None:
     """Check each required subject in order, stopping before any rejected content is released."""
     if not view.subjects:
@@ -149,7 +147,7 @@ async def inspect_view(
 
 async def prepare_operation_input(
     operation: BufferedGuardedOperation[RequestT, ResponseT],
-    checker: ContentChecker | InspectionChecker | _ResolvedContentChecker,
+    checker: _ResolvedContentChecker,
     request: RequestT,
 ) -> (
     PreparedOperationInput[RequestT]
@@ -161,8 +159,7 @@ async def prepare_operation_input(
 ):
     """Project and inspect one operation input exactly once."""
 
-    validated = checker if isinstance(checker, _ResolvedContentChecker) else validate_content_checker(checker)
-    policy = validated.policy
+    policy = checker.policy
     missing = policy.checks - operation.capabilities
     if missing:
         return ContentCheckerConfigurationUnsupported(
@@ -177,7 +174,7 @@ async def prepare_operation_input(
             output_context = projected.output_context
         else:
             input_view = _validate_view(projected, "user")
-            output_context = input_view if isinstance(input_view, InspectionView) and input_view.messages else None
+            output_context = input_view.messages if isinstance(input_view, InspectionView) else ()
     except UnsupportedGuardedPayload as failure:
         return OperationProjectionFailed(InspectionStage.INPUT, failure)
     if isinstance(input_view, ContentInspectionNotApplicable):
@@ -189,11 +186,11 @@ async def prepare_operation_input(
         return ContentCheckerConfigurationUnsupported(failure)
 
     if policy.inspect_input:
-        stopped = await inspect_view(InspectionStage.INPUT, validated, input_view)
+        stopped = await inspect_view(InspectionStage.INPUT, checker, input_view)
         if stopped is not None:
             return stopped
 
-    return PreparedOperationInput(request, validated, output_context)
+    return PreparedOperationInput(request, checker, output_context)
 
 
 async def execute_prepared_buffered_operation(
@@ -227,7 +224,7 @@ async def execute_prepared_buffered_operation(
 
 async def execute_buffered_operation(
     operation: BufferedGuardedOperation[RequestT, ResponseT],
-    checker: ContentChecker | InspectionChecker | _ResolvedContentChecker,
+    checker: _ResolvedContentChecker,
     request: RequestT,
     dispatch: Callable[[RequestT], Awaitable[ResponseT]],
 ) -> (

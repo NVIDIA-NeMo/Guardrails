@@ -43,7 +43,9 @@ from nemoguardrails.server.experimental._guarded_stream import (
 )
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
 from nemoguardrails.server.experimental._json_payload import parse_json_object
-from nemoguardrails.server.experimental.provider.inspection import InspectionMessage, InspectionView
+from nemoguardrails.server.experimental.provider.inspection import (
+    InspectionMessage,
+)
 from nemoguardrails.server.experimental.provider.stream import (
     ClassifiedStreamAdapter,
     GuardedStreamEvent,
@@ -168,7 +170,7 @@ async def collect(source, checker, hooks, policy=StreamBufferingPolicy(1, 0), **
                 source,
                 inspection=StreamInspection(
                     resolved_stream_checker(checker, policy),
-                    InspectionView((InspectionMessage("user", "question"),), ()),
+                    (InspectionMessage("user", "question"),),
                 ),
                 adapter=ClassifiedStreamAdapter(Classifier(), hooks),
                 render_outcome=render_outcome,
@@ -241,7 +243,7 @@ async def test_keepalive_prefix_is_released_before_reading_the_next_event():
         source(),
         inspection=StreamInspection(
             resolved_stream_checker(checker, StreamBufferingPolicy(2, 0)),
-            InspectionView((InspectionMessage("user", "question"),), ()),
+            (InspectionMessage("user", "question"),),
         ),
         adapter=ClassifiedStreamAdapter(KeepaliveClassifier(), Hooks()),
         render_outcome=render_outcome,
@@ -268,7 +270,7 @@ async def test_keepalives_preserve_pending_payload_order_and_bounds(prefix):
                 source,
                 inspection=StreamInspection(
                     resolved_stream_checker(checker, StreamBufferingPolicy(2, 0)),
-                    InspectionView((InspectionMessage("user", "question"),), ()),
+                    (InspectionMessage("user", "question"),),
                 ),
                 adapter=ClassifiedStreamAdapter(KeepaliveClassifier(), Hooks()),
                 render_outcome=render_outcome,
@@ -375,7 +377,7 @@ async def test_manual_adapter_contract_mismatch_fails_closed():
                 Source([stream_event({"text": "answer"})]),
                 inspection=StreamInspection(
                     resolved_stream_checker(StaticChecker(), StreamBufferingPolicy(1, 0)),
-                    InspectionView((InspectionMessage("user", "question"),), ()),
+                    (InspectionMessage("user", "question"),),
                 ),
                 adapter=ClassifiedStreamAdapter(MismatchedClassifier(), hooks),
                 render_outcome=render_outcome,
@@ -404,7 +406,7 @@ async def test_cancelling_downstream_iteration_closes_the_upstream_source():
     stream = guard_provider_stream(
         source,
         inspection=StreamInspection(
-            resolved_stream_checker(StaticChecker(), None), InspectionView((InspectionMessage("user", "question"),), ())
+            resolved_stream_checker(StaticChecker(), None), (InspectionMessage("user", "question"),)
         ),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
@@ -475,7 +477,7 @@ async def test_rejected_arguments_raise_and_close_source(limits):
         source,
         inspection=StreamInspection(
             resolved_stream_checker(StaticChecker(), StreamBufferingPolicy(1, 0)),
-            InspectionView((InspectionMessage("user", "question"),), ()),
+            (InspectionMessage("user", "question"),),
         ),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
