@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import asyncio
+import traceback
 
 import pytest
 from pydantic import ValidationError
@@ -468,17 +469,17 @@ class TestClavataClientTransport:
         ("response", "error", "message"),
         [
             (
-                HTTPResponse(status_code=503, content=b"unavailable"),
+                HTTPResponse(status_code=503, content=b"private-payload"),
                 ClavataPluginAPIError,
                 "Clavata call failed with status code 503",
             ),
             (
-                HTTPResponse(status_code=200, content=b"not-json"),
+                HTTPResponse(status_code=200, content=b"private-payload"),
                 ClavataPluginValueError,
                 "Failed to parse Clavata response as JSON",
             ),
             (
-                HTTPResponse(status_code=200, content=b'{"unexpected":true}'),
+                HTTPResponse(status_code=200, content=b'{"echo":"private-payload"}'),
                 ClavataPluginValueError,
                 "Invalid response format from Clavata API",
             ),
@@ -487,12 +488,14 @@ class TestClavataClientTransport:
     async def test_clavata_client_preserves_response_failure_type(self, response, error, message):
         transport = RecordingHTTPClient([response])
 
-        with pytest.raises(error, match=message):
+        with pytest.raises(error, match=message) as exc:
             await ClavataClient(
                 "https://clavata.example",
                 api_key="test-key",
                 http_client=transport,
             ).create_job("hello", "policy-id")
+
+        assert "private-payload" not in "".join(traceback.format_exception(exc.value))
 
     @pytest.mark.asyncio
     async def test_clavata_client_does_not_retry_ambiguous_transport_failure(self):
