@@ -22,7 +22,10 @@ import time
 
 import torch
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from gliner import GLiNER
 
 from .models import (
@@ -133,6 +136,13 @@ async def load_model():
     except Exception as e:
         logger.error("Error loading model: %s", e)
         raise
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_without_input(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Return FastAPI's 422 body without the rejected input, which can contain the PII being scanned."""
+    errors = [{key: value for key, value in error.items() if key != "input"} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 @app.get("/v1/models", response_model=ModelsResponse)

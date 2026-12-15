@@ -93,7 +93,11 @@ flow run output rails $output_text
   $output_rails_exist = await CheckFlowDefinedAction(flow_id="output rails")
   if $output_rails_exist
     log "found output rails, checking..."
-    await output rails $output_text
-    log "output rails passed"
+    start output rails $output_text as $check
+    when $check.Finished()
+      log "output rails passed"
+    or when $check.Failed()
+      $output_rails_in_progress = False
+      abort
 
   $output_rails_in_progress = False

@@ -22,13 +22,12 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
-use nemo_relay::api::runtime::ToolExecutionNextFn;
-use nemo_relay::api::tool::{
+use nemo_relay::error::FlowError;
+use nemo_relay::middleware::ToolExecutionNextFn;
+use nemo_relay::plugin::{PluginConfig, PluginHostActivation, initialize};
+use nemo_relay::tool::{
     ToolCallExecuteParams, ToolExecutionResult, tool_call_execute, tool_conditional_execution,
 };
-use nemo_relay::error::FlowError;
-use nemo_relay::plugin::PluginConfig;
-use nemo_relay::plugin::dynamic::{PluginHostActivation, initialize};
 use serde_json::{Map, Value as Json, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -107,7 +106,7 @@ async fn failed_check_blocks_the_call_with_an_internal_error() {
         Err(FlowError::Internal(message)) => assert_eq!(
             message,
             format!(
-                "NeMo Guardrails check failed for tool call 'search': server returned HTTP 500 \
+                "Reported by plugin 'nvidia.nemo_guardrails': NeMo Guardrails check failed for tool call 'search': server returned HTTP 500 \
                  Internal Server Error (rail_failed): {RAIL_FAILED_MESSAGE} (a rail failed \
                  instead of deciding, such as a judge model that can't be reached)"
             )
@@ -177,7 +176,13 @@ async fn failed_check_logs_a_warning() {
             panic!("expected an internal error, got {error:?}");
         };
         assert_eq!(record.level, log::Level::Warn);
-        assert_eq!(record.message, *message);
+        assert_eq!(
+            *message,
+            format!(
+                "Reported by plugin 'nvidia.nemo_guardrails': {}",
+                record.message
+            )
+        );
         assert_eq!(
             Json::Object(record.fields.clone()),
             json!({

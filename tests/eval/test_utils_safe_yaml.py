@@ -25,6 +25,7 @@ from nemoguardrails.eval.utils import (
     load_dict_from_file,
     load_dict_from_path,
     save_dict_to_file,
+    update_dict_at_path,
 )
 
 
@@ -59,6 +60,23 @@ def test_load_dict_from_path_rejects_python_object_tags(tmp_path):
         load_dict_from_path(str(tmp_path))
 
     assert not sentinel.exists()
+
+
+def test_update_dict_at_path_rejects_python_object_tags(tmp_path):
+    """Updating results in a directory must reject a file with a !!python/object
+    tag without running it or rewriting the file."""
+    sentinel = tmp_path / "pwned"
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+    output_file = output_dir / "results.yaml"
+    original = f"results: []\nextra: !!python/object/apply:os.makedirs [{json.dumps(str(sentinel))}]\n"
+    output_file.write_text(original)
+
+    with pytest.raises(yaml.constructor.ConstructorError):
+        update_dict_at_path(str(output_dir), {"results": [{"id": "a"}]})
+
+    assert not sentinel.exists()
+    assert output_file.read_text() == original
 
 
 def test_load_dict_from_file_loads_benign_yaml(tmp_path):

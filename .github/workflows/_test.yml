@@ -45,12 +45,12 @@ jobs:
     runs-on: ${{ inputs.image }}
 
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python ${{ inputs.python-version }}
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ inputs.python-version }}
 
@@ -63,8 +63,10 @@ jobs:
         run: uv lock --check
 
       - name: Install dependencies
+        env:
+          UPGRADE_DEPS: ${{ inputs.upgrade-deps }}
         run: |
-          if [ "${{ inputs.upgrade-deps}}" = "true" ]; then
+          if [ "$UPGRADE_DEPS" = "true" ]; then
             uv lock --upgrade
             uv sync --locked --all-extras --group dev
           else

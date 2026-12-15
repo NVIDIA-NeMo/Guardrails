@@ -26,7 +26,7 @@ import json
 import pytest
 import pytest_asyncio
 
-from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE
+from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE
 from tests.guardrails.async_helpers import started_iorails
 from tests.guardrails.test_tool_rails_iorails import (
     StreamedToolCall,
@@ -103,7 +103,23 @@ TOOL_RESULT_PATTERN_CONFIG = {
     },
 }
 
+NULL_REGEX_CALL_CONFIG = {
+    **TOOL_CALL_PATTERN_CONFIG,
+    "rails": {**TOOL_CALL_PATTERN_CONFIG["rails"], "config": {"regex_detection": None}},
+}
+
+NULL_REGEX_RESULT_CONFIG = {
+    **TOOL_RESULT_PATTERN_CONFIG,
+    "rails": {**TOOL_RESULT_PATTERN_CONFIG["rails"], "config": {"regex_detection": None}},
+}
+
 MESSAGES = [{"role": "user", "content": "run a query"}]
+
+WHITESPACE_QUERIES = pytest.mark.parametrize(
+    "query", ["DROP\tTABLE users", "DROP\nTABLE users"], ids=["tab", "newline"]
+)
+
+CONTENT_PART_SSN = [{"type": "text", "text": "ssn:\n123-45-6789"}]
 
 
 async def _collect(stream) -> list:
@@ -132,6 +148,14 @@ class TestNonStreamingPerToolCallRegex:
     @pytest.mark.asyncio
     async def test_matching_pattern_blocked(self, call_pattern_iorails):
         _inject_json_response(call_pattern_iorails, _tool_call_payload("run_sql", '{"query": "DROP TABLE users"}'))
+        result = await call_pattern_iorails.generate_async(messages=MESSAGES)
+        assert result == {"role": "assistant", "content": REFUSAL_MESSAGE}
+
+    @pytest.mark.asyncio
+    @WHITESPACE_QUERIES
+    async def test_whitespace_in_argument_value_blocked(self, call_pattern_iorails, query):
+        """A tab or line break where the pattern has `\\s` still blocks the call."""
+        _inject_json_response(call_pattern_iorails, _tool_call_payload("run_sql", json.dumps({"query": query})))
         result = await call_pattern_iorails.generate_async(messages=MESSAGES)
         assert result == {"role": "assistant", "content": REFUSAL_MESSAGE}
 
@@ -177,6 +201,16 @@ class TestStreamingPerToolCallRegex:
         assert violations[0]["error"]["param"] == "tool_call_rails"
 
     @pytest.mark.asyncio
+    @WHITESPACE_QUERIES
+    async def test_whitespace_in_argument_value_blocks_stream(self, call_pattern_iorails, query):
+        """A streamed call with a tab or line break where the pattern has `\\s` is still blocked."""
+        _inject_sse_stream(call_pattern_iorails, _tool_call_sse_lines("run_sql", [json.dumps({"query": query})]))
+        chunks = await _collect(call_pattern_iorails.stream_async(MESSAGES))
+        violations = _stream_violation_chunks(chunks)
+        assert len(violations) == 1
+        assert violations[0]["error"]["param"] == "tool_call_rails"
+
+    @pytest.mark.asyncio
     async def test_non_matching_pattern_streams_through(self, call_pattern_iorails):
         _inject_sse_stream(call_pattern_iorails, _tool_call_sse_lines("run_sql", ['{"query": "SELECT 1"}']))
         chunks = await _collect(call_pattern_iorails.stream_async(MESSAGES))
@@ -208,7 +242,7 @@ class TestStreamingPerToolCallRegex:
         assert [call["function"]["arguments"] for call in streamed] == [json.loads(argument) for argument in arguments]
 
 
-def _tool_conversation(content: str) -> list:
+def _tool_conversation(content: str | list[dict]) -> list:
     """A run_sql call answered by a tool result carrying *content*."""
     return make_tool_conversation(result_name="run_sql", tool_name="run_sql", arguments="{}", content=content)
 
@@ -218,6 +252,14 @@ class TestNonStreamingPerToolResultRegex:
     async def test_matching_pattern_blocked_before_generation(self, result_pattern_iorails):
         forbidden_post = _inject_forbidden_transport(result_pattern_iorails)
         result = await result_pattern_iorails.generate_async(messages=_tool_conversation("ssn: 123-45-6789"))
+        assert result == {"role": "assistant", "content": REFUSAL_MESSAGE}
+        forbidden_post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_content_part_match_blocked_before_generation(self, result_pattern_iorails):
+        """A match inside a content part refuses the request before the model is called."""
+        forbidden_post = _inject_forbidden_transport(result_pattern_iorails)
+        result = await result_pattern_iorails.generate_async(messages=_tool_conversation(CONTENT_PART_SSN))
         assert result == {"role": "assistant", "content": REFUSAL_MESSAGE}
         forbidden_post.assert_not_called()
 
@@ -239,8 +281,37 @@ class TestStreamingPerToolResultRegex:
         forbidden_post.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_content_part_match_blocks_stream_before_generation(self, result_pattern_iorails):
+        """A match inside a content part blocks the stream before the model is called."""
+        forbidden_post = _inject_forbidden_transport(result_pattern_iorails)
+        chunks = await _collect(result_pattern_iorails.stream_async(_tool_conversation(CONTENT_PART_SSN)))
+        violations = _stream_violation_chunks(chunks)
+        assert len(violations) == 1
+        assert violations[0]["error"]["param"] == "tool_result_rails"
+        forbidden_post.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_non_matching_pattern_streams_through(self, result_pattern_iorails):
         _inject_sse_stream(result_pattern_iorails, _text_sse_lines("ok"))
         chunks = await _collect(result_pattern_iorails.stream_async(_tool_conversation("no sensitive data")))
         assert _stream_violation_chunks(chunks) == []
         assert "ok" in chunks
+
+
+class TestNullRegexDetection:
+    @pytest.mark.asyncio
+    async def test_tool_call_withheld(self):
+        """With `regex_detection: null`, the regex rail fails and the tool call is withheld, not allowed."""
+        async with started_iorails(NULL_REGEX_CALL_CONFIG) as engine:
+            _inject_json_response(engine, _tool_call_payload("run_sql", '{"query": "SELECT 1"}'))
+            result = await engine.generate_async(messages=MESSAGES)
+        assert result == {"role": "assistant", "content": INTERNAL_ERROR_MESSAGE}
+
+    @pytest.mark.asyncio
+    async def test_tool_result_stops_request_before_generation(self):
+        """With `regex_detection: null`, the regex rail fails and the request stops before the model is called."""
+        async with started_iorails(NULL_REGEX_RESULT_CONFIG) as engine:
+            forbidden_post = _inject_forbidden_transport(engine)
+            result = await engine.generate_async(messages=_tool_conversation("no sensitive data"))
+        assert result == {"role": "assistant", "content": INTERNAL_ERROR_MESSAGE}
+        forbidden_post.assert_not_called()

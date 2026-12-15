@@ -468,7 +468,8 @@ class TestNetworkExceptionRetry:
         assert call_count == 2
 
     @pytest.mark.asyncio
-    async def test_connect_error_retries_then_succeeds(self):
+    @pytest.mark.parametrize("error", [httpx.ConnectError, httpx.RemoteProtocolError])
+    async def test_connection_failure_retries_then_succeeds(self, error):
         client = make_client()
         call_count = 0
 
@@ -476,7 +477,7 @@ class TestNetworkExceptionRetry:
             nonlocal call_count
             call_count += 1
             if call_count < 2:
-                raise httpx.ConnectError("connection refused")
+                raise error("disconnected")
             return httpx.Response(
                 200,
                 json=ok_response(),
@@ -504,14 +505,15 @@ class TestNetworkExceptionRetry:
         assert exc_info.value.status_code == 0
 
     @pytest.mark.asyncio
-    async def test_network_error_exhausts_retries_raises_connection(self):
+    @pytest.mark.parametrize("error", [httpx.ConnectError, httpx.RemoteProtocolError])
+    async def test_network_error_exhausts_retries_raises_connection(self, error):
         client = make_client(max_retries=1)
         call_count = 0
 
         async def always_connect_err(*args, **kwargs):
             nonlocal call_count
             call_count += 1
-            raise httpx.ConnectError("unreachable")
+            raise error("unreachable")
 
         client._client = type("MockClient", (), {"post": always_connect_err})()
         with pytest.raises(LLMConnectionError) as exc_info:
@@ -546,7 +548,8 @@ class TestNetworkExceptionRetry:
         assert call_count == 1
 
     @pytest.mark.asyncio
-    async def test_stream_timeout_before_first_chunk_retries(self):
+    @pytest.mark.parametrize("error", [httpx.ConnectTimeout, httpx.RemoteProtocolError])
+    async def test_stream_interruption_before_first_chunk_retries(self, error):
         call_count = 0
 
         @asynccontextmanager
@@ -554,7 +557,7 @@ class TestNetworkExceptionRetry:
             nonlocal call_count
             call_count += 1
             if call_count < 2:
-                raise httpx.ConnectTimeout("timed out")
+                raise error("disconnected")
 
             class FakeResponse:
                 status_code = 200
@@ -580,7 +583,10 @@ class TestNetworkExceptionRetry:
         assert len(chunks) == 1
 
     @pytest.mark.asyncio
-    async def test_stream_timeout_after_first_chunk_does_not_retry(self):
+    @pytest.mark.parametrize(
+        "error,expected", [(httpx.ReadTimeout, LLMTimeoutError), (httpx.RemoteProtocolError, LLMConnectionError)]
+    )
+    async def test_stream_interruption_after_first_chunk_does_not_retry(self, error, expected):
         call_count = 0
 
         @asynccontextmanager
@@ -598,19 +604,19 @@ class TestNetworkExceptionRetry:
                 async def aiter_lines(self):
                     yield 'data: {"id":"c","choices":[{"index":0,"delta":{"content":"hi"}}]}'
                     yield ""
-                    raise httpx.ReadTimeout("mid-stream timeout")
+                    raise error("interrupted stream")
 
             yield FakeResponse()
 
         client = make_client()
         client._client = type("MockClient", (), {"stream": stream_then_timeout})()
         chunks = []
-        with pytest.raises(LLMTimeoutError) as exc_info:
+        with pytest.raises(expected) as exc_info:
             async for chunk in client.stream_chat_completion("gpt-4o", [{"role": "user", "content": "Hi"}]):
                 chunks.append(chunk)
         assert call_count == 1
         assert len(chunks) == 1
-        assert isinstance(exc_info.value.__cause__, httpx.ReadTimeout)
+        assert isinstance(exc_info.value.__cause__, error)
 
     @pytest.mark.asyncio
     async def test_stream_timeout_before_first_chunk_exhausts_retries_wrapped(self):

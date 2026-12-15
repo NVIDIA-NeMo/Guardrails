@@ -17,6 +17,7 @@
 
 import asyncio
 import importlib.util
+import inspect
 import json
 import logging
 import os
@@ -69,7 +70,6 @@ from nemoguardrails.embeddings.index import EmbeddingsIndex
 from nemoguardrails.embeddings.providers import register_embedding_provider
 from nemoguardrails.embeddings.providers.base import EmbeddingModel
 from nemoguardrails.exceptions import (
-    InvalidModelConfigurationError,
     InvalidRailsConfigurationError,
     InvalidStateError,
     RailTypeNotConfiguredError,
@@ -77,11 +77,10 @@ from nemoguardrails.exceptions import (
     StreamingNotSupportedError,
 )
 from nemoguardrails.kb.kb import KnowledgeBase
-from nemoguardrails.llm.cache import CacheInterface, LFUCache
 from nemoguardrails.llm.clients._errors import build_streaming_error_payload
-from nemoguardrails.llm.models.initializer import (
-    ModelInitializationError,
-    init_llm_model,
+from nemoguardrails.llm.models.resources import (
+    build_model_resources,
+    resolve_model_resources,
 )
 from nemoguardrails.logging.explain import ExplainInfo
 from nemoguardrails.logging.processing_log import compute_generation_log
@@ -529,6 +528,15 @@ class LLMRails(BaseGuardrails):
     def _validate_config(self):
         """Runs additional validation checks on the config."""
 
+        for section in (self.config.rails.input, self.config.rails.output):
+            for reference in section.flows:
+                name = _normalize_flow_id(reference)
+                if name in ("embedding topic check input", "embedding topic check output"):
+                    if not (_get_flow_params(reference).get("policy") or "").strip():
+                        raise InvalidRailsConfigurationError(
+                            f"Flow '{name}' is missing required parameter 'policy'; select a policy explicitly."
+                        )
+
         if self.config.colang_version == "1.0":
             existing_flows_names = set([flow.get("id") for flow in self.config.flows])
         else:
@@ -572,181 +580,44 @@ class LLMRails(BaseGuardrails):
         self._kb.init()
         await self._kb.build()
 
-    def _prepare_model_kwargs(self, model_config):
-        """
-        Prepare kwargs for model initialization, including API key from environment variable.
-
-        Args:
-            model_config: The model configuration object
-
-        Returns:
-            dict: The prepared kwargs for model initialization
-        """
-        kwargs = model_config.parameters or {}
-
-        # If the optional API Key Environment Variable is set, add it to kwargs
-        if model_config.api_key_env_var:
-            api_key = os.environ.get(model_config.api_key_env_var)
-            if api_key:
-                kwargs["api_key"] = api_key
-
-        return kwargs
-
     def _init_llms(self):
-        """
-        Initializes the right LLM engines based on the configuration.
-        There can be multiple LLM engines and types that can be specified in the config.
-        The main LLM engine is the one that will be used for all the core guardrails generations.
-        Other LLM engines can be specified for use in specific actions.
-
-        The reason we provide an option for decoupling the main LLM engine from the action LLM
-        is to allow for flexibility in using specialized LLM engines for specific actions.
-
-        Raises:
-            ModelInitializationError: If any model initialization fails
-        """
+        """Compose shared resources and bind the legacy runtime's model views."""
         from nemoguardrails._compat.langchain_kwargs import check_langchain_kwargs
         from nemoguardrails.llm.frameworks import get_default_framework
 
-        models_to_check = (
-            [model for model in self.config.models if model.type != "main"] if self.llm else self.config.models
-        )
+        plan = resolve_model_resources(self.config.models, main_model=self.llm)
+        ignored_types = {model.type for model in plan.decision_configs}
+        if self.llm is not None:
+            ignored_types.add("main")
+        models_to_check = (model for model in self.config.models if model.type not in ignored_types)
         check_langchain_kwargs(models_to_check, get_default_framework())
 
-        # If the user supplied an already-constructed LLM via the constructor we
-        # treat it as the *main* model, but **still** iterate through the
-        # configuration to load any additional models (e.g. `content_safety`).
-
-        if self.llm:
-            # If an LLM was provided via constructor, use it as the main LLM
-            # Log a warning if a main LLM is also specified in the config
-            if any(model.type == "main" for model in self.config.models):
-                log.warning(
-                    "Both an LLM was provided via constructor and a main LLM is specified in the config. "
-                    "The LLM provided via constructor will be used and the main LLM from config will be ignored."
-                )
-            self.runtime.register_action_param("llm", self.llm)
-
-        else:
-            # Otherwise, initialize the main LLM from the config
-            main_model = next((model for model in self.config.models if model.type == "main"), None)
-
-            if main_model and main_model.model:
-                kwargs = self._prepare_model_kwargs(main_model)
-                self.llm = init_llm_model(
-                    model_name=main_model.model,
-                    provider_name=main_model.engine,
-                    mode="chat",
-                    kwargs=kwargs,
-                )
-                self.runtime.register_action_param("llm", self.llm)
-
-            else:
-                log.info("No main LLM specified in the config and no LLM provided via constructor.")
-
-        llms = dict()
-
-        for llm_config in self.config.models:
-            if llm_config.type in ["embeddings", "jailbreak_detection"]:
-                continue
-
-            # If a constructor LLM is provided, skip initializing any 'main' model from config
-            if self.llm and llm_config.type == "main":
-                continue
-
-            try:
-                model_name = llm_config.model
-                if not model_name:
-                    raise InvalidModelConfigurationError(
-                        f"`model` field must be set in model configuration: {llm_config.model_dump_json()}"
-                    )
-
-                provider_name = llm_config.engine
-                kwargs = self._prepare_model_kwargs(llm_config)
-                mode = llm_config.mode
-
-                llm_model = init_llm_model(
-                    model_name=model_name,
-                    provider_name=provider_name,
-                    mode=mode,
-                    kwargs=kwargs,
-                )
-
-                # Configure the model based on its type
-                if llm_config.type == "main":
-                    # If a main LLM was already injected, skip creating another
-                    # one. Otherwise, create and register it.
-                    if not self.llm:
-                        self.llm = llm_model
-                        self.runtime.register_action_param("llm", self.llm)
-                else:
-                    model_name = f"{llm_config.type}_llm"
-                    if not hasattr(self, model_name):
-                        setattr(self, model_name, llm_model)
-                    self.runtime.register_action_param(model_name, getattr(self, model_name))
-                    # this is used for content safety and topic control
-                    llms[llm_config.type] = getattr(self, model_name)
-
-            except ModelInitializationError as e:
-                log.error("Failed to initialize model: %s", str(e))
-                raise
-            except Exception as e:
-                log.error("Unexpected error initializing model: %s", str(e))
-                raise
-
-        self.runtime.register_action_param("llms", llms)
-
-        self._initialize_model_caches()
-
-    def _create_model_cache(self, model) -> LFUCache:
-        """
-        Create cache instance for a model based on its configuration.
-
-        Args:
-            model: The model configuration object
-
-        Returns:
-            LFUCache: The cache instance
-        """
-
-        if model.cache.maxsize <= 0:
-            raise ValueError(
-                f"Invalid cache maxsize for model '{model.type}': {model.cache.maxsize}. "
-                "Capacity must be greater than 0. Skipping cache creation."
+        if self.llm is not None and any(model.type == "main" for model in self.config.models):
+            log.warning(
+                "Both an LLM was provided via constructor and a main LLM is specified in the config. "
+                "The LLM provided via constructor will be used and the main LLM from config will be ignored."
             )
 
-        stats_logging_interval = None
-        if model.cache.stats.enabled and model.cache.stats.log_interval is not None:
-            stats_logging_interval = model.cache.stats.log_interval
+        resources = build_model_resources(plan, main_mode="chat")
+        self.llm = resources.main_model
+        if self.llm is not None:
+            self.runtime.register_action_param("llm", self.llm)
+        else:
+            log.info("No main LLM specified in the config and no LLM provided via constructor.")
 
-        cache = LFUCache(
-            maxsize=model.cache.maxsize,
-            track_stats=model.cache.stats.enabled,
-            stats_logging_interval=stats_logging_interval,
-        )
-
-        log.info(f"Created cache for model '{model.type}' with maxsize {model.cache.maxsize}")
-
-        return cache
-
-    def _initialize_model_caches(self) -> None:
-        """Initialize caches for configured models."""
-        model_caches: Optional[Dict[str, CacheInterface]] = dict()
-        for model in self.config.models:
-            if model.type in ["main", "embeddings"]:
-                continue
-
-            if model.cache and model.cache.enabled:
-                cache = self._create_model_cache(model)
-                model_caches[model.type] = cache
-
-                log.info(
-                    f"Initialized model '{model.type}' with cache %s",
-                    "enabled" if cache else "disabled",
-                )
-
-        if model_caches:
-            self.runtime.register_action_param("model_caches", model_caches)
+        llms = {}
+        for model_type, model in resources.specialized_models.items():
+            model_name = f"{model_type}_llm"
+            # Configuration initialization hooks may already supply this alias.
+            if not hasattr(self, model_name):
+                setattr(self, model_name, model)
+            bound_model = getattr(self, model_name)
+            self.runtime.register_action_param(model_name, bound_model)
+            llms[model_type] = bound_model
+        self.runtime.register_action_param("llms", llms)
+        self.runtime.register_action_param("decision_models", resources.decision_models)
+        if resources.caches:
+            self.runtime.register_action_param("model_caches", resources.caches)
 
     def _get_embeddings_search_provider_instance(
         self, esp_config: Optional[EmbeddingSearchProvider] = None
@@ -1807,7 +1678,9 @@ class LLMRails(BaseGuardrails):
         messages = _normalize_messages_for_rails(messages, rails_to_run)
         options["log"] = {"activated_rails": True}
 
-        response = await self.generate_async(messages=messages, options=options)
+        # An empty state keeps the check stateless; with state=None, every call adds an
+        # entry to the never-evicted events_history_cache that later checks never reuse.
+        response = await self.generate_async(messages=messages, options=options, state={})
 
         if not isinstance(response, GenerationResponse):
             raise RuntimeError(f"Expected GenerationResponse, got {type(response).__name__}")
@@ -2021,6 +1894,17 @@ class LLMRails(BaseGuardrails):
                 if isinstance(value, str) and value.startswith("$"):
                     value = context_params.get(value[1:], value)
                 resolved_action_params[key] = value
+
+            decision_models = self.runtime.registered_action_params.get("decision_models")
+            http_client = self.runtime.registered_action_params.get("http_client")
+            if decision_models or http_client is not None:
+                fn = self.runtime.action_dispatcher.get_action(action_name)
+                if inspect.isfunction(fn) or inspect.ismethod(fn):
+                    parameters = inspect.signature(fn).parameters
+                    if decision_models and "decision_models" in parameters:
+                        resolved_action_params["decision_models"] = decision_models
+                    if http_client is not None and "http_client" in parameters:
+                        resolved_action_params["http_client"] = http_client
 
             return {
                 # TODO:: are there other context variables that need to be passed?

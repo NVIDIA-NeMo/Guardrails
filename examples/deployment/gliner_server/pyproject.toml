@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 dependencies = [
-    "fastapi>=0.100.0",
+    "fastapi>=0.110.1",
     "gliner>=0.2.0",
     "pydantic>=2.0.0",
     "torch>=2.0.0",

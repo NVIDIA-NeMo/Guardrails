@@ -15,7 +15,7 @@
 
 import json
 import logging
-from typing import List, Optional, TypedDict
+from typing import Any, List, Optional, TypedDict
 
 from nemoguardrails import RailsConfig
 from nemoguardrails.actions import action
@@ -43,8 +43,27 @@ def _regex_outcome(source: str, result: RegexDetectionResult) -> RailOutcome:
     return RailOutcome.allow(metadata=metadata)
 
 
-def _match_patterns(source: str, text: str, options: RegexDetectionOptions) -> RegexDetectionResult:
+def _string_leaves(value: Any) -> List[str]:
+    """Return every string in *value*: dict keys, dict values and list items, at any depth."""
+    leaves: List[str] = []
+    pending: List[Any] = [value]
+    # *value* has already been through json.dumps, which raises on the reference cycles this loop would never leave.
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            leaves.append(item)
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return leaves
+
+
+def _match_patterns(source: str, text: str, options: RegexDetectionOptions, value: Any = None) -> RegexDetectionResult:
     """Match *text* against a pattern group's pre-compiled patterns, logging as each miss/hit occurs.
+
+    A pattern also matches when it matches any string in *value*, the value whose JSON form is *text*.
 
     Extracted from detect_regex_pattern's own matching loop so detect_tool_call_regex_pattern
     and detect_tool_result_regex_pattern don't duplicate it. detect_regex_pattern's inline loop
@@ -59,12 +78,21 @@ def _match_patterns(source: str, text: str, options: RegexDetectionOptions) -> R
         log.debug("Empty text provided, skipping regex check.")
         return RegexDetectionResult(is_match=False, text=text, detections=[])
 
+    leaves = _string_leaves(value)
     matched: List[str] = []
     for compiled, raw_pattern in zip(compiled_patterns, options.patterns):
-        if compiled.search(text):
+        if compiled.search(text) or any(compiled.search(leaf) for leaf in leaves):
             log.info("Regex pattern matched: %s", raw_pattern)
             matched.append(raw_pattern)
     return RegexDetectionResult(is_match=bool(matched), text=text, detections=matched)
+
+
+def _tool_pattern_group(config: RailsConfig, source: str, tool_name: str) -> Optional[RegexDetectionOptions]:
+    """Return *tool_name*'s patterns under *source*, or None if it has none; raise if regex_detection is null."""
+    regex_config = config.rails.config.regex_detection
+    if regex_config is None:
+        raise ValueError("rails.config.regex_detection is null, so a regex tool rail has no patterns to check")
+    return getattr(regex_config, source).get(tool_name)
 
 
 @action(is_system_action=True)
@@ -151,15 +179,15 @@ async def detect_tool_call_regex_pattern(
         raise ValueError("source must be 'tool_call'")
 
     tool_name = tool_call.function.name or tool_call.type
-    text = json.dumps(scope_arguments(tool_call.function.arguments, argument_name))
+    arguments = scope_arguments(tool_call.function.arguments, argument_name)
+    text = json.dumps(arguments)
 
-    regex_config = config.rails.config.regex_detection
-    options = getattr(regex_config, source).get(tool_name)
+    options = _tool_pattern_group(config, source, tool_name)
     if options is None:
         log.debug("No regex patterns configured for tool %r under source: %s", tool_name, source)
         return _regex_outcome(source, RegexDetectionResult(is_match=False, text=text, detections=[]))
 
-    return _regex_outcome(source, _match_patterns(source, text, options))
+    return _regex_outcome(source, _match_patterns(source, text, options, arguments))
 
 
 @action(is_system_action=True)
@@ -188,10 +216,10 @@ async def detect_tool_result_regex_pattern(
     content = tool_result.content
     text = content if isinstance(content, str) else json.dumps(content)
 
-    regex_config = config.rails.config.regex_detection
-    options = getattr(regex_config, source).get(tool_name)
+    options = _tool_pattern_group(config, source, tool_name)
     if options is None:
         log.debug("No regex patterns configured for tool %r under source: %s", tool_name, source)
         return _regex_outcome(source, RegexDetectionResult(is_match=False, text=text, detections=[]))
 
-    return _regex_outcome(source, _match_patterns(source, text, options))
+    structured = None if isinstance(content, str) else content
+    return _regex_outcome(source, _match_patterns(source, text, options, structured))
