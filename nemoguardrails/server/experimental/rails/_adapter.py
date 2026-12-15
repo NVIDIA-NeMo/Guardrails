@@ -56,6 +56,8 @@ def _rail_is_configured(rails: _LegacyGuardrails, rail_type: RailType) -> bool:
 
 
 def _decision(result: RailsResult) -> ContentCheckDecision:
+    if result.failed:
+        return ContentCheckFailed("The Guardrails check failed.")
     if result.status == RailStatus.BLOCKED:
         return ContentBlocked(message=result.content, rule=result.rail)
     if result.status == RailStatus.MODIFIED:
