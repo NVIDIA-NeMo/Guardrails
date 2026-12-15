@@ -111,10 +111,10 @@ async def detect_regex_pattern(
         config: The rails configuration object.
 
     Returns:
-        RailOutcome with RegexDetectionResult fields in metadata:
+        RailOutcome with the following metadata fields:
             - is_match (bool): Whether any pattern matched.
-            - text (str): The original text that was checked.
             - detections (List[str]): List of pattern strings that matched.
+            - source (str): The source of the checked text.
     """
     if source not in ("input", "output", "retrieval"):
         raise ValueError("source must be one of 'input', 'output', or 'retrieval'")
