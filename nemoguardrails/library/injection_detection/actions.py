@@ -183,7 +183,7 @@ def _load_rules(
         or None if no rule names are provided.
 
     Raises:
-        yara.SyntaxError: If there is a syntax error in the YARA rules.
+        ValueError: If the YARA rules fail to compile.
         ImportError: If the yara module is not installed.
     """
 
@@ -343,14 +343,14 @@ async def injection_detection(text: str, config: RailsConfig) -> RailOutcome:
         config (RailsConfig): The Rails configuration object containing injection detection settings.
 
     Returns:
-        RailOutcome with InjectionDetectionResult fields in metadata:
+        RailOutcome with the following metadata fields:
             - is_injection (bool): Whether an injection was detected. True if any injection is detected,
                             False if no injection is detected.
-            - text (str): The sanitized or original text
             - detections (List[str]): List of matched rule names if any injection is detected
+            - action (str): The configured action applied to the result
 
     Raises:
-        ValueError: If the `action` parameter in the configuration is invalid.
+        ValueError: If the configuration is invalid or the YARA rules fail to compile.
         NotImplementedError: If an unsupported action is encountered.
         ImportError: If the yara module is not installed.
     """
