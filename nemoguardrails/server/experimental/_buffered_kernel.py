@@ -21,7 +21,6 @@ from enum import Enum
 from typing import Generic, Literal, TypeVar
 
 from nemoguardrails.server.experimental._content_checker import (
-    ContentAllowed,
     ContentBlocked,
     ContentChecker,
     ContentCheckerConfigurationUnsupported,
@@ -125,56 +124,26 @@ def _validate_view(
     return message
 
 
-def _stopped_operation(
-    stage: InspectionStage,
-    decision: object,
-) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | None:
-    """Convert a checker decision into an operation outcome."""
-
-    try:
-        validated = validate_content_check_decision(decision)
-    except UnsupportedContentModification as failure:
-        return OperationModificationUnsupported(stage, failure)
-    except Exception as failure:
-        return OperationCheckFailed(
-            stage,
-            ContentCheckFailed("The content checker returned an unsupported decision.", failure),
-        )
-    if isinstance(validated, ContentAllowed):
-        return None
-    if isinstance(validated, ContentBlocked):
-        return OperationBlocked(stage, validated)
-    return OperationCheckFailed(stage, validated)
-
-
-async def _run_check(
-    stage: InspectionStage,
-    check: Callable[[], Awaitable[object]],
-) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | None:
-    """Run one checker call and convert errors into failure outcomes."""
-
-    try:
-        decision = await check()
-    except Exception as failure:
-        return OperationCheckFailed(
-            stage,
-            ContentCheckFailed(f"The {stage.value} content check failed.", failure),
-        )
-    return _stopped_operation(stage, decision)
-
-
-async def _inspect_view(
+async def inspect_view(
     stage: InspectionStage,
     resolved: _ResolvedContentChecker,
     view: InspectionView,
     context: InspectionView | None = None,
 ) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | OperationProjectionFailed | None:
+    """Check each required subject in order, stopping before any rejected content is released."""
     if not view.subjects:
         return OperationProjectionFailed(stage, UnsupportedGuardedPayload("Missing required inspection subject."))
     for subject in view.subjects:
-        stopped = await _run_check(stage, lambda: resolved.inspect(InspectionCheck(view, subject, context)))
-        if stopped is not None:
-            return stopped
+        try:
+            decision = validate_content_check_decision(await resolved.inspect(InspectionCheck(view, subject, context)))
+        except UnsupportedContentModification as failure:
+            return OperationModificationUnsupported(stage, failure)
+        except Exception as failure:
+            return OperationCheckFailed(stage, ContentCheckFailed(f"The {stage.value} content check failed.", failure))
+        if isinstance(decision, ContentBlocked):
+            return OperationBlocked(stage, decision)
+        if isinstance(decision, ContentCheckFailed):
+            return OperationCheckFailed(stage, decision)
     return None
 
 
@@ -220,7 +189,7 @@ async def prepare_operation_input(
         return ContentCheckerConfigurationUnsupported(failure)
 
     if policy.inspect_input:
-        stopped = await _inspect_view(InspectionStage.INPUT, validated, input_view)
+        stopped = await inspect_view(InspectionStage.INPUT, validated, input_view)
         if stopped is not None:
             return stopped
 
@@ -249,7 +218,7 @@ async def execute_prepared_buffered_operation(
             return OperationProjectionFailed(InspectionStage.OUTPUT, failure)
         if isinstance(output_view, ContentInspectionNotApplicable):
             return OperationCompleted(response)
-        stopped = await _inspect_view(InspectionStage.OUTPUT, prepared.resolved, output_view, prepared.output_context)
+        stopped = await inspect_view(InspectionStage.OUTPUT, prepared.resolved, output_view, prepared.output_context)
         if stopped is not None:
             return stopped
 

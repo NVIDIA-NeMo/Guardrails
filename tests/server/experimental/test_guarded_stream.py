@@ -31,6 +31,7 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentBlocked,
     ContentCheckFailed,
     StreamBufferingPolicy,
+    UnsupportedContentModification,
 )
 from nemoguardrails.server.experimental._guarded_stream import (
     StreamProcessingFailed,
@@ -310,10 +311,11 @@ async def test_stream_check_failure_is_distinct_from_provider_drift(decision):
 
 
 @pytest.mark.asyncio
-async def test_stream_replacement_is_rejected_without_releasing_pending_text():
+@pytest.mark.parametrize("decision", [ContentAllowed(replacement="changed"), UnsupportedContentModification("changed")])
+async def test_stream_replacement_is_rejected_without_releasing_pending_text(decision):
     event = stream_event({"text": "answer"})
 
-    result = await collect(Source([event]), StaticChecker([ContentAllowed(replacement="changed")]), Hooks())
+    result = await collect(Source([event]), StaticChecker([decision]), Hooks())
 
     assert event not in result
     assert b'"code": "modification_unsupported"' in result

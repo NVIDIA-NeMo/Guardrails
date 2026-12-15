@@ -252,31 +252,28 @@ ContentCheckerResolver: TypeAlias = Callable[
 class _ResolvedContentChecker:
     """Bind one checker to the policy validated for its execution."""
 
-    checker: ContentChecker | InspectionChecker
     policy: InspectionPolicy
     inspect: Callable[[InspectionCheck], Awaitable[ContentCheckDecision]]
 
 
-def prepare_stream_context(
+def prepare_stream_checker(
     checker: ContentChecker | _ResolvedContentChecker,
     context: GuardedMessage | InspectionView | None,
-    *,
-    inspecting: bool,
-) -> InspectionView | None:
+    streaming_policy: StreamBufferingPolicy | None,
+) -> tuple[_ResolvedContentChecker, InspectionView | None]:
+    """Adapt direct stream callbacks using the caller's explicit buffering policy."""
+    if not isinstance(checker, _ResolvedContentChecker):
+        policy = ContentInspectionPolicy(False, streaming_policy is not None, streaming_policy)
+        checker = _ResolvedContentChecker(policy.as_inspection_policy(), TextCheckerAdapter(checker).inspect)
     if isinstance(context, GuardedMessage):
         if context.role != "user":
             raise ValueError("A guarded stream requires a user input message.")
         context = InspectionView.text(context)
     if context is not None and not isinstance(context, InspectionView):
         raise TypeError("Stream checking context must be an inspection view or null.")
-    if inspecting:
-        requirement = (
-            checker.policy.output_context
-            if isinstance(checker, _ResolvedContentChecker)
-            else OutputContextRequirement.SINGLE_USER_TEXT
-        )
-        validate_output_context(requirement, context)
-    return context
+    if streaming_policy is not None:
+        validate_output_context(checker.policy.output_context, context)
+    return checker, context
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,19 +294,17 @@ def validate_content_checker(checker: object) -> _ResolvedContentChecker:
     if not callable(getattr(checker, "inspection_policy", None)):
         raise InvalidContentChecker("The content checker must define callable inspection_policy().")
     policy = cast(ContentChecker | InspectionChecker, checker).inspection_policy()
-    structured = isinstance(policy, InspectionPolicy)
-    methods = ("inspection_policy", "inspect") if structured else ("inspection_policy", "check_input", "check_output")
-    for method_name in methods:
+    if isinstance(policy, InspectionPolicy):
+        if not callable(getattr(checker, "inspect", None)):
+            raise InvalidContentChecker("The content checker must define callable inspect().")
+        return _ResolvedContentChecker(policy, cast(InspectionChecker, checker).inspect)
+    if not isinstance(policy, ContentInspectionPolicy):
+        raise InvalidContentChecker("The content checker must return a ContentInspectionPolicy or InspectionPolicy.")
+    for method_name in ("check_input", "check_output"):
         if not callable(getattr(checker, method_name, None)):
             raise InvalidContentChecker(f"The content checker must define callable {method_name}().")
-    if isinstance(policy, InspectionPolicy):
-        inspector = cast(InspectionChecker, checker)
-        return _ResolvedContentChecker(inspector, policy, inspector.inspect)
-    validated = cast(ContentChecker, checker)
-    text_policy = policy
-    if not isinstance(text_policy, ContentInspectionPolicy):
-        raise InvalidContentChecker("The content checker must return a ContentInspectionPolicy.")
-    return _ResolvedContentChecker(validated, text_policy.as_inspection_policy(), TextCheckerAdapter(validated).inspect)
+    adapter = TextCheckerAdapter(cast(ContentChecker, checker))
+    return _ResolvedContentChecker(policy.as_inspection_policy(), adapter.inspect)
 
 
 def validate_content_check_decision(decision: object) -> ContentCheckDecision:

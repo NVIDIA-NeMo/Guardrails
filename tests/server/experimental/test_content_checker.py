@@ -31,6 +31,7 @@ from nemoguardrails.server.experimental._content_checker import (
     validate_content_check_decision,
     validate_content_checker,
 )
+from nemoguardrails.server.experimental.provider.inspection import InspectionCheck, InspectionView
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
@@ -102,14 +103,16 @@ def test_checker_validation_propagates_unsupported_configuration():
     assert isinstance(failure.value, ValueError)
 
 
-def test_static_checker_is_validated_once_without_a_resolver():
+@pytest.mark.asyncio
+async def test_static_checker_is_validated_once_without_a_resolver():
     """Bind a statically supplied checker to one captured policy."""
 
     checker = StaticChecker()
 
     validated = validate_content_checker(checker)
 
-    assert validated.checker is checker
+    view = InspectionView.text(GuardedMessage("user", "question"))
+    assert await validated.inspect(InspectionCheck(view, view.subjects[0])) == ContentAllowed()
     assert validated.policy == ContentInspectionPolicy(True, True).as_inspection_policy()
     assert checker.policy_reads == 1
 

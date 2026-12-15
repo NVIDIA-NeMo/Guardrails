@@ -28,7 +28,7 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentChecker,
     StreamBufferingPolicy,
     _ResolvedContentChecker,
-    prepare_stream_context,
+    prepare_stream_checker,
 )
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._guarded_stream import (
@@ -186,7 +186,7 @@ async def execute_streaming_http(
 
     if any(type(limit) is not int or limit <= 0 for limit in (max_event_bytes, max_pending_bytes)):
         raise ValueError("Streaming HTTP byte limits must be positive.")
-    context = prepare_stream_context(checker, input_message, inspecting=streaming_policy is not None)
+    checker, context = prepare_stream_checker(checker, input_message, streaming_policy)
     if streaming_policy is not None:
         try:
             validate_streaming_policy(streaming_policy)

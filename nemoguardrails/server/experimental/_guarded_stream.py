@@ -25,23 +25,19 @@ from nemoguardrails.server.experimental._buffered_kernel import (
     OperationCheckFailed,
     OperationModificationUnsupported,
     OperationProjectionFailed,
+    inspect_view,
 )
 from nemoguardrails.server.experimental._content_checker import (
-    ContentAllowed,
-    ContentBlocked,
     ContentChecker,
     ContentCheckFailed,
-    OutputContentCheck,
     StreamBufferingPolicy,
-    UnsupportedContentModification,
     _ResolvedContentChecker,
-    prepare_stream_context,
-    validate_content_check_decision,
+    prepare_stream_checker,
 )
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
-from nemoguardrails.server.experimental.provider.inspection import InspectionCheck, InspectionView
+from nemoguardrails.server.experimental.provider.inspection import InspectionView
 from nemoguardrails.server.experimental.provider.sse import (
     AmbiguousServerSentEvent,
     ServerSentEvent,
@@ -238,7 +234,7 @@ async def guard_provider_stream(
     """
 
     try:
-        context = prepare_stream_context(checker, input_message, inspecting=streaming_policy is not None)
+        checker, context = prepare_stream_checker(checker, input_message, streaming_policy)
         if any(type(limit) is not int or limit <= 0 for limit in (max_event_bytes, max_pending_bytes)):
             raise ValueError("Stream byte limits must be positive.")
     except (TypeError, ValueError):
@@ -306,32 +302,13 @@ async def guard_provider_stream(
                 continue
             checked_events = _take_checked_events(pending, window.release_count)
             pending_bytes -= sum(len(event.raw) for event in checked_events)
-            try:
-                output_content = "".join(window.processing)
-                if isinstance(checker, _ResolvedContentChecker):
-                    view = InspectionView.text(GuardedMessage("assistant", output_content))
-                    result = await checker.inspect(InspectionCheck(view, view.subjects[0], context))
-                else:
-                    assert context is not None
-                    result = await checker.check_output(OutputContentCheck(context.single_text("user"), output_content))
-                decision = validate_content_check_decision(result)
-            except UnsupportedContentModification as failure:
-                outcome: StreamOutcome = OperationModificationUnsupported(InspectionStage.OUTPUT, failure)
-            except Exception as failure:
-                outcome = OperationCheckFailed(
-                    InspectionStage.OUTPUT,
-                    ContentCheckFailed("The output content check failed.", failure),
-                )
-            else:
-                if isinstance(decision, ContentAllowed):
-                    for event in checked_events:
-                        yield event.raw
-                    continue
-                if isinstance(decision, ContentBlocked):
-                    outcome = OperationBlocked(InspectionStage.OUTPUT, decision)
-                else:
-                    outcome = OperationCheckFailed(InspectionStage.OUTPUT, decision)
-            for chunk in _encoded_outcome(outcome, adapter=adapter, render_outcome=render_outcome):
+            view = InspectionView.text(GuardedMessage("assistant", "".join(window.processing)))
+            stopped = await inspect_view(InspectionStage.OUTPUT, checker, view, context)
+            if stopped is None:
+                for event in checked_events:
+                    yield event.raw
+                continue
+            for chunk in _encoded_outcome(stopped, adapter=adapter, render_outcome=render_outcome):
                 yield chunk
             return
 
