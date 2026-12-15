@@ -23,12 +23,6 @@ import pytest_asyncio
 from fastapi import FastAPI
 from starlette.requests import Request
 
-from nemoguardrails.server.experimental._buffered_kernel import (
-    OperationBlocked,
-    OperationCheckFailed,
-    OperationModificationUnsupported,
-    OperationProjectionFailed,
-)
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
@@ -54,6 +48,12 @@ from nemoguardrails.server.experimental._http_kernel import (
     _render_response,
     _request_path,
     create_http_proxy_router,
+)
+from nemoguardrails.server.experimental._inspection import (
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
 )
 from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,

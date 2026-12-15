@@ -46,7 +46,7 @@ dependencies. Interfaces describe dependencies, not extra runtime services.
 flowchart TB
     Decl["Provider declarations: projections, endpoints, stream binding, errors"]
     Pipeline["Guarded HTTP pipeline: buffered and streaming execution"]
-    Checker{{"ContentChecker protocol"}}
+    Checker{{"InspectionChecker protocol"}}
     Adapter["Rails adapter"]
     Library["NVIDIA NeMo Guardrails library"]
     Dispatch{{"Injected HTTP dispatch callable"}}
@@ -54,9 +54,9 @@ flowchart TB
     Client["Shared HTTPX client and outbound transport"]
     Pass["Pass-through router"]
     Decl -.->|"Bind projection, event, and error behavior"| Pipeline
-    Pipeline -.->|"Requires checker methods"| Checker
+    Pipeline -.->|"Uses resolved inspection policy"| Checker
     Adapter -.->|"Implements"| Checker
-    Pipeline -->|"Invoke input/output checks"| Adapter
+    Pipeline -->|"Invoke inspect for each target"| Adapter
     Adapter -->|"Call check_async"| Library
     Pipeline -->|"Invoke supplied dispatch"| Dispatch
     Transport -.->|"Supplies bound dispatch methods"| Dispatch
@@ -64,11 +64,15 @@ flowchart TB
     Transport -->|"Build and send outbound request"| Client
 ```
 
-The execution kernels receive a checker and dispatch callable instead of
-importing a provider implementation or constructing the Rails engine. Route
-assembly supplies those dependencies. Provider declarations carry the API
-semantics; reusable kernels control check outcomes and byte release. This lets
-tests exercise execution with deterministic checkers and dispatch functions.
+The HTTP layer resolves the checker policy when it registers a static checker
+or selects a checker for a request. Before dispatch, the gateway verifies that
+the provider supports every configured check and supplies the required output
+context. A request can provide context for output checks independently of the
+text selected for input checks.
+
+Buffered responses and stream windows use the same resolved checker and
+decision handling. If output checks are enabled, the gateway rejects a stream
+without a supported buffering policy before it contacts the provider.
 
 The HTTP proxy layer uses `ProviderTransport` to adapt outbound requests and apply
 forwarding and representation rules. The HTTPX transport performs the final
@@ -86,7 +90,7 @@ the private interfaces used to implement it:
 | Explicit `ProviderIntegration` declarations | Compose reviewed endpoints through Python using the factory's direct mode. |
 | `config_resolver` | Select one registered Rails ID from trusted context. It does not return a path or load configuration. |
 | `http_transport_factory` | Supply a new application-wide HTTPX transport for each lifespan. The runtime closes the returned transport; a custom transport owns any child transports it creates. |
-| Private `ContentChecker` and dispatch interfaces | Maintainer boundaries used by execution and its tests. The application factory does not expose a custom-checker plugin argument. |
+| Private `InspectionChecker` and dispatch interfaces | Maintainer boundaries used by execution and its tests. The application factory does not expose a custom-checker plugin argument. |
 
 Use the [Python integration guide](/run-guardrailed-inference/using-gateway/python-integration) for supported
 composition examples and the [transport reference](/run-guardrailed-inference/using-gateway/advanced/http-transport)

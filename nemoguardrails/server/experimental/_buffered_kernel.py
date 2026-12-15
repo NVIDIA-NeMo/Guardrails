@@ -17,27 +17,29 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from enum import Enum
 from typing import Generic, TypeVar
 
 from nemoguardrails.server.experimental._content_checker import (
-    ContentBlocked,
     ContentCheckerConfigurationUnsupported,
-    ContentCheckFailed,
     UnsupportedContentCheckerConfiguration,
-    UnsupportedContentModification,
     _ResolvedContentChecker,
-    validate_content_check_decision,
     validate_output_context,
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
     UnsupportedGuardedPayload,
 )
+from nemoguardrails.server.experimental._inspection import (
+    InspectionStage,
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
+    inspect_view,
+)
 from nemoguardrails.server.experimental.provider.inspection import (
     CheckKind,
     ContentInspectionNotApplicable,
-    InspectionCheck,
     InspectionMessage,
     InspectionView,
     RequestInspection,
@@ -45,13 +47,6 @@ from nemoguardrails.server.experimental.provider.inspection import (
 
 RequestT = TypeVar("RequestT")
 ResponseT = TypeVar("ResponseT")
-
-
-class InspectionStage(str, Enum):
-    """Identify whether an operation stopped during input or output checking."""
-
-    INPUT = "input"
-    OUTPUT = "output"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,67 +57,12 @@ class OperationCompleted(Generic[ResponseT]):
 
 
 @dataclass(frozen=True, slots=True)
-class OperationBlocked:
-    """Stop an operation when a content check blocks it."""
-
-    stage: InspectionStage
-    decision: ContentBlocked
-
-
-@dataclass(frozen=True, slots=True)
-class OperationCheckFailed:
-    """Stop an operation when one required check cannot decide."""
-
-    stage: InspectionStage
-    failure: ContentCheckFailed
-
-
-@dataclass(frozen=True, slots=True)
-class OperationModificationUnsupported:
-    """Stop an operation when a checker requests unsupported replacement."""
-
-    stage: InspectionStage
-    failure: UnsupportedContentModification
-
-
-@dataclass(frozen=True, slots=True)
-class OperationProjectionFailed:
-    """Stop an operation when a provider payload cannot be inspected safely."""
-
-    stage: InspectionStage
-    failure: UnsupportedGuardedPayload
-
-
-@dataclass(frozen=True, slots=True)
 class PreparedOperationInput(Generic[RequestT]):
     """Carry one projected and inspected input into its response mode."""
 
     request: RequestT
     resolved: _ResolvedContentChecker
     output_context: tuple[InspectionMessage, ...]
-
-
-async def inspect_view(
-    stage: InspectionStage,
-    resolved: _ResolvedContentChecker,
-    view: InspectionView,
-    context: tuple[InspectionMessage, ...] = (),
-) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | OperationProjectionFailed | None:
-    """Check each required subject in order, stopping before any rejected content is released."""
-    if not view.subjects:
-        return OperationProjectionFailed(stage, UnsupportedGuardedPayload("Missing required inspection subject."))
-    for subject in view.subjects:
-        try:
-            decision = validate_content_check_decision(await resolved.inspect(InspectionCheck(view, subject, context)))
-        except UnsupportedContentModification as failure:
-            return OperationModificationUnsupported(stage, failure)
-        except Exception as failure:
-            return OperationCheckFailed(stage, ContentCheckFailed(f"The {stage.value} content check failed.", failure))
-        if isinstance(decision, ContentBlocked):
-            return OperationBlocked(stage, decision)
-        if isinstance(decision, ContentCheckFailed):
-            return OperationCheckFailed(stage, decision)
-    return None
 
 
 async def prepare_operation_input(

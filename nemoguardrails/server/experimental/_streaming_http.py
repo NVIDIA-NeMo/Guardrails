@@ -23,7 +23,6 @@ from dataclasses import dataclass, replace
 from starlette.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from nemoguardrails.server.experimental._buffered_kernel import InspectionStage, OperationProjectionFailed
 from nemoguardrails.server.experimental._content_checker import (
     _ResolvedContentChecker,
 )
@@ -49,6 +48,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     _render_response,
     _request_identity_encoding,
 )
+from nemoguardrails.server.experimental._inspection import InspectionStage, OperationProjectionFailed
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
 from nemoguardrails.server.experimental.provider.inspection import InspectionMessage
 from nemoguardrails.server.experimental.provider.stream import ProviderStreamAdapter

@@ -24,11 +24,17 @@ are private to the server. They do not define the provider's wire format.
    for upstream error responses. An empty view for a required check fails
    projection. Raise `UnsupportedGuardedPayload` for unsupported shapes.
 
-Input targets and output context are independent. Chat bindings reuse the same
-view for both. An output-only operation can supply context without running
-input checks or inventing a user prompt. For compatibility, a bare request
-view or `GuardedMessage` supplies its messages as output context. Use
-`RequestInspection` to express the relationship explicitly.
+For JSON endpoints, implement `project_request` and `project_response` on
+the [payload models](./provider/payload.py). The default bindings derive
+their capabilities from the guarded text locations. A custom projection
+must declare `inspection_capabilities` as a frozenset of the check kinds it
+supplies in its direction. Use an empty frozenset if it supplies none.
+
+Output context is a tuple of messages. The server never selects input targets
+from that tuple. Use `RequestInspection.user_text(text)` when the same user
+text serves both purposes. For separate context, pass the input view and
+context messages to `RequestInspection` explicitly. An output-only operation
+can supply context without running input checks or inventing a user prompt.
 
 The [output-only tests](../../../tests/server/experimental/test_output_only_operation.py)
 show how to validate a bodyless request and enforce output checks on its response.
@@ -43,15 +49,12 @@ The server validates context before checking input or dispatching upstream.
 | --- | --- |
 | `NONE` | Optional. The server still passes available context. |
 | `USER_TEXT` | Must include user text. Other messages are allowed. |
-| `SINGLE_USER_TEXT` | Must contain exactly one message with user text. |
 
 The server calls `inspect(check)` in subject order. Use `check.text` for the
 selected text. A checker that needs history can read the view through
 `check.subject.message_index`. The [library adapter](./rails/_adapter.py)
 ends the conversation at that index so the library checks the intended message.
-It requires `USER_TEXT` for output rails. The legacy callback adapter requires
-`SINGLE_USER_TEXT` for output context and passes only the selected target to
-each callback.
+It requires `USER_TEXT` for output rails.
 
 Return `ContentAllowed` when the check passes and `ContentBlocked` when a
 policy rejects the content. If the checker cannot reach a decision, return
@@ -61,9 +64,14 @@ Keep backend exceptions and sensitive content out of client-facing messages.
 ## Enforce decisions
 
 [Buffered execution](./_buffered_kernel.py) and [stream windows](./_guarded_stream.py)
-share `inspect_view`. A block, check failure, invalid decision, or unsupported
+share [`inspect_view`](./_inspection.py). A block, check failure, invalid decision, or unsupported
 replacement stops release. The server owns dispatch, byte limits, cancellation,
 and upstream cleanup. The application owns the checking engine's lifetime.
+
+The HTTP layer resolves the checker policy once at registration or request
+resolution. Both execution modes use that policy. Before dispatch,
+`StreamInspection` rejects output inspection without buffering and any
+policy that would release text before checking it.
 
 A stream releases original events only after their window passes. Overlap gives
 the next check context without replaying released bytes. Later decisions cannot

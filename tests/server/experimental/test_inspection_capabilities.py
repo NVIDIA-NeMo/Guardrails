@@ -18,12 +18,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from nemoguardrails.server.experimental._buffered_kernel import (
-    InspectionStage,
-    OperationCompleted,
-    OperationProjectionFailed,
-    execute_buffered_operation,
-)
+from nemoguardrails.server.experimental._buffered_kernel import OperationCompleted, execute_buffered_operation
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
@@ -32,6 +27,7 @@ from nemoguardrails.server.experimental._content_checker import (
     validate_content_checker,
 )
 from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation
+from nemoguardrails.server.experimental._inspection import InspectionStage, OperationProjectionFailed
 from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,
     CheckKind,
@@ -59,7 +55,7 @@ class RecordingChecker:
 
 @pytest.mark.asyncio
 async def test_multiple_text_subjects_use_one_kernel_and_stop_at_a_block():
-    from nemoguardrails.server.experimental._buffered_kernel import OperationBlocked
+    from nemoguardrails.server.experimental._inspection import OperationBlocked
 
     checker = RecordingChecker(frozenset({CheckKind.OUTPUT_TEXT}))
     original_inspect = checker.inspect

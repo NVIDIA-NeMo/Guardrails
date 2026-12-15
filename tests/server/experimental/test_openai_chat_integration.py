@@ -24,7 +24,6 @@ from fastapi.routing import APIRoute
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental._buffered_kernel import InspectionStage, OperationProjectionFailed
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
@@ -40,6 +39,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     HttpOperationFailed,
     create_http_proxy_router,
 )
+from nemoguardrails.server.experimental._inspection import InspectionStage, OperationProjectionFailed
 from nemoguardrails.server.experimental.provider.errors import ProviderErrorMapping, ProviderErrorResponse
 from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, CheckKind
 from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
@@ -840,6 +840,22 @@ def test_stream_dispatch_requires_an_endpoint_stream_binding(policy_aware):
         )
 
 
+async def _post_to_custom_endpoint(endpoint, checker, dispatch):
+    app = FastAPI()
+    app.include_router(
+        create_http_proxy_router(
+            operations=(_guarded_operation(endpoint, OPENAI_ERROR_MAPPING),),
+            checker=checker,
+            dispatch=dispatch,
+            render_outcome=render_openai_error,
+        )
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        return await client.post(
+            "/v1/chat/completions", content=_request_body(), headers={"content-type": "application/json"}
+        )
+
+
 @pytest.mark.asyncio
 async def test_json_request_projection_owns_output_context():
     from nemoguardrails.server.experimental.provider.inspection import InspectionMessage, RequestInspection
@@ -860,19 +876,7 @@ async def test_json_request_projection_owns_output_context():
         dispatched.append(request.body)
         return BufferedHttpResponse(200, _json_headers(), _response_body())
 
-    app = FastAPI()
-    app.include_router(
-        create_http_proxy_router(
-            operations=(_guarded_operation(endpoint, OPENAI_ERROR_MAPPING),),
-            checker=checker,
-            dispatch=dispatch,
-            render_outcome=render_openai_error,
-        )
-    )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-        response = await client.post(
-            "/v1/chat/completions", content=_request_body(), headers={"content-type": "application/json"}
-        )
+    response = await _post_to_custom_endpoint(endpoint, checker, dispatch)
     assert response.content == _response_body()
     assert dispatched == [_request_body()]
     assert checker.calls[0][1].text == "question"
@@ -894,19 +898,7 @@ async def test_json_provider_without_output_capability_rejects_before_dispatch()
 
     endpoint = replace(CHAT_COMPLETIONS_ENDPOINT, guarded_response_model=MetadataOnly)
     checker = StaticChecker()
-    app = FastAPI()
-    app.include_router(
-        create_http_proxy_router(
-            operations=(_guarded_operation(endpoint, OPENAI_ERROR_MAPPING),),
-            checker=checker,
-            dispatch=dispatch,
-            render_outcome=render_openai_error,
-        )
-    )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post(
-            "/v1/chat/completions", content=_request_body(), headers={"content-type": "application/json"}
-        )
+    response = await _post_to_custom_endpoint(endpoint, checker, dispatch)
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "unsupported_rail_types"
     assert checker.calls == []

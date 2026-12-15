@@ -20,11 +20,7 @@ from dataclasses import dataclass, replace
 
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental._buffered_kernel import (
-    InspectionStage,
-    OperationProjectionFailed,
-    PreparedOperationInput,
-)
+from nemoguardrails.server.experimental._buffered_kernel import PreparedOperationInput
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
     InvalidGuardedPayload,
@@ -42,6 +38,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     _has_identity_encoding,
     _has_media_type,
 )
+from nemoguardrails.server.experimental._inspection import InspectionStage, OperationProjectionFailed
 from nemoguardrails.server.experimental._json_payload import InvalidJson, UnsupportedJsonShape, parse_json_object
 from nemoguardrails.server.experimental._streaming_http import (
     StreamingHttpDispatch,

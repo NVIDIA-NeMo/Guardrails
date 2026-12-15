@@ -30,12 +30,7 @@ from starlette.responses import Response
 from starlette.routing import compile_path
 
 from nemoguardrails.server.experimental._buffered_kernel import (
-    InspectionStage,
-    OperationBlocked,
-    OperationCheckFailed,
     OperationCompleted,
-    OperationModificationUnsupported,
-    OperationProjectionFailed,
     PreparedOperationInput,
     execute_prepared_buffered_operation,
     prepare_operation_input,
@@ -61,6 +56,13 @@ from nemoguardrails.server.experimental._http_paths import (
     _route_shape,
     _routes_overlap,
     _strip_mount_prefix,
+)
+from nemoguardrails.server.experimental._inspection import (
+    InspectionStage,
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
 )
 
 log = logging.getLogger(__name__)

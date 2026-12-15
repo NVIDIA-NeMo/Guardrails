@@ -20,12 +20,6 @@ import anyio
 import pytest
 
 from nemoguardrails.server.experimental import _stream_cleanup
-from nemoguardrails.server.experimental._buffered_kernel import (
-    OperationBlocked,
-    OperationCheckFailed,
-    OperationModificationUnsupported,
-    OperationProjectionFailed,
-)
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
@@ -42,6 +36,12 @@ from nemoguardrails.server.experimental._guarded_stream import (
     validate_streaming_policy,
 )
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
+from nemoguardrails.server.experimental._inspection import (
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
+)
 from nemoguardrails.server.experimental._json_payload import parse_json_object
 from nemoguardrails.server.experimental.provider.inspection import (
     InspectionMessage,

@@ -22,7 +22,6 @@ import pytest
 from starlette.requests import ClientDisconnect
 
 from nemoguardrails.server.experimental import _stream_cleanup
-from nemoguardrails.server.experimental._buffered_kernel import OperationProjectionFailed
 from nemoguardrails.server.experimental._content_checker import ContentAllowed, StreamBufferingPolicy
 from nemoguardrails.server.experimental._guarded_stream import (
     StreamInspectionUnsupported,
@@ -34,6 +33,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     BufferedHttpResponse,
     HttpDispatchFailed,
 )
+from nemoguardrails.server.experimental._inspection import OperationProjectionFailed
 from nemoguardrails.server.experimental._streaming_http import (
     StreamingHttpResponse,
     _ClosingStreamingResponse,
