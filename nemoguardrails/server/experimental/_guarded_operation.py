@@ -19,6 +19,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, Protocol, TypeVar
 
+from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
+    CheckKind,
+    InspectionView,
+    RequestInspection,
+)
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 PayloadT = TypeVar("PayloadT", contravariant=True)
@@ -54,13 +60,19 @@ class ContentInspectionNotApplicable:
     """Declare that one provider response does not contain guarded output."""
 
 
-class GuardedMessageProjection(Protocol[PayloadT]):
-    """Extract one message to check from a provider-owned value."""
+class InspectionProjection(Protocol[PayloadT]):
+    """Project inspection subjects from a provider-owned value."""
 
-    def __call__(self, payload: PayloadT) -> GuardedMessage | ContentInspectionNotApplicable:
-        """Return the message selected from one payload, when present."""
+    def __call__(self, payload: PayloadT) -> InspectionView | GuardedMessage | ContentInspectionNotApplicable:
+        """Return the inspection view or a legacy text message, when applicable."""
 
         ...
+
+
+class RequestInspectionProjection(Protocol[PayloadT]):
+    def __call__(
+        self, payload: PayloadT
+    ) -> RequestInspection | InspectionView | GuardedMessage | ContentInspectionNotApplicable: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,8 +80,9 @@ class BufferedGuardedOperation(Generic[RequestT, ResponseT]):
     """Describe the checked input and output of one buffered operation."""
 
     name: str
-    input_projection: GuardedMessageProjection[RequestT]
-    output_projection: GuardedMessageProjection[ResponseT]
+    input_projection: RequestInspectionProjection[RequestT]
+    output_projection: InspectionProjection[ResponseT]
+    capabilities: frozenset[CheckKind] = TEXT_CHECKS
 
     def __post_init__(self) -> None:
         """Validate the operation identity and its provider projections."""
@@ -78,6 +91,10 @@ class BufferedGuardedOperation(Generic[RequestT, ResponseT]):
             raise ValueError("A guarded operation name must be a non-empty dotted identifier.")
         if not all(part.isidentifier() for part in self.name.split(".")):
             raise ValueError("A guarded operation name must be a non-empty dotted identifier.")
+        if not isinstance(self.capabilities, frozenset) or any(
+            not isinstance(kind, CheckKind) for kind in self.capabilities
+        ):
+            raise TypeError("Operation capabilities must be a frozenset of CheckKind values.")
         for label, projection in (
             ("input", self.input_projection),
             ("output", self.output_projection),

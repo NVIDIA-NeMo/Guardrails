@@ -53,10 +53,10 @@ from nemoguardrails.server.experimental._streaming_http import (
 )
 from nemoguardrails.server.experimental.provider.endpoint import GuardedJsonEndpoint
 from nemoguardrails.server.experimental.provider.errors import ProviderErrorMapping
-from nemoguardrails.server.experimental.provider.payload import GuardedMessageTarget, guarded_schema_error
+from nemoguardrails.server.experimental.provider.inspection import InspectionView, RequestInspection
+from nemoguardrails.server.experimental.provider.payload import guarded_schema_error
 from nemoguardrails.server.experimental.provider.projection_policy import PolicyModel, policy_json_schema
 from nemoguardrails.server.experimental.provider.transport import ProviderBindingViolation
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 PolicyStreamingHttpDispatch = Callable[
     [BufferedHttpRequest, bool],
@@ -66,10 +66,10 @@ PolicyStreamingHttpDispatch = Callable[
 
 @dataclass(slots=True)
 class GuardableProviderRequest:
-    """Hold one original HTTP request and its validated exact guarded target."""
+    """Hold the original HTTP request and its validated inspection view."""
 
     request: BufferedHttpRequest
-    target: GuardedMessageTarget
+    inspection: InspectionView
     streaming: bool = False
 
 
@@ -91,7 +91,7 @@ def _prepare_guardable_request(
     request: BufferedHttpRequest,
     endpoint: GuardedJsonEndpoint,
 ) -> GuardableProviderRequest:
-    """Validate the request and locate its exact guarded text target."""
+    """Validate the request and project its inspection subjects."""
     if endpoint.api_revision is not None:
         try:
             endpoint.api_revision.validate(request)
@@ -106,7 +106,7 @@ def _prepare_guardable_request(
         raise UnsupportedGuardedPayload(str(error), endpoint.unsupported_request_code) from error
     try:
         projection = endpoint.guarded_request_model.validate_payload(payload)
-        target = projection.locate_guarded_message(payload)
+        inspection = projection.project_inspection(payload)
     except ValidationError as error:
         raise UnsupportedGuardedPayload(
             guarded_schema_error(error, "request"), endpoint.unsupported_request_code
@@ -118,7 +118,7 @@ def _prepare_guardable_request(
         )
     return GuardableProviderRequest(
         request=request,
-        target=target,
+        inspection=inspection,
         streaming=streaming,
     )
 
@@ -142,9 +142,9 @@ def create_guarded_http_operation(
         """Prepare one buffered HTTP request for guarded execution."""
         return _prepare_guardable_request(request, endpoint)
 
-    def project_request(payload: GuardableProviderRequest) -> GuardedMessage:
-        """Select guarded input text from a prepared provider request."""
-        return payload.target.message
+    def project_request(payload: GuardableProviderRequest) -> RequestInspection:
+        """Select the inspection view from a prepared provider request."""
+        return RequestInspection(payload.inspection, payload.inspection)
 
     def forward_request(request: GuardableProviderRequest) -> BufferedHttpRequest:
         """Forward the original HTTP request without reserializing its body."""
@@ -152,8 +152,8 @@ def create_guarded_http_operation(
 
     def project_response(
         payload: BufferedHttpResponse,
-    ) -> GuardedMessage | ContentInspectionNotApplicable:
-        """Select guarded output text from a successful JSON response."""
+    ) -> InspectionView | ContentInspectionNotApplicable:
+        """Project inspection subjects from a successful JSON response."""
         if not 200 <= payload.status_code < 300:
             return ContentInspectionNotApplicable()
         if not _has_media_type(payload.headers, b"application/json"):
@@ -167,13 +167,10 @@ def create_guarded_http_operation(
         try:
             document = parse_json_object(payload.body)
             projection = endpoint.guarded_response_model.validate_payload(document)
-            target = projection.locate_guarded_message(document)
-            # Validation has already rejected generated content in other
-            # reviewed fields, and opaque metadata is not inspected, so a
-            # response without text has no guarded text to check.
-            if not target.has_text:
+            inspection = projection.project_inspection(document)
+            if not inspection.subjects:
                 return ContentInspectionNotApplicable()
-            return target.message
+            return inspection
         except ValidationError as error:
             raise UnsupportedGuardedPayload(
                 guarded_schema_error(error, "successful response"), endpoint.unsupported_response_code
@@ -234,9 +231,9 @@ def create_guarded_http_operation(
         return await execute_streaming_http(
             guardable.request,
             dispatch=dispatch,
-            checker=prepared_input.resolved.checker,
+            checker=prepared_input.resolved,
             streaming_policy=streaming_policy,
-            input_message=prepared_input.input_message,
+            input_message=prepared_input.output_context,
             adapter=stream_binding.create_adapter(),
             render_outcome=render_stream_outcome,
             max_event_bytes=max_stream_event_bytes,
@@ -268,6 +265,7 @@ def create_guarded_http_operation(
         name=endpoint.operation_name,
         input_projection=project_request,
         output_projection=project_response,
+        capabilities=endpoint.inspection_capabilities,
     )
 
     return GuardedHttpOperation(

@@ -23,6 +23,7 @@ from typing import Annotated, ClassVar, Literal, cast
 from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError, ValidationInfo, model_validator
 from typing_extensions import Self
 
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, CheckKind, InspectionView
 from nemoguardrails.server.experimental.provider.types import GuardedMessage, JsonObject, UnknownContentFieldPolicy
 
 _UNKNOWN_CONTENT_FIELDS_CONTEXT = "unknown_content_fields"
@@ -348,9 +349,20 @@ class GuardedTextAlternatives:
 
 
 class GuardedPayloadModel(GuardedProjectionModel):
-    """Validate and locate guarded text in a provider payload projection."""
+    """Validate payloads and project inspection subjects, with a text-binding default."""
 
     guarded_text_location: ClassVar[GuardedTextLocation | GuardedTextAlternatives | None] = None
+    inspection_capabilities: ClassVar[frozenset[CheckKind]] = TEXT_CHECKS
+
+    def project_inspection(self, payload: JsonObject) -> InspectionView:
+        target = self.locate_guarded_message(payload)
+        if target.role == "assistant" and not target.has_text:
+            return InspectionView((), ())
+        return InspectionView.text(target.message)
+
+    @classmethod
+    def has_inspection_binding(cls) -> bool:
+        return cls.has_guarded_text_binding() or cls.project_inspection is not GuardedPayloadModel.project_inspection
 
     @classmethod
     def has_guarded_text_binding(cls) -> bool:

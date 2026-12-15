@@ -34,11 +34,14 @@ from nemoguardrails.server.experimental._content_checker import (
     OutputContentCheck,
     StreamBufferingPolicy,
     UnsupportedContentModification,
+    _ResolvedContentChecker,
+    prepare_stream_context,
     validate_content_check_decision,
 )
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
+from nemoguardrails.server.experimental.provider.inspection import InspectionCheck, InspectionView
 from nemoguardrails.server.experimental.provider.sse import (
     AmbiguousServerSentEvent,
     ServerSentEvent,
@@ -209,9 +212,9 @@ def _encoded_outcome(
 async def guard_provider_stream(
     source: AsyncIterator[bytes],
     *,
-    checker: ContentChecker,
+    checker: ContentChecker | _ResolvedContentChecker,
     streaming_policy: StreamBufferingPolicy | None,
-    input_message: GuardedMessage,
+    input_message: GuardedMessage | InspectionView | None,
     adapter: ProviderStreamAdapter,
     render_outcome: StreamOutcomeRenderer,
     max_event_bytes: int = 1024 * 1024,
@@ -220,16 +223,10 @@ async def guard_provider_stream(
 ) -> AsyncIterator[bytes]:
     """Release provider SSE events only after required output checks pass.
 
-    The current execution model requires one projected user input subject as
-    context for assistant-output checks. This is a provider-neutral execution
-    invariant, not a restriction on roles in the provider's raw conversation.
-    Bindings supporting other input subjects require corresponding checker and
-    execution support.
-
-    Change this invariant only when the framework implements a capability for
-    other input roles or multiple guarded input subjects, with matching bindings,
-    checker semantics, and buffered and streaming execution tests. Adding a
-    provider or changing a profile declaration alone does not relax it.
+    Output context is independent of input inspection. Resolved checkers declare
+    their context requirements; legacy callbacks require one user text message.
+    The input_message argument also accepts an inspection view or absent context
+    and is normalized before any events are consumed.
 
     Iteration attempts bounded, shielded cleanup of ``source`` and the optional
     resource-owner ``close`` callback, including when arguments are rejected.
@@ -241,11 +238,10 @@ async def guard_provider_stream(
     """
 
     try:
-        if input_message.role != "user":
-            raise ValueError("A guarded stream requires a user input message.")
+        context = prepare_stream_context(checker, input_message, inspecting=streaming_policy is not None)
         if any(type(limit) is not int or limit <= 0 for limit in (max_event_bytes, max_pending_bytes)):
             raise ValueError("Stream byte limits must be positive.")
-    except ValueError:
+    except (TypeError, ValueError):
         await close_stream(source, close=close)
         raise
 
@@ -311,9 +307,14 @@ async def guard_provider_stream(
             checked_events = _take_checked_events(pending, window.release_count)
             pending_bytes -= sum(len(event.raw) for event in checked_events)
             try:
-                decision = validate_content_check_decision(
-                    await checker.check_output(OutputContentCheck(input_message, "".join(window.processing)))
-                )
+                output_content = "".join(window.processing)
+                if isinstance(checker, _ResolvedContentChecker):
+                    view = InspectionView.text(GuardedMessage("assistant", output_content))
+                    result = await checker.inspect(InspectionCheck(view, view.subjects[0], context))
+                else:
+                    assert context is not None
+                    result = await checker.check_output(OutputContentCheck(context.single_text("user"), output_content))
+                decision = validate_content_check_decision(result)
             except UnsupportedContentModification as failure:
                 outcome: StreamOutcome = OperationModificationUnsupported(InspectionStage.OUTPUT, failure)
             except Exception as failure:

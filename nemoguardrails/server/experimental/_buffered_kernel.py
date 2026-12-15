@@ -24,19 +24,28 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentChecker,
+    ContentCheckerConfigurationUnsupported,
     ContentCheckFailed,
-    InputContentCheck,
-    OutputContentCheck,
+    InspectionChecker,
+    UnsupportedContentCheckerConfiguration,
     UnsupportedContentModification,
     _ResolvedContentChecker,
     validate_content_check_decision,
     validate_content_checker,
+    validate_output_context,
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
     ContentInspectionNotApplicable,
-    GuardedMessageProjection,
+    InspectionProjection,
     UnsupportedGuardedPayload,
+)
+from nemoguardrails.server.experimental.provider.inspection import (
+    INPUT_CHECKS,
+    OUTPUT_CHECKS,
+    InspectionCheck,
+    InspectionView,
+    RequestInspection,
 )
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
@@ -96,24 +105,37 @@ class PreparedOperationInput(Generic[RequestT]):
     """Carry one projected and inspected input into its response mode."""
 
     request: RequestT
-    input_message: GuardedMessage
+    input_view: InspectionView
     resolved: _ResolvedContentChecker
+    output_context: InspectionView | None
 
 
-def _project_message(
-    projection: GuardedMessageProjection[PayloadT],
+def _project_view(
+    projection: InspectionProjection[PayloadT],
     payload: PayloadT,
     expected_role: Literal["user", "assistant"],
-) -> GuardedMessage | ContentInspectionNotApplicable:
+) -> InspectionView | ContentInspectionNotApplicable:
     """Project and validate one result for content checking."""
 
-    message = projection(payload)
+    return _validate_view(projection(payload), expected_role)
+
+
+def _validate_view(
+    message: object, expected_role: Literal["user", "assistant"]
+) -> InspectionView | ContentInspectionNotApplicable:
     if isinstance(message, ContentInspectionNotApplicable):
         return message
-    if not isinstance(message, GuardedMessage):
-        raise TypeError("A guarded operation projection must return GuardedMessage or ContentInspectionNotApplicable.")
-    if message.role != expected_role:
-        raise ValueError(f"A guarded operation {expected_role} projection returned role {message.role!r}.")
+    if isinstance(message, GuardedMessage):
+        if message.role != expected_role:
+            raise ValueError(f"A guarded operation {expected_role} projection returned role {message.role!r}.")
+        return InspectionView.text(message)
+    if not isinstance(message, InspectionView):
+        raise TypeError(
+            "A guarded operation projection must return GuardedMessage, InspectionView or ContentInspectionNotApplicable."
+        )
+    allowed = INPUT_CHECKS if expected_role == "user" else OUTPUT_CHECKS
+    if any(subject.kind not in allowed for subject in message.subjects):
+        raise ValueError("The projection contains subjects for the wrong inspection stage.")
     return message
 
 
@@ -155,9 +177,23 @@ async def _run_check(
     return _stopped_operation(stage, decision)
 
 
+async def _inspect_view(
+    stage: InspectionStage,
+    resolved: _ResolvedContentChecker,
+    view: InspectionView,
+    context: InspectionView | None = None,
+) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | None:
+    for subject in view.subjects:
+        if subject.kind in resolved.policy.checks:
+            stopped = await _run_check(stage, lambda: resolved.inspect(InspectionCheck(view, subject, context)))
+            if stopped is not None:
+                return stopped
+    return None
+
+
 async def prepare_operation_input(
     operation: BufferedGuardedOperation[RequestT, ResponseT],
-    checker: ContentChecker | _ResolvedContentChecker,
+    checker: ContentChecker | InspectionChecker | _ResolvedContentChecker,
     request: RequestT,
 ) -> (
     PreparedOperationInput[RequestT]
@@ -165,28 +201,43 @@ async def prepare_operation_input(
     | OperationCheckFailed
     | OperationModificationUnsupported
     | OperationProjectionFailed
+    | ContentCheckerConfigurationUnsupported
 ):
     """Project and inspect one operation input exactly once."""
 
     validated = checker if isinstance(checker, _ResolvedContentChecker) else validate_content_checker(checker)
-    validated_checker = validated.checker
     policy = validated.policy
+    missing = policy.checks - operation.capabilities
+    if missing:
+        return ContentCheckerConfigurationUnsupported(
+            UnsupportedContentCheckerConfiguration(
+                f"The operation cannot project configured checks: {sorted(kind.value for kind in missing)}."
+            )
+        )
     try:
-        input_message = _project_message(operation.input_projection, request, "user")
+        projected = operation.input_projection(request)
+        if isinstance(projected, RequestInspection):
+            input_view = _validate_view(projected.input_view, "user")
+            output_context = projected.output_context
+        else:
+            input_view = _validate_view(projected, "user")
+            output_context = input_view if isinstance(input_view, InspectionView) and input_view.messages else None
     except UnsupportedGuardedPayload as failure:
         return OperationProjectionFailed(InspectionStage.INPUT, failure)
-    if isinstance(input_message, ContentInspectionNotApplicable):
+    if isinstance(input_view, ContentInspectionNotApplicable):
         raise TypeError("A guarded operation input projection cannot be inapplicable.")
 
+    try:
+        validate_output_context(policy.output_context, output_context)
+    except UnsupportedContentCheckerConfiguration as failure:
+        return ContentCheckerConfigurationUnsupported(failure)
+
     if policy.inspect_input:
-        stopped = await _run_check(
-            InspectionStage.INPUT,
-            lambda: validated_checker.check_input(InputContentCheck(input_message)),
-        )
+        stopped = await _inspect_view(InspectionStage.INPUT, validated, input_view)
         if stopped is not None:
             return stopped
 
-    return PreparedOperationInput(request, input_message, validated)
+    return PreparedOperationInput(request, input_view, validated, output_context)
 
 
 async def execute_prepared_buffered_operation(
@@ -206,17 +257,12 @@ async def execute_prepared_buffered_operation(
 
     if prepared.resolved.policy.inspect_output:
         try:
-            output_message = _project_message(operation.output_projection, response, "assistant")
+            output_view = _project_view(operation.output_projection, response, "assistant")
         except UnsupportedGuardedPayload as failure:
             return OperationProjectionFailed(InspectionStage.OUTPUT, failure)
-        if isinstance(output_message, ContentInspectionNotApplicable):
+        if isinstance(output_view, ContentInspectionNotApplicable):
             return OperationCompleted(response)
-        stopped = await _run_check(
-            InspectionStage.OUTPUT,
-            lambda: prepared.resolved.checker.check_output(
-                OutputContentCheck(prepared.input_message, output_message.content)
-            ),
-        )
+        stopped = await _inspect_view(InspectionStage.OUTPUT, prepared.resolved, output_view, prepared.output_context)
         if stopped is not None:
             return stopped
 
@@ -225,7 +271,7 @@ async def execute_prepared_buffered_operation(
 
 async def execute_buffered_operation(
     operation: BufferedGuardedOperation[RequestT, ResponseT],
-    checker: ContentChecker | _ResolvedContentChecker,
+    checker: ContentChecker | InspectionChecker | _ResolvedContentChecker,
     request: RequestT,
     dispatch: Callable[[RequestT], Awaitable[ResponseT]],
 ) -> (
@@ -234,6 +280,7 @@ async def execute_buffered_operation(
     | OperationCheckFailed
     | OperationModificationUnsupported
     | OperationProjectionFailed
+    | ContentCheckerConfigurationUnsupported
 ):
     """Execute one buffered operation with exactly one statically bound checker."""
 

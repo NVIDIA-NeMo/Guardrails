@@ -127,7 +127,9 @@ def test_buffered_request_preparation_preserves_the_complete_provider_request():
 
     prepared = operation.prepare_request(request)
 
-    assert operation.operation.input_projection(prepared).content == "question"
+    inspection = operation.operation.input_projection(prepared)
+    assert inspection.input_view.single_text("user").content == "question"
+    assert inspection.output_context is inspection.input_view
     assert operation.forward_request(prepared) is request
 
 
@@ -795,7 +797,7 @@ def test_guarded_operation_requires_and_documents_the_bound_api_revision():
     operation = _revision_bound_operation()
 
     assert [parameter["name"] for parameter in operation.openapi_extra["parameters"]] == ["provider-version"]
-    assert operation.prepare_request(_chat_request((b"provider-version", b"2026-09-25"))).target.has_text
+    assert operation.prepare_request(_chat_request((b"provider-version", b"2026-09-25"))).inspection.subjects
     with pytest.raises(UnsupportedGuardedPayload) as rejected:
         operation.prepare_request(_chat_request((b"provider-version", b"2025-01-01")))
     assert rejected.value.code == "unsupported_provider_api_revision"

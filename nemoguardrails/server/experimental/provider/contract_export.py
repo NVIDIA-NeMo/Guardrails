@@ -178,6 +178,8 @@ def _validate_policy_binding(
     """Reject drift between supported runtime bindings and exported field policy."""
     if not issubclass(model, PolicyModel):
         raise TypeError("Contract export requires policy-annotated endpoint models")
+    if model.project_inspection is not GuardedPayloadModel.project_inspection:
+        raise ValueError("Structured inspection bindings require a structured contract vocabulary")
     contract = validate_payload_projection_contract(model, direction)
     expected = payload_contract(
         model, projection_id=contract.projection_id, direction=direction, profile=contract.profile

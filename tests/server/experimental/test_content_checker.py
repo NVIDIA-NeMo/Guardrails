@@ -110,7 +110,7 @@ def test_static_checker_is_validated_once_without_a_resolver():
     validated = validate_content_checker(checker)
 
     assert validated.checker is checker
-    assert validated.policy == ContentInspectionPolicy(True, True)
+    assert validated.policy == ContentInspectionPolicy(True, True).as_inspection_policy()
     assert checker.policy_reads == 1
 
 

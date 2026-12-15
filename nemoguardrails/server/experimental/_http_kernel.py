@@ -45,6 +45,7 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentCheckerConfigurationUnsupported,
     ContentCheckerResolutionFailed,
     ContentCheckerResolver,
+    InspectionChecker,
     UnsupportedContentCheckerConfiguration,
     _ResolvedContentChecker,
     validate_content_checker,
@@ -552,7 +553,7 @@ def _guarded_handler(
 def create_http_proxy_router(
     *,
     operations: Collection[GuardedHttpOperation],
-    checker: ContentChecker | None = None,
+    checker: ContentChecker | InspectionChecker | None = None,
     resolve_checker: ContentCheckerResolver | None = None,
     provider_type: str = "",
     provider_instance_id: str = "",

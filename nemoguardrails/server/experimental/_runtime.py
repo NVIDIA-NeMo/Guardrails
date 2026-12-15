@@ -27,7 +27,7 @@ import anyio
 import httpx
 from fastapi import FastAPI, Request
 
-from nemoguardrails.server.experimental._content_checker import ContentChecker
+from nemoguardrails.server.experimental._content_checker import ContentChecker, InspectionChecker
 from nemoguardrails.server.experimental.rails import ConfigContext, ConfigEntry, ConfigResolver
 from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
 
@@ -105,7 +105,7 @@ class ServerRuntime:
         provider_type: str,
         provider_instance_id: str,
         operation_name: str,
-    ) -> ContentChecker:
+    ) -> ContentChecker | InspectionChecker:
         """Resolve a declared config and return its application-owned checker."""
 
         if self.config_resolver is None:

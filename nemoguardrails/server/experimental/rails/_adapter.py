@@ -24,16 +24,25 @@ from nemoguardrails.server.experimental._content_checker import (
     ContentBlocked,
     ContentCheckDecision,
     ContentCheckFailed,
-    ContentInspectionPolicy,
-    InputContentCheck,
-    OutputContentCheck,
+    InspectionPolicy,
+    OutputContextRequirement,
     StreamBufferingPolicy,
     UnsupportedContentCheckerConfiguration,
+    validate_output_context,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from nemoguardrails.server.experimental.provider.inspection import (
+    CheckKind,
+    InspectionCheck,
+    InspectionMessage,
+)
+
+_RAIL_TYPES = {
+    CheckKind.INPUT_TEXT: RailType.INPUT,
+    CheckKind.OUTPUT_TEXT: RailType.OUTPUT,
+}
 
 
-class _LegacyGuardrails(Protocol):
+class _Guardrails(Protocol):
     config: RailsConfig
 
     async def check_async(
@@ -45,11 +54,7 @@ class _LegacyGuardrails(Protocol):
     async def shutdown(self) -> None: ...
 
 
-def _message_document(message: GuardedMessage) -> dict[str, str]:
-    return {"role": message.role, "content": message.content}
-
-
-def _rail_is_configured(rails: _LegacyGuardrails, rail_type: RailType) -> bool:
+def _rail_is_configured(rails: _Guardrails, rail_type: RailType) -> bool:
     rail_config = getattr(rails.config.rails, rail_type.value, None)
     flows = getattr(rail_config, "flows", None)
     return True if flows is None else bool(flows)
@@ -63,13 +68,13 @@ def _decision(result: RailsResult) -> ContentCheckDecision:
     return ContentAllowed()
 
 
-class LegacyGuardrailsChecker:
-    """Keep legacy rail configuration and results behind one proxy adapter."""
+class GuardrailsChecker:
+    """Adapt explicit inspection subjects to library checks."""
 
-    def __init__(self, rails: _LegacyGuardrails):
+    def __init__(self, rails: _Guardrails):
         self._rails = rails
 
-    def inspection_policy(self) -> ContentInspectionPolicy:
+    def inspection_policy(self) -> InspectionPolicy:
         rail_config = self._rails.config.rails
         unsupported = [
             rail_type
@@ -93,34 +98,32 @@ class LegacyGuardrailsChecker:
                     context_size=streaming.context_size,
                     release_before_check=streaming.stream_first,
                 )
-        return ContentInspectionPolicy(
-            inspect_input=inspect_input,
-            inspect_output=inspect_output,
-            stream_buffering=stream_buffering,
+        checks = set()
+        if inspect_input:
+            checks.add(CheckKind.INPUT_TEXT)
+        if inspect_output:
+            checks.add(CheckKind.OUTPUT_TEXT)
+        return InspectionPolicy(
+            frozenset(checks),
+            stream_buffering,
+            OutputContextRequirement.USER_TEXT if inspect_output else OutputContextRequirement.NONE,
         )
 
-    async def check_input(self, check: InputContentCheck) -> ContentCheckDecision:
+    async def inspect(self, check: InspectionCheck) -> ContentCheckDecision:
         try:
-            result = await self._rails.check_async(
-                [_message_document(check.message)],
-                rail_types=[RailType.INPUT],
-            )
+            if check.kind == CheckKind.OUTPUT_TEXT:
+                validate_output_context(OutputContextRequirement.USER_TEXT, check.context)
+            context = check.context.messages if check.context is not None else ()
+            end = max(check.subject.message_indices) + 1
+            messages = [self._inspection_message(message) for message in (*context, *check.view.messages[:end])]
+            result = await self._rails.check_async(messages, rail_types=[_RAIL_TYPES[check.kind]])
+            return _decision(result)
         except Exception as error:
-            return ContentCheckFailed("The input Guardrails check failed.", error)
-        return _decision(result)
+            return ContentCheckFailed(f"The {check.kind.value} Guardrails check failed.", error)
 
-    async def check_output(self, check: OutputContentCheck) -> ContentCheckDecision:
-        try:
-            result = await self._rails.check_async(
-                [
-                    _message_document(check.input_message),
-                    {"role": "assistant", "content": check.output_content},
-                ],
-                rail_types=[RailType.OUTPUT],
-            )
-        except Exception as error:
-            return ContentCheckFailed("The output Guardrails check failed.", error)
-        return _decision(result)
+    @staticmethod
+    def _inspection_message(message: InspectionMessage) -> dict[str, Any]:
+        return {"role": message.role, "content": message.content}
 
     async def close(self) -> None:
         await self._rails.shutdown()

@@ -24,7 +24,12 @@ from starlette.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from nemoguardrails.server.experimental._buffered_kernel import InspectionStage, OperationProjectionFailed
-from nemoguardrails.server.experimental._content_checker import ContentChecker, StreamBufferingPolicy
+from nemoguardrails.server.experimental._content_checker import (
+    ContentChecker,
+    StreamBufferingPolicy,
+    _ResolvedContentChecker,
+    prepare_stream_context,
+)
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._guarded_stream import (
     StreamInspectionUnsupported,
@@ -48,6 +53,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     _request_identity_encoding,
 )
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
+from nemoguardrails.server.experimental.provider.inspection import InspectionView
 from nemoguardrails.server.experimental.provider.stream import ProviderStreamAdapter
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
@@ -168,9 +174,9 @@ async def execute_streaming_http(
     request: BufferedHttpRequest,
     *,
     dispatch: StreamingHttpDispatch,
-    checker: ContentChecker,
+    checker: ContentChecker | _ResolvedContentChecker,
     streaming_policy: StreamBufferingPolicy | None,
-    input_message: GuardedMessage,
+    input_message: GuardedMessage | InspectionView | None,
     adapter: ProviderStreamAdapter,
     render_outcome: StreamOutcomeRenderer,
     max_event_bytes: int,
@@ -180,8 +186,7 @@ async def execute_streaming_http(
 
     if any(type(limit) is not int or limit <= 0 for limit in (max_event_bytes, max_pending_bytes)):
         raise ValueError("Streaming HTTP byte limits must be positive.")
-    if input_message.role != "user":
-        raise ValueError("A guarded stream requires a user input message.")
+    context = prepare_stream_context(checker, input_message, inspecting=streaming_policy is not None)
     if streaming_policy is not None:
         try:
             validate_streaming_policy(streaming_policy)
@@ -255,7 +260,7 @@ async def execute_streaming_http(
         upstream.body,
         checker=checker,
         streaming_policy=streaming_policy,
-        input_message=input_message,
+        input_message=context,
         adapter=adapter,
         render_outcome=render_outcome,
         max_event_bytes=max_event_bytes,

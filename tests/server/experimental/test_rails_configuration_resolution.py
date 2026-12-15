@@ -34,7 +34,7 @@ from nemoguardrails.server.experimental._content_checker import (
 from nemoguardrails.server.experimental._runtime import ServerRuntime
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
 from nemoguardrails.server.experimental.rails import ConfigEntry
-from nemoguardrails.server.experimental.rails._adapter import LegacyGuardrailsChecker
+from nemoguardrails.server.experimental.rails._adapter import GuardrailsChecker
 from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
 
 
@@ -353,7 +353,7 @@ def test_resolver_failure_logs_identity_without_sensitive_details(
 def test_tool_rails_fail_before_upstream(tmp_path, monkeypatch, rail_type, flow, per_tool, stream):
     section = {"per_tool": {"unused": [], "lookup": [flow]}} if per_tool else {"flows": [flow]}
     config = RailsConfig.from_content(config={"models": [], "rails": {rail_type: section}})
-    resolved_checker = LegacyGuardrailsChecker(MagicMock(config=config))
+    resolved_checker = GuardrailsChecker(MagicMock(config=config))
     monkeypatch.setattr(GuardrailsRepository, "get", MagicMock(return_value=resolved_checker))
     transport = RecordingTransport()
     application = create_proxy_application(
@@ -394,9 +394,9 @@ def test_empty_per_tool_flows_do_not_enable_unsupported_rails(rail_type):
     """Treat a tool entry without flows as unconfigured, as the core does."""
 
     config = RailsConfig.from_content(config={"models": [], "rails": {rail_type: {"per_tool": {"lookup": []}}}})
-    resolved_checker = LegacyGuardrailsChecker(MagicMock(config=config))
+    resolved_checker = GuardrailsChecker(MagicMock(config=config))
 
-    assert resolved_checker.inspection_policy() == ContentInspectionPolicy(False, False)
+    assert resolved_checker.inspection_policy() == ContentInspectionPolicy(False, False).as_inspection_policy()
 
 
 def test_resolved_checker_policy_controls_each_request_representation(tmp_path, monkeypatch):

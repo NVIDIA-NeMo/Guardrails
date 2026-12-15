@@ -17,10 +17,18 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Protocol, TypeAlias, cast
 
 from fastapi import Request
 
+from nemoguardrails.server.experimental.provider.inspection import (
+    INPUT_CHECKS,
+    OUTPUT_CHECKS,
+    CheckKind,
+    InspectionCheck,
+    InspectionView,
+)
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
@@ -85,6 +93,63 @@ class ContentInspectionPolicy:
         if not self.inspect_output and self.stream_buffering is not None:
             raise ValueError("Stream buffering requires output inspection.")
 
+    def as_inspection_policy(self) -> "InspectionPolicy":
+        checks = set()
+        if self.inspect_input:
+            checks.add(CheckKind.INPUT_TEXT)
+        if self.inspect_output:
+            checks.add(CheckKind.OUTPUT_TEXT)
+        return InspectionPolicy(
+            frozenset(checks),
+            self.stream_buffering,
+            OutputContextRequirement.SINGLE_USER_TEXT if self.inspect_output else OutputContextRequirement.NONE,
+        )
+
+
+class OutputContextRequirement(str, Enum):
+    NONE = "none"
+    USER_TEXT = "user_text"
+    SINGLE_USER_TEXT = "single_user_text"
+
+
+def validate_output_context(requirement: OutputContextRequirement, context: InspectionView | None) -> None:
+    if requirement == OutputContextRequirement.NONE:
+        return
+    if context is None or not any(
+        message.role == "user" and isinstance(message.content, str) for message in context.messages
+    ):
+        raise UnsupportedContentCheckerConfiguration("The configured output checks require user text context.")
+    if requirement == OutputContextRequirement.SINGLE_USER_TEXT and len(context.messages) != 1:
+        raise UnsupportedContentCheckerConfiguration("The configured output checks require a single user text context.")
+
+
+@dataclass(frozen=True, slots=True)
+class InspectionPolicy:
+    checks: frozenset[CheckKind]
+    stream_buffering: StreamBufferingPolicy | None = None
+    output_context: OutputContextRequirement = OutputContextRequirement.NONE
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.checks, frozenset) or any(not isinstance(kind, CheckKind) for kind in self.checks):
+            raise TypeError("Inspection checks must be a frozenset of CheckKind values.")
+        if not isinstance(self.output_context, OutputContextRequirement):
+            raise TypeError("Output context requirements must be an OutputContextRequirement.")
+        if not self.inspect_output and self.output_context != OutputContextRequirement.NONE:
+            raise ValueError("Output context requirements require output inspection.")
+        if self.stream_buffering is not None:
+            if not isinstance(self.stream_buffering, StreamBufferingPolicy):
+                raise TypeError("Stream buffering must be a StreamBufferingPolicy.")
+            if CheckKind.OUTPUT_TEXT not in self.checks:
+                raise ValueError("Text stream buffering requires output text inspection.")
+
+    @property
+    def inspect_input(self) -> bool:
+        return bool(self.checks & INPUT_CHECKS)
+
+    @property
+    def inspect_output(self) -> bool:
+        return bool(self.checks & OUTPUT_CHECKS)
+
 
 @dataclass(frozen=True, slots=True)
 class InputContentCheck:
@@ -97,11 +162,9 @@ class InputContentCheck:
 class OutputContentCheck:
     """Carry generated text and its effective input context to one checker.
 
-    Buffered and streaming execution currently supply one projected user input
-    subject as context for assistant-output checks. This carrier does not
-    itself enforce the role. Supporting other roles or multiple input subjects
-    requires coordinated changes to bindings, checker semantics, and execution;
-    changing provider metadata alone does not extend that capability.
+    Legacy callbacks require a single user text message as output context.
+    The server validates that requirement before dispatch independently of input
+    inspection. Other context shapes use the internal InspectionChecker boundary.
     """
 
     input_message: GuardedMessage
@@ -175,9 +238,15 @@ class ContentChecker(Protocol):
         ...
 
 
+class InspectionChecker(Protocol):
+    def inspection_policy(self) -> InspectionPolicy: ...
+
+    async def inspect(self, check: InspectionCheck) -> ContentCheckDecision: ...
+
+
 ContentCheckerResolver: TypeAlias = Callable[
     [Request, str, str, str],
-    ContentChecker | Awaitable[ContentChecker],
+    ContentChecker | InspectionChecker | Awaitable[ContentChecker | InspectionChecker],
 ]
 
 
@@ -185,21 +254,66 @@ ContentCheckerResolver: TypeAlias = Callable[
 class _ResolvedContentChecker:
     """Bind one checker to the policy validated for its execution."""
 
+    checker: ContentChecker | InspectionChecker
+    policy: InspectionPolicy
+    inspect: Callable[[InspectionCheck], Awaitable[ContentCheckDecision]]
+
+
+def prepare_stream_context(
+    checker: ContentChecker | _ResolvedContentChecker,
+    context: GuardedMessage | InspectionView | None,
+    *,
+    inspecting: bool,
+) -> InspectionView | None:
+    if isinstance(context, GuardedMessage):
+        if context.role != "user":
+            raise ValueError("A guarded stream requires a user input message.")
+        context = InspectionView.text(context)
+    if context is not None and not isinstance(context, InspectionView):
+        raise TypeError("Stream checking context must be an inspection view or null.")
+    if inspecting:
+        requirement = (
+            checker.policy.output_context
+            if isinstance(checker, _ResolvedContentChecker)
+            else OutputContextRequirement.SINGLE_USER_TEXT
+        )
+        validate_output_context(requirement, context)
+    return context
+
+
+@dataclass(frozen=True, slots=True)
+class TextCheckerAdapter:
     checker: ContentChecker
-    policy: ContentInspectionPolicy
+
+    async def inspect(self, check: InspectionCheck) -> ContentCheckDecision:
+        if check.kind == CheckKind.INPUT_TEXT:
+            return await self.checker.check_input(InputContentCheck(check.view.single_text("user")))
+        if check.kind == CheckKind.OUTPUT_TEXT and check.context is not None:
+            return await self.checker.check_output(
+                OutputContentCheck(check.context.single_text("user"), check.view.single_text("assistant").content)
+            )
+        raise UnsupportedContentCheckerConfiguration("The text checker cannot inspect this subject.")
 
 
 def validate_content_checker(checker: object) -> _ResolvedContentChecker:
     """Validate one statically bound checker before operation execution."""
 
-    for method_name in ("inspection_policy", "check_input", "check_output"):
+    if not callable(getattr(checker, "inspection_policy", None)):
+        raise InvalidContentChecker("The content checker must define callable inspection_policy().")
+    policy = cast(ContentChecker | InspectionChecker, checker).inspection_policy()
+    structured = isinstance(policy, InspectionPolicy)
+    methods = ("inspection_policy", "inspect") if structured else ("inspection_policy", "check_input", "check_output")
+    for method_name in methods:
         if not callable(getattr(checker, method_name, None)):
             raise InvalidContentChecker(f"The content checker must define callable {method_name}().")
+    if isinstance(policy, InspectionPolicy):
+        inspector = cast(InspectionChecker, checker)
+        return _ResolvedContentChecker(inspector, policy, inspector.inspect)
     validated = cast(ContentChecker, checker)
-    policy = validated.inspection_policy()
-    if not isinstance(policy, ContentInspectionPolicy):
+    text_policy = policy
+    if not isinstance(text_policy, ContentInspectionPolicy):
         raise InvalidContentChecker("The content checker must return a ContentInspectionPolicy.")
-    return _ResolvedContentChecker(validated, policy)
+    return _ResolvedContentChecker(validated, text_policy.as_inspection_policy(), TextCheckerAdapter(validated).inspect)
 
 
 def validate_content_check_decision(decision: object) -> ContentCheckDecision:

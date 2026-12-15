@@ -475,11 +475,11 @@ def test_endpoint_requires_text_and_response_mode_bindings(example_endpoint):
     class UnlocatedResponse(GuardedPayloadModel):
         projection_contract = response.projection_contract
 
-    with pytest.raises(ValueError, match="request projection must declare its guarded text location"):
+    with pytest.raises(ValueError, match="request projection must declare its inspection binding"):
         replace(example_endpoint, guarded_request_model=UnlocatedRequest)
     with pytest.raises(ValueError, match="provider response mode"):
         replace(example_endpoint, guarded_request_model=ModelessRequest)
-    with pytest.raises(ValueError, match="response projection must declare its guarded text location"):
+    with pytest.raises(ValueError, match="response projection must declare its inspection binding"):
         replace(example_endpoint, guarded_response_model=UnlocatedResponse)
 
 
