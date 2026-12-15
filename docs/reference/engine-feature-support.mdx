@@ -90,8 +90,8 @@ rails = Guardrails(config, require_iorails=True)
 
 Otherwise the facade falls back to `LLMRails` and logs the reason.
 If that configuration selects a rail declared in a local manifest or configures per-tool rails, the facade raises `ValueError` instead, to preserve the configured checks.
-When the facade runs `IORails`, it emits a `UserWarning` that names the parts of the configuration that `IORails` ignores: its own `define flow` or `define user` blocks, a custom `refuse to respond` message, and unused `config.py` hooks. IORails runs hooks from trusted file configurations with input, output, or per-tool rails.
-You can inspect that decision directly with `IORails.unsupported_reason(config, llm)`, which returns the human-readable fallback reason, or `None` when `IORails` can handle the config.
+When the facade runs `IORails`, it emits a `UserWarning` that names the parts of the configuration that `IORails` ignores: its own `define flow` or `define user` blocks, a custom `refuse to respond` message, and unused `config.py` hooks. IORails runs directory hooks only when a custom rail is selected.
+You can inspect that decision directly with `IORails.unsupported_reason(config, llm)`, which returns the human-readable fallback reason, or `None` when `IORails` can plan the rails. To verify action bindings before serving requests, register your actions and parameters and call `await rails.startup()`.
 For the per-rail detail behind the third and fourth conditions, refer to [Rail Engine Support](/reference/rail-engine-support).
 
 ## Feature Support

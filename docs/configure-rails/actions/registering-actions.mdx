@@ -11,7 +11,7 @@ content:
 
 Register a Python action so a Colang flow can call it by name and use its return value. The examples on this page use LLMRails.
 
-For a [custom IORails rail](/configure-guardrails/custom-rails), you can also use `register_action()` to supply the Python function named in its manifest.
+On IORails, declare a [custom rail](/configure-guardrails/custom-rails) with `Rail` and select it in your guardrails configuration. Register its function and parameters on the instance or in a configuration directory’s `init(app)` hook. For built-in rails alone, register overrides directly on the instance.
 
 ## Registration Methods
 

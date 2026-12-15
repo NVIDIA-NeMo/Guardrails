@@ -33,7 +33,7 @@ The `rail.py` module must:
 - Define one module-level `RAIL` value containing a `RailManifest`.
 - Avoid importing the action implementation, configuration implementation, or optional provider packages.
 
-The built-in catalog discovers `rail.py` modules under `nemoguardrails/library`. For application rails, list the directories containing your manifests under `rail_manifest_dirs` in a trusted file configuration. Each instance uses the catalog for its configuration.
+The built-in catalog discovers `rail.py` modules under `nemoguardrails/library`. For custom rails, place `rail.py` in `rails/` or an immediate subdirectory of `rails/` in your [configuration directory](/configure-guardrails/configuration-reference#local-rail-manifests). Each instance uses the catalog for its configuration.
 
 ## Minimal Manifest
 

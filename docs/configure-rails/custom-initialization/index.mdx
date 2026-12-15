@@ -8,7 +8,7 @@ content:
   type: "how_to"
 ---
 
-The `config.py` file contains initialization code that runs once at startup, before the `LLMRails` instance is fully initialized. Use it to register custom providers and set up shared resources. IORails also runs the hook for file configurations with input, output, or per-tool rails. To register model providers or frameworks for IORails, use application startup before constructing `Guardrails`.
+The `config.py` file contains initialization code that runs once at startup, before the `LLMRails` instance is fully initialized. Use it to register custom providers and set up shared resources. IORails runs the hook only when a configuration directory selects a custom rail. To register model providers or frameworks for IORails, use application startup before constructing `Guardrails`.
 
 ## When to Use config.py or actions.py
 

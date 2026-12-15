@@ -8,7 +8,9 @@ content:
   type: "how_to"
 ---
 
-Use a synchronous `config.py` hook to supply application actions and shared resources once per instance. LLMRails runs the hook during construction. Starting in 0.26.0, IORails also runs the hook when a trusted configuration loaded with `RailsConfig.from_path()` selects an input, output, or per-tool rail, including a built-in. If you are upgrading from 0.25.0, review existing `config.py` files in those configurations: IORails previously ignored them.
+Use a synchronous `config.py` hook to supply application actions and shared resources once per instance. LLMRails runs the hook during construction. IORails runs the hook only when a trusted configuration directory selects a custom rail. It loads hooks from imported directories before the root directory. Loading a single YAML file skips neighboring Python files.
+
+If your configuration uses only built-in rails, IORails skips `config.py`. To replace a built-in action, register the replacement on the instance under the original action name.
 
 In embedded Python, you can make the same registration calls on `Guardrails` after construction and before startup or the first request.
 
