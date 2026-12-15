@@ -81,7 +81,7 @@ import warnings
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from nemoguardrails.logging.explain import LLMCallInfo
 
@@ -546,6 +546,9 @@ class GenerationLog(BaseModel):
 
 
 class GenerationResponse(BaseModel):
+    # check_async needs the current turn's action status even when event logging is disabled.
+    _action_failed: bool = PrivateAttr(default=False)
+
     # TODO: add typing for the list of messages
     response: Union[str, List[dict]] = Field(description="The list of the generated messages.")
     llm_output: Optional[dict] = Field(default=None, description="Contains any additional output coming from the LLM.")

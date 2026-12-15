@@ -1039,6 +1039,7 @@ class LLMRails(BaseGuardrails):
         response_events = []
         new_extra_events = []
         exception = None
+        action_failed = False
 
         # The processing is different for Colang 1.0 and 2.0
         if self.config.colang_version == "1.0":
@@ -1049,6 +1050,10 @@ class LLMRails(BaseGuardrails):
                         responses = responses[0:-1]
                     else:
                         responses.append(event["script"])
+                elif event["type"] == "InternalSystemActionFinished":
+                    outcome = event.get("return_value")
+                    if event.get("is_success") is False or (isinstance(outcome, RailOutcome) and outcome.failed):
+                        action_failed = True
                 elif event["type"].endswith("Exception"):
                     exception = event
 
@@ -1164,6 +1169,8 @@ class LLMRails(BaseGuardrails):
                 res = GenerationResponse(response=message_content)
             else:
                 res = GenerationResponse(response=[new_message])
+
+            res._action_failed = action_failed
 
             if reasoning_content:
                 res.reasoning_content = reasoning_content
@@ -1676,7 +1683,7 @@ class LLMRails(BaseGuardrails):
             original_content = str(original_content)
 
         messages = _normalize_messages_for_rails(messages, rails_to_run)
-        options["log"] = {"activated_rails": True, "internal_events": True}
+        options["log"] = {"activated_rails": True}
 
         # An empty state keeps the check stateless; with state=None, every call adds an
         # entry to the never-evicted events_history_cache that later checks never reuse.
@@ -1688,7 +1695,7 @@ class LLMRails(BaseGuardrails):
         blocking_rail = _get_blocking_rail(response)
         result_content = _get_last_response_content(response)
 
-        if _check_execution_failed(response):
+        if response._action_failed:
             return RailsResult(
                 status=RailStatus.BLOCKED,
                 failed=True,
@@ -2171,20 +2178,6 @@ def _get_last_content_by_role(messages: List[dict], role: str) -> str:
         if msg.get("role") == role:
             return msg.get("content", "")
     return ""
-
-
-def _check_execution_failed(response: "GenerationResponse") -> bool:
-    if response.log is None:
-        return False
-    for event in response.log.internal_events or []:
-        if event["type"] != "InternalSystemActionFinished":
-            continue
-        if event.get("is_success") is False:
-            return True
-        outcome = event.get("return_value")
-        if isinstance(outcome, RailOutcome) and outcome.failed:
-            return True
-    return False
 
 
 def _get_blocking_rail(response: "GenerationResponse") -> Optional[str]:

@@ -398,6 +398,34 @@ class TestCheckAsyncIntegration:
         assert next_result.failed is False
 
     @pytest.mark.asyncio
+    async def test_execution_failure_survives_without_generation_log(self, monkeypatch):
+        config = RailsConfig.from_content(
+            colang_content="define flow broken input\n  $result = execute broken_check\n",
+            config={"models": [], "rails": {"input": {"flows": ["broken input"]}}},
+        )
+        rails = LLMRails(config)
+
+        async def broken_check():
+            return RailOutcome.failure(reason="private detail")
+
+        rails.register_action(broken_check, name="broken_check")
+        generate = rails.generate_async
+
+        async def without_log(**kwargs):
+            assert not kwargs["options"]["log"].get("internal_events")
+            response = await generate(**kwargs)
+            response.log = None
+            assert "_action_failed" not in response.model_dump()
+            return response
+
+        monkeypatch.setattr(rails, "generate_async", without_log)
+        result = await rails.check_async([{"role": "user", "content": "hello"}])
+
+        assert result.status == RailStatus.BLOCKED
+        assert result.failed
+        assert "private detail" not in result.content
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("content", ["hello", "block", "modify"])
     async def test_legacy_results_do_not_report_typed_failures(self, mock_rails, content):
         result = await mock_rails.check_async([{"role": "user", "content": content}])
