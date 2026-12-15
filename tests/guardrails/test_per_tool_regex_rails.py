@@ -278,7 +278,13 @@ class TestAreToolCallsSafe:
         )
         result = await manager.are_tool_calls_safe([call], _llm_params("run_sql"))
         assert result.is_safe is False
-        assert result.records[0].return_value["text"] == '{"query": "DROP TABLE users"}'
+        assert result.records[0].return_value == {
+            "allowed": False,
+            "failed": False,
+            "is_match": True,
+            "detections": [r"DROP\s+TABLE"],
+            "source": "tool_call",
+        }
 
     @pytest.mark.asyncio
     async def test_tool_not_listed_in_per_tool_skips_check(self):
