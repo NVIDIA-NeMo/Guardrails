@@ -24,6 +24,7 @@ from nemoguardrails.library.clavata.actions import LabelResult, PolicyResult
 from nemoguardrails.library.clavata.errs import (
     ClavataPluginAPIError,
     ClavataPluginAPIRateLimitError,
+    ClavataPluginConfigurationError,
     ClavataPluginValueError,
 )
 from nemoguardrails.library.clavata.request import (
@@ -407,6 +408,41 @@ class TestClavataClientTransport:
             "wait_for_completion": True,
         }
         assert request.timeout is None
+
+    @pytest.mark.asyncio
+    async def test_clavata_client_reads_environment_api_key_for_each_request(self, monkeypatch):
+        response = CreateJobResponse(
+            job=Job(
+                status="JOB_STATUS_COMPLETED",
+                results=[Result(report=Report(result="OUTCOME_FALSE", sectionEvaluationReports=[]))],
+            )
+        )
+        transport = RecordingHTTPClient(
+            [
+                HTTPResponse(status_code=200, content=response.model_dump_json().encode()),
+                HTTPResponse(status_code=200, content=response.model_dump_json().encode()),
+            ]
+        )
+        monkeypatch.setenv("CLAVATA_API_KEY", "first-key")
+        client = ClavataClient("https://clavata.example", http_client=transport)
+
+        await client.create_job("first", "policy-id")
+        monkeypatch.setenv("CLAVATA_API_KEY", "rotated-key")
+        await client.create_job("second", "policy-id")
+
+        assert transport.requests[0].headers == {"Authorization": "Bearer first-key"}
+        assert transport.requests[1].headers == {"Authorization": "Bearer rotated-key"}
+
+    @pytest.mark.asyncio
+    async def test_clavata_client_requires_api_key_when_request_starts(self, monkeypatch):
+        monkeypatch.delenv("CLAVATA_API_KEY", raising=False)
+        transport = RecordingHTTPClient()
+        client = ClavataClient("https://clavata.example", http_client=transport)
+
+        with pytest.raises(ClavataPluginConfigurationError, match="CLAVATA_API_KEY environment variable is not set"):
+            await client.create_job("hello", "policy-id")
+
+        assert transport.requests == []
 
     @pytest.mark.asyncio
     async def test_clavata_client_closes_owned_shared_client(self, monkeypatch):

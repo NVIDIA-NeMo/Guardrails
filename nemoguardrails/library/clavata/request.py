@@ -155,14 +155,7 @@ class ClavataClient:
     ):
         self.base_endpoint = base_endpoint
         self.http_client = http_client
-
-        # API key can be passed or set in the environment variable CLAVATA_API_KEY
-        self.api_key = api_key or os.environ.get("CLAVATA_API_KEY")
-        if self.api_key is None:
-            raise ClavataPluginConfigurationError(
-                "CLAVATA_API_KEY environment variable is not set. "
-                "An API_KEY is required to make a request to the Clavata API."
-            )
+        self.api_key = api_key
 
     def _get_full_endpoint(self, endpoint: str) -> str:
         return f"{self.base_endpoint}{endpoint}"
