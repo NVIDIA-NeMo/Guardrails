@@ -40,15 +40,15 @@ def init(app):
     app.register_action_param("max_chars", 2000)
 ```
 
-In `config/rails/rail.py`, use `Rail.input()` to declare the rail. Match `name` to the entry in `rails.input.flows` and `action` to the function registered in `init(app)`. The binding passes the current user message as `text`. IORails gets `max_chars` from `register_action_param()`.
+In `config/rails/rail.py`, use `Rail()` to declare the rail. Match `name` to the entry in `rails.input.flows` and `action` to the function registered in `init(app)`. The binding passes the current user message as `text`. IORails gets `max_chars` from `register_action_param()`.
 
 ```python
 from nemoguardrails import Rail
 
-RAIL = Rail.input(
+RAIL = Rail(
     name="limit message length",
     action="check_message_length",
-    bindings={"text": "user_message"},
+    bindings={"text": "payload"},
 )
 ```
 
@@ -74,20 +74,22 @@ Please shorten your message to 2,000 characters or fewer.
 
 ## Choose the Action Parameters
 
-Each factory creates a manifest. You can save it as `RAIL` in `rail.py` or pass it directly to `RailsConfig.from_content()` or `RailsConfig.from_path()` with `rail_manifests=[RAIL]`.
+Your guardrails configuration determines where the rail runs. To check both user messages and assistant replies, list `limit message length` under both `rails.input.flows` and `rails.output.flows`. The same function receives the text being checked each time.
 
-Use the `Rail` factories to keep your application independent of the manifest schema. For typed rail settings or several directions in one manifest, you can construct a full `RailManifest` using the [version 1 schema](/reference/rail-manifests). The factories and full manifests work together in the same configuration. Give each manifest a unique name and declare each action name in only one manifest.
-
-| Factory | Select in your guardrails configuration | Default action parameter |
+| Select in your guardrails configuration | Value of `payload` | Also available |
 | --- | --- | --- |
-| `Rail.input()` | `rails.input.flows` | `user_message` |
-| `Rail.output()` | `rails.output.flows` | `bot_message` |
-| `Rail.tool_call()` | `rails.tool_call.per_tool` | `tool_call` |
-| `Rail.tool_result()` | `rails.tool_result.per_tool` | `tool_result` |
+| `rails.input.flows` | User message (`user_message`) | — |
+| `rails.output.flows` | Assistant reply (`bot_message`) | `user_message` |
+| `rails.tool_call.per_tool` | Proposed call (`tool_call`) | `tool_definition` |
+| `rails.tool_result.per_tool` | Returned result (`tool_result`) | `tool_call` |
 
-Omit `bindings` if your function uses the default parameter name. An explicit mapping replaces the default. Each key names a function parameter and each value names a request variable. For example, `bindings={"call": "tool_call", "result": "tool_result"}` passes both the original call and its result to a tool result action.
+By default, IORails calls your function with a parameter named `payload`. Use `bindings` to replace that default. For example, `{"text": "payload"}` passes the current value as `text`. On an output rail, `{"question": "user_message", "answer": "bot_message"}` passes both messages.
 
-To rewrite text, set `transform_target="user_message"` on `Rail.input()` or `transform_target="bot_message"` on `Rail.output()`. See [Rail Outcomes](/configure-guardrails/actions/rail-outcomes).
+Select a rail only where its function can handle the payload type. IORails checks that named variables are available, but a generic `payload` can be text or a tool object.
+
+To rewrite text, set `transform_target="user_message"` for input or `transform_target="bot_message"` for output. See [Rail Outcomes](/configure-guardrails/actions/rail-outcomes).
+
+`Rail()` creates a manifest. Save it as `RAIL` in `rail.py` or pass it to `RailsConfig.from_content()` or `RailsConfig.from_path()` with `rail_manifests=[RAIL]`. For typed settings, you can also use a full [RailManifest](/reference/rail-manifests). Give each manifest a unique name and declare each action name in only one manifest.
 
 ## When to Register an Action
 
@@ -97,8 +99,8 @@ In your guardrails configuration, list each rail you want to run. Its manifest t
 | --- | --- | --- |
 | Use a built-in rail | Use the shipped manifest. | None. |
 | Replace a built-in rail's action | Use the shipped manifest. Keep the same configured rail name. | Register your function under the original **action name**. |
-| Add a rail whose function lives in an importable module | Add `target="policy:check_message_length"` to `Rail.input()` if the function lives in `policy.py`. | The import supplies the function. You can still register parameters or override the function. |
-| Add a rail whose function your app supplies | Set `action="check_message_length"` in `Rail.input()`. | Register the function in `init(app)` or on the `Guardrails` instance. |
+| Add a rail whose function lives in an importable module | Add `target="policy:check_message_length"` to `Rail()` if the function lives in `policy.py`. | The import supplies the function. You can still register parameters or override the function. |
+| Add a rail whose function your app supplies | Set `action="check_message_length"` in `Rail()`. | Register the function in `init(app)` or on the `Guardrails` instance. |
 
 In embedded Python, call `app.register_action(...)` and `app.register_action_param(...)` after constructing the instance and before serving requests. IORails resolves the function at startup or first use. See the [Rail Manifest Reference](/reference/rail-manifests) for the manifest fields and optional typed configuration.
 
@@ -161,11 +163,11 @@ In `config/rails/order_field/rail.py`, pass the proposed tool call to `check_ord
 ```python
 from nemoguardrails import Rail
 
-RAIL = Rail.tool_call(
+RAIL = Rail(
     name="delivery status only",
     action="check_order_field",
     target="delivery_policy:check_order_field",
-    bindings={"call": "tool_call"},
+    bindings={"call": "payload"},
 )
 ```
 
@@ -174,11 +176,11 @@ In `config/rails/delivery_status/rail.py`, pass the returned result to `check_de
 ```python
 from nemoguardrails import Rail
 
-RAIL = Rail.tool_result(
+RAIL = Rail(
     name="known delivery status",
     action="check_delivery_status",
     target="delivery_policy:check_delivery_status",
-    bindings={"result": "tool_result"},
+    bindings={"result": "payload"},
 )
 ```
 
