@@ -27,7 +27,6 @@ from typing import Any
 import aiohttp
 import httpx
 from aiohttp.abc import AbstractStreamWriter
-from httpx._utils import URLPattern, get_environment_proxies
 from yarl import URL
 
 from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
@@ -60,6 +59,8 @@ class _ModelRequest(aiohttp.ClientRequest):
 def model_proxy(base_url: str) -> str | None:
     # Keep HTTPX's scheme, host, port and NO_PROXY precedence. The model
     # client sends to one origin and never follows redirects.
+    from httpx._utils import URLPattern, get_environment_proxies
+
     url = httpx.URL(base_url)
     routes = [(URLPattern(pattern), proxy) for pattern, proxy in get_environment_proxies().items()]
     return next((proxy for pattern, proxy in sorted(routes, key=lambda route: route[0]) if pattern.matches(url)), None)
