@@ -22,7 +22,20 @@ verdict. Capture the full check objects so tests can inspect text and context.
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     InputContentCheck,
+    InspectionPolicy,
+    OutputContextRequirement,
+    _ResolvedContentChecker,
 )
+from nemoguardrails.server.experimental.provider.inspection import CheckKind
+
+
+def resolved_stream_checker(checker, buffering):
+    policy = InspectionPolicy(
+        frozenset({CheckKind.OUTPUT_TEXT}) if buffering else frozenset(),
+        buffering,
+        OutputContextRequirement.USER_TEXT if buffering else OutputContextRequirement.NONE,
+    )
+    return _ResolvedContentChecker(policy, checker.inspect)
 
 
 class StaticChecker:

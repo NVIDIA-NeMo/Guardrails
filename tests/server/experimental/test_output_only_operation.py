@@ -38,7 +38,7 @@ from nemoguardrails.server.experimental._content_checker import (
     validate_content_checker,
 )
 from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation, UnsupportedGuardedPayload
-from nemoguardrails.server.experimental._guarded_stream import guard_provider_stream
+from nemoguardrails.server.experimental._guarded_stream import StreamInspection, guard_provider_stream
 from nemoguardrails.server.experimental._http_kernel import (
     BufferedHttpResponse,
     GuardedHttpOperation,
@@ -67,8 +67,10 @@ CONTEXT = InspectionView((InspectionMessage("user", "original question"),), ())
 
 
 class Checker:
-    def __init__(self, requirement=OutputContextRequirement.NONE, decision=ContentAllowed(), checks=OUTPUT):
-        self.policy = InspectionPolicy(checks, output_context=requirement)
+    def __init__(
+        self, requirement=OutputContextRequirement.NONE, decision=ContentAllowed(), checks=OUTPUT, buffering=None
+    ):
+        self.policy = InspectionPolicy(checks, buffering, output_context=requirement)
         self.decision = decision
         self.calls = []
 
@@ -347,15 +349,13 @@ async def test_cancellation_during_output_check_propagates():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("context", [None, CONTEXT])
 async def test_stream_windows_receive_independent_output_context(context):
-    checker = Checker()
+    checker = Checker(buffering=StreamBufferingPolicy(1, 0))
     source = Source([b'data: {"text":"answer"}\n\n'])
     chunks = [
         chunk
         async for chunk in guard_provider_stream(
             source,
-            checker=validate_content_checker(checker),
-            streaming_policy=StreamBufferingPolicy(1, 0),
-            input_message=context,
+            inspection=StreamInspection(validate_content_checker(checker), context),
             adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
             render_outcome=render_test_outcome,
         )
@@ -365,22 +365,10 @@ async def test_stream_windows_receive_independent_output_context(context):
     assert source.closed
 
 
-@pytest.mark.asyncio
-async def test_missing_stream_context_closes_source_without_reading():
-    checker = Checker(OutputContextRequirement.USER_TEXT)
-    source = Source([b'data: {"text":"answer"}\n\n'])
+def test_missing_stream_context_is_rejected_before_opening_source():
+    checker = Checker(OutputContextRequirement.USER_TEXT, buffering=StreamBufferingPolicy(1, 0))
     with pytest.raises(UnsupportedContentCheckerConfiguration):
-        async for _ in guard_provider_stream(
-            source,
-            checker=validate_content_checker(checker),
-            streaming_policy=StreamBufferingPolicy(1, 0),
-            input_message=None,
-            adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
-            render_outcome=render_test_outcome,
-        ):
-            pytest.fail("No content may be released")
-    assert source.closed
-    assert source.read_calls == 0
+        StreamInspection(validate_content_checker(checker), None)
 
 
 @pytest.mark.asyncio
@@ -394,9 +382,10 @@ async def test_stream_context_requirement_is_checked_before_http_dispatch():
         await execute_streaming_http(
             request,
             dispatch=dispatch,
-            checker=validate_content_checker(Checker(OutputContextRequirement.USER_TEXT)),
-            streaming_policy=StreamBufferingPolicy(1, 0),
-            input_message=None,
+            checker=validate_content_checker(
+                Checker(OutputContextRequirement.USER_TEXT, buffering=StreamBufferingPolicy(1, 0))
+            ),
+            context=None,
             adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
             render_outcome=render_test_outcome,
             max_event_bytes=1000,

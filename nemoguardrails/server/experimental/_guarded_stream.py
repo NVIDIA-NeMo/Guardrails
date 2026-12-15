@@ -28,11 +28,10 @@ from nemoguardrails.server.experimental._buffered_kernel import (
     inspect_view,
 )
 from nemoguardrails.server.experimental._content_checker import (
-    ContentChecker,
     ContentCheckFailed,
     StreamBufferingPolicy,
     _ResolvedContentChecker,
-    prepare_stream_checker,
+    validate_output_context,
 )
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
@@ -128,6 +127,20 @@ def validate_streaming_policy(streaming_policy: StreamBufferingPolicy | None) ->
         raise UnsupportedStreamInspection("Guarded streams cannot release output before checking it.")
 
 
+@dataclass(frozen=True, slots=True)
+class StreamInspection:
+    """Validate a resolved policy and its context before opening the upstream stream."""
+
+    checker: _ResolvedContentChecker
+    context: InspectionView | None
+
+    def __post_init__(self) -> None:
+        policy = self.checker.policy
+        if policy.inspect_output:
+            validate_streaming_policy(policy.stream_buffering)
+            validate_output_context(policy.output_context, self.context)
+
+
 def _take_checked_events(
     pending: list[_PendingStreamEvent],
     text_count: int,
@@ -208,9 +221,7 @@ def _encoded_outcome(
 async def guard_provider_stream(
     source: AsyncIterator[bytes],
     *,
-    checker: ContentChecker | _ResolvedContentChecker,
-    streaming_policy: StreamBufferingPolicy | None,
-    input_message: GuardedMessage | InspectionView | None,
+    inspection: StreamInspection,
     adapter: ProviderStreamAdapter,
     render_outcome: StreamOutcomeRenderer,
     max_event_bytes: int = 1024 * 1024,
@@ -218,11 +229,6 @@ async def guard_provider_stream(
     close: StreamClose | None = None,
 ) -> AsyncIterator[bytes]:
     """Release provider SSE events only after required output checks pass.
-
-    Output context is independent of input inspection. Resolved checkers declare
-    their context requirements; legacy callbacks require one user text message.
-    The input_message argument also accepts an inspection view or absent context
-    and is normalized before any events are consumed.
 
     Iteration attempts bounded, shielded cleanup of ``source`` and the optional
     resource-owner ``close`` callback, including when arguments are rejected.
@@ -234,7 +240,7 @@ async def guard_provider_stream(
     """
 
     try:
-        checker, context = prepare_stream_checker(checker, input_message, streaming_policy)
+        streaming_policy = inspection.checker.policy.stream_buffering
         if any(type(limit) is not int or limit <= 0 for limit in (max_event_bytes, max_pending_bytes)):
             raise ValueError("Stream byte limits must be positive.")
     except (TypeError, ValueError):
@@ -246,7 +252,6 @@ async def guard_provider_stream(
             async for chunk in source:
                 yield chunk
             return
-        validate_streaming_policy(streaming_policy)
 
         pending: list[_PendingStreamEvent] = []
         pending_bytes = 0
@@ -303,7 +308,7 @@ async def guard_provider_stream(
             checked_events = _take_checked_events(pending, window.release_count)
             pending_bytes -= sum(len(event.raw) for event in checked_events)
             view = InspectionView.text(GuardedMessage("assistant", "".join(window.processing)))
-            stopped = await inspect_view(InspectionStage.OUTPUT, checker, view, context)
+            stopped = await inspect_view(InspectionStage.OUTPUT, inspection.checker, view, inspection.context)
             if stopped is None:
                 for event in checked_events:
                     yield event.raw

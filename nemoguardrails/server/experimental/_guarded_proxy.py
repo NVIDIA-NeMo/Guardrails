@@ -32,9 +32,7 @@ from nemoguardrails.server.experimental._guarded_operation import (
     UnsupportedGuardedRepresentation,
 )
 from nemoguardrails.server.experimental._guarded_stream import (
-    StreamInspectionUnsupported,
     StreamOutcome,
-    UnsupportedStreamInspection,
 )
 from nemoguardrails.server.experimental._http_kernel import (
     BufferedHttpRequest,
@@ -215,13 +213,6 @@ def create_guarded_http_operation(
                     UnsupportedGuardedPayload("The guarded endpoint does not have streaming dispatch configured."),
                 )
             )
-        streaming_policy = prepared_input.resolved.policy.stream_buffering
-        if prepared_input.resolved.policy.inspect_output and streaming_policy is None:
-            return errors.renderer(
-                StreamInspectionUnsupported(
-                    UnsupportedStreamInspection("Guarded output streaming requires a buffering policy.")
-                )
-            )
 
         async def dispatch(request: BufferedHttpRequest):
             if policy_stream_dispatch is not None:
@@ -234,8 +225,7 @@ def create_guarded_http_operation(
             guardable.request,
             dispatch=dispatch,
             checker=prepared_input.resolved,
-            streaming_policy=streaming_policy,
-            input_message=prepared_input.output_context,
+            context=prepared_input.output_context,
             adapter=stream_binding.create_adapter(),
             render_outcome=render_stream_outcome,
             max_event_bytes=max_stream_event_bytes,

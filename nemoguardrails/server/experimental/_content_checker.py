@@ -256,26 +256,6 @@ class _ResolvedContentChecker:
     inspect: Callable[[InspectionCheck], Awaitable[ContentCheckDecision]]
 
 
-def prepare_stream_checker(
-    checker: ContentChecker | _ResolvedContentChecker,
-    context: GuardedMessage | InspectionView | None,
-    streaming_policy: StreamBufferingPolicy | None,
-) -> tuple[_ResolvedContentChecker, InspectionView | None]:
-    """Adapt direct stream callbacks using the caller's explicit buffering policy."""
-    if not isinstance(checker, _ResolvedContentChecker):
-        policy = ContentInspectionPolicy(False, streaming_policy is not None, streaming_policy)
-        checker = _ResolvedContentChecker(policy.as_inspection_policy(), TextCheckerAdapter(checker).inspect)
-    if isinstance(context, GuardedMessage):
-        if context.role != "user":
-            raise ValueError("A guarded stream requires a user input message.")
-        context = InspectionView.text(context)
-    if context is not None and not isinstance(context, InspectionView):
-        raise TypeError("Stream checking context must be an inspection view or null.")
-    if streaming_policy is not None:
-        validate_output_context(checker.policy.output_context, context)
-    return checker, context
-
-
 @dataclass(frozen=True, slots=True)
 class TextCheckerAdapter:
     checker: ContentChecker

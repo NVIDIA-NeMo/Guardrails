@@ -24,7 +24,11 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from nemoguardrails.server.experimental._content_checker import ContentAllowed, StreamBufferingPolicy
-from nemoguardrails.server.experimental._guarded_stream import guard_provider_stream
+from nemoguardrails.server.experimental._guarded_stream import StreamInspection, guard_provider_stream
+from nemoguardrails.server.experimental.provider.inspection import (
+    InspectionMessage,
+    InspectionView,
+)
 from nemoguardrails.server.experimental.provider.projection_policy import (
     EXTENSION,
     export_payload_schema,
@@ -39,7 +43,7 @@ from nemoguardrails.server.experimental.provider.stream import (
     StreamEventRole,
     UnsupportedProviderStream,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
     PAYLOAD_CONTRACT,
     REQUEST_CONSTRAINED_FIELDS,
@@ -59,6 +63,7 @@ from nemoguardrails.server.experimental.providers.openai.chat_completions.stream
     ChatCompletionsStreamPayloadProjection,
 )
 from nemoguardrails.server.experimental.providers.openai.errors import render_openai_error
+from tests.server.experimental.checkers import resolved_stream_checker
 
 
 def event(payload):
@@ -378,8 +383,8 @@ class StreamChecker:
     def __init__(self):
         self.checked = []
 
-    async def check_output(self, check):
-        self.checked.append(check.output_content)
+    async def inspect(self, check):
+        self.checked.append(check.text)
         return ContentAllowed()
 
 
@@ -399,9 +404,10 @@ async def guarded_events(events, chunk_size=1):
             raw
             async for raw in guard_provider_stream(
                 source(),
-                checker=checker,
-                streaming_policy=StreamBufferingPolicy(chunk_size, 0),
-                input_message=GuardedMessage("user", "question"),
+                inspection=StreamInspection(
+                    resolved_stream_checker(checker, StreamBufferingPolicy(chunk_size, 0)),
+                    InspectionView((InspectionMessage("user", "question"),), ()),
+                ),
                 adapter=ClassifiedStreamAdapter(STREAM_CLASSIFIER, ChatCompletionsStreamHooks()),
                 render_outcome=render_openai_error,
             )
