@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from nemoguardrails.server.experimental._content_checker import ContentAllowed, StreamBufferingPolicy
 from nemoguardrails.server.experimental._guarded_stream import StreamInspection, guard_provider_stream
 from nemoguardrails.server.experimental.provider.inspection import (
+    InspectionContext,
     InspectionMessage,
 )
 from nemoguardrails.server.experimental.provider.projection_policy import (
@@ -405,7 +406,7 @@ async def guarded_events(events, chunk_size=1):
                 source(),
                 inspection=StreamInspection(
                     resolved_stream_checker(checker, StreamBufferingPolicy(chunk_size, 0)),
-                    (InspectionMessage("user", "question"),),
+                    InspectionContext((InspectionMessage("user", "question"),)),
                 ),
                 adapter=ClassifiedStreamAdapter(STREAM_CLASSIFIER, ChatCompletionsStreamHooks()),
                 render_outcome=render_openai_error,

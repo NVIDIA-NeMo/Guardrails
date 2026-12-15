@@ -29,8 +29,10 @@ from nemoguardrails.server.experimental._guarded_operation import (
     UnsupportedGuardedPayload,
 )
 from nemoguardrails.server.experimental.provider.inspection import (
+    INPUT_CHECKS,
+    OUTPUT_CHECKS,
     InspectionCheck,
-    InspectionMessage,
+    InspectionContext,
     InspectionView,
 )
 
@@ -78,12 +80,16 @@ async def inspect_view(
     stage: InspectionStage,
     resolved: _ResolvedContentChecker,
     view: InspectionView,
-    context: tuple[InspectionMessage, ...] = (),
+    context: InspectionContext = InspectionContext(),
 ) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | OperationProjectionFailed | None:
     """Check each required subject in order, stopping before any rejected content is released."""
-    if not view.subjects:
+    stage_checks = INPUT_CHECKS if stage is InspectionStage.INPUT else OUTPUT_CHECKS
+    required = resolved.policy.checks & stage_checks
+    if required.difference(subject.kind for subject in view.subjects):
         return OperationProjectionFailed(stage, UnsupportedGuardedPayload("Missing required inspection subject."))
     for subject in view.subjects:
+        if subject.kind not in required:
+            continue
         try:
             decision = validate_content_check_decision(await resolved.inspect(InspectionCheck(view, subject, context)))
         except UnsupportedContentModification as failure:

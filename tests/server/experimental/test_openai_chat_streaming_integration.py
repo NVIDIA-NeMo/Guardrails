@@ -201,7 +201,7 @@ async def test_streaming_chat_uses_one_prepared_request_and_preserves_provider_s
     assert source.closed is True
     input_check = checker.calls[0][1]
     # Output checks get the message the input rail actually checked, not a re-projection.
-    assert all(call.context == input_check.view.messages for kind, call in checker.calls if kind == "output")
+    assert all(call.context.messages == input_check.view.messages for kind, call in checker.calls if kind == "output")
 
 
 @pytest.mark.asyncio

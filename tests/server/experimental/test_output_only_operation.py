@@ -48,6 +48,7 @@ from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,
     CheckKind,
     InspectionCheck,
+    InspectionContext,
     InspectionMessage,
     InspectionView,
     RequestInspection,
@@ -60,7 +61,7 @@ from tests.server.experimental.test_streaming_http import Source
 
 OUTPUT = frozenset({CheckKind.OUTPUT_TEXT})
 BODY = b'{ "text": "original answer", "opaque": 7 }'
-CONTEXT = (InspectionMessage("user", "original question"),)
+CONTEXT = InspectionContext((InspectionMessage("user", "original question"),))
 
 
 class Checker:
@@ -82,7 +83,7 @@ class Checker:
 
 
 @asynccontextmanager
-async def retrieval(checker, *, context=(), response_body=BODY):
+async def retrieval(checker, *, context=InspectionContext(), response_body=BODY):
     forwarded = []
     validated = []
     outcomes = []
@@ -147,7 +148,7 @@ async def test_bodyless_get_checks_output_without_fabricating_input():
     assert (b"x-request-id", b"example") in request.headers
     assert not any(name == b"content-type" for name, _ in request.headers)
     assert [check.kind for check in checker.calls] == [CheckKind.OUTPUT_TEXT]
-    assert checker.calls[0].context == ()
+    assert checker.calls[0].context == InspectionContext()
     assert outcomes == []
 
 
@@ -183,9 +184,9 @@ async def test_input_check_cannot_silently_disappear_on_output_only_operation():
 @pytest.mark.parametrize(
     "context",
     [
-        (),
-        (InspectionMessage("assistant", "answer"),),
-        (InspectionMessage("user", None),),
+        InspectionContext(),
+        InspectionContext((InspectionMessage("assistant", "answer"),)),
+        InspectionContext((InspectionMessage("user", None),)),
     ],
 )
 async def test_missing_user_context_rejects_before_dispatch(context):
@@ -258,7 +259,7 @@ async def test_input_subject_and_output_context_can_be_different():
     )
     assert isinstance(outcome, OperationCompleted)
     assert checker.calls[0].view is input_view
-    assert checker.calls[0].context == ()
+    assert checker.calls[0].context == InspectionContext()
     assert checker.calls[1].context is CONTEXT
 
 
@@ -281,7 +282,7 @@ async def test_input_subject_does_not_implicitly_satisfy_explicitly_missing_cont
 
 @pytest.mark.asyncio
 async def test_user_text_requirement_accepts_history():
-    context = (InspectionMessage("system", "context"), *CONTEXT)
+    context = InspectionContext((InspectionMessage("system", "context"), *CONTEXT.messages))
     checker = Checker(OutputContextRequirement.USER_TEXT)
     async with retrieval(checker, context=context) as (client, forwarded, _, _):
         response = await client.get("/documents/doc_1?view=plain")
@@ -336,7 +337,7 @@ async def test_cancellation_during_output_check_propagates():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("context", [(), CONTEXT])
+@pytest.mark.parametrize("context", [InspectionContext(), CONTEXT])
 async def test_stream_windows_receive_independent_output_context(context):
     checker = Checker(buffering=StreamBufferingPolicy(1, 0))
     source = Source([b'data: {"text":"answer"}\n\n'])
@@ -357,7 +358,7 @@ async def test_stream_windows_receive_independent_output_context(context):
 def test_missing_stream_context_is_rejected_before_opening_source():
     checker = Checker(OutputContextRequirement.USER_TEXT, buffering=StreamBufferingPolicy(1, 0))
     with pytest.raises(UnsupportedContentCheckerConfiguration):
-        StreamInspection(validate_content_checker(checker), ())
+        StreamInspection(validate_content_checker(checker), InspectionContext())
 
 
 @pytest.mark.asyncio
@@ -374,7 +375,7 @@ async def test_stream_context_requirement_is_checked_before_http_dispatch():
             checker=validate_content_checker(
                 Checker(OutputContextRequirement.USER_TEXT, buffering=StreamBufferingPolicy(1, 0))
             ),
-            context=(),
+            context=InspectionContext(),
             adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
             render_outcome=render_test_outcome,
             max_event_bytes=1000,

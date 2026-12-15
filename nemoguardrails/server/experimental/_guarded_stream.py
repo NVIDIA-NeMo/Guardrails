@@ -36,7 +36,7 @@ from nemoguardrails.server.experimental._inspection import (
     inspect_view,
 )
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
-from nemoguardrails.server.experimental.provider.inspection import InspectionMessage, InspectionView
+from nemoguardrails.server.experimental.provider.inspection import InspectionContext, InspectionView
 from nemoguardrails.server.experimental.provider.sse import (
     AmbiguousServerSentEvent,
     ServerSentEvent,
@@ -131,7 +131,7 @@ class StreamInspection:
     """Validate a resolved policy and its context before opening the upstream stream."""
 
     checker: _ResolvedContentChecker
-    context: tuple[InspectionMessage, ...]
+    context: InspectionContext
 
     def __post_init__(self) -> None:
         policy = self.checker.policy

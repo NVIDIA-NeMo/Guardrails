@@ -503,7 +503,7 @@ async def test_recorded_stream_releases_only_approved_prefix(
         )
         for window in range(allowed_windows + 1)
     ]
-    assert all(check.context[0].content == USER_MESSAGE for kind, check in checker.calls if kind == "output")
+    assert all(check.context.messages[0].content == USER_MESSAGE for kind, check in checker.calls if kind == "output")
     assert response.status_code == 200
     assert response.headers["content-type"].partition(";")[0] == "text/event-stream"
     received = stream_events(response.content)

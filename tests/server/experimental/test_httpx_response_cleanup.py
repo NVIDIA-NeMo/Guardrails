@@ -27,6 +27,7 @@ from nemoguardrails.server.experimental._httpx_response import _HttpxResponseBod
 from nemoguardrails.server.experimental._provider_transport import ProviderTransport
 from nemoguardrails.server.experimental._streaming_http import execute_streaming_http
 from nemoguardrails.server.experimental.provider.inspection import (
+    InspectionContext,
     InspectionMessage,
 )
 from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
@@ -215,7 +216,7 @@ async def test_httpx_owner_cleanup_survives_asgi_disconnect_and_send_failure(ins
             BufferedHttpRequest("POST", "/v1/chat/completions", b"/v1/chat/completions", b"", (), b"{}"),
             dispatch=dispatch,
             checker=resolved_stream_checker(AllowingChecker(), StreamBufferingPolicy(1, 0) if inspect_output else None),
-            context=(InspectionMessage("user", "question"),),
+            context=InspectionContext((InspectionMessage("user", "question"),)),
             adapter=binding.create_adapter(),
             render_outcome=lambda _outcome: BufferedHttpResponse(502, (), b"error"),
             max_event_bytes=1024,

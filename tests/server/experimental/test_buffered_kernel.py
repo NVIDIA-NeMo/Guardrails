@@ -170,7 +170,7 @@ async def test_input_and_output_checks_share_one_checker_and_context(operation):
     assert checker.calls[1][1].text == "question"
     assert checker.calls[2] == "dispatch"
     assert checker.calls[3][0] == "output"
-    assert checker.calls[3][1].context == (InspectionMessage("user", "question"),)
+    assert checker.calls[3][1].context.messages == (InspectionMessage("user", "question"),)
     assert checker.calls[3][1].text == "answer"
 
 
@@ -193,7 +193,7 @@ async def test_output_only_inspection_still_projects_effective_input_context(ope
         "policy",
         "output",
     ]
-    assert checker.calls[-1][1].context[0].content == "question"
+    assert checker.calls[-1][1].context.messages[0].content == "question"
 
 
 @pytest.mark.asyncio

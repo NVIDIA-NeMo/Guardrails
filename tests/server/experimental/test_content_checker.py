@@ -33,6 +33,7 @@ from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,
     CheckKind,
     InspectionCheck,
+    InspectionContext,
     InspectionMessage,
     InspectionView,
 )
@@ -79,8 +80,8 @@ def test_output_check_preserves_source_contract():
     """Carry effective input context alongside generated output text."""
 
     view = InspectionView.assistant_text("answer")
-    check = InspectionCheck(view, view.subjects[0], (InspectionMessage("user", "question"),))
-    assert check.context[0].content == "question"
+    check = InspectionCheck(view, view.subjects[0], InspectionContext((InspectionMessage("user", "question"),)))
+    assert check.context.messages[0].content == "question"
     assert check.text == "answer"
 
 

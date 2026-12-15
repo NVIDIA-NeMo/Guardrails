@@ -38,9 +38,10 @@ from nemoguardrails.server.experimental._inspection import (
     inspect_view,
 )
 from nemoguardrails.server.experimental.provider.inspection import (
-    CheckKind,
+    INPUT_CHECKS,
+    OUTPUT_CHECKS,
     ContentInspectionNotApplicable,
-    InspectionMessage,
+    InspectionContext,
     InspectionView,
     RequestInspection,
 )
@@ -62,7 +63,7 @@ class PreparedOperationInput(Generic[RequestT]):
 
     request: RequestT
     resolved: _ResolvedContentChecker
-    output_context: tuple[InspectionMessage, ...]
+    output_context: InspectionContext
 
 
 async def prepare_operation_input(
@@ -93,7 +94,7 @@ async def prepare_operation_input(
         return OperationProjectionFailed(InspectionStage.INPUT, failure)
     if not isinstance(projected, RequestInspection):
         raise TypeError("A request projection must return RequestInspection.")
-    if any(subject.kind != CheckKind.INPUT_TEXT for subject in projected.input_view.subjects):
+    if any(subject.kind not in INPUT_CHECKS for subject in projected.input_view.subjects):
         raise ValueError("A request projection must select input subjects.")
 
     try:
@@ -133,7 +134,7 @@ async def execute_prepared_buffered_operation(
             return OperationCompleted(response)
         if not isinstance(output_view, InspectionView):
             raise TypeError("A response projection must return InspectionView or ContentInspectionNotApplicable.")
-        if any(subject.kind != CheckKind.OUTPUT_TEXT for subject in output_view.subjects):
+        if any(subject.kind not in OUTPUT_CHECKS for subject in output_view.subjects):
             raise ValueError("A response projection must select output subjects.")
         stopped = await inspect_view(InspectionStage.OUTPUT, prepared.resolved, output_view, prepared.output_context)
         if stopped is not None:

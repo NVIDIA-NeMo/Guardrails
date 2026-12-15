@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 
 from nemoguardrails.server.experimental._http_paths import GuardedOperationPath
-from nemoguardrails.server.experimental.provider.inspection import CheckKind
+from nemoguardrails.server.experimental.provider.inspection import INPUT_CHECKS, OUTPUT_CHECKS, CheckKind
 from nemoguardrails.server.experimental.provider.payload import (
     GuardedPayloadModel,
     GuardedRequestModel,
@@ -38,8 +38,11 @@ def _projection_capabilities(
         raise ValueError(f"The guarded {direction} projection must declare its inspection binding.")
     if not custom and model.locate_guarded_message is GuardedPayloadModel.locate_guarded_message:
         return frozenset({kind})
+    allowed = INPUT_CHECKS if kind == CheckKind.INPUT_TEXT else OUTPUT_CHECKS
     declared = model.inspection_capabilities
-    if not isinstance(declared, frozenset) or any(not isinstance(item, CheckKind) or item != kind for item in declared):
+    if not isinstance(declared, frozenset) or any(
+        not isinstance(item, CheckKind) or item not in allowed for item in declared
+    ):
         raise ValueError(
             f"{model.__name__} must declare inspection_capabilities for its custom {kind.value} projection."
         )

@@ -30,10 +30,10 @@ their capabilities from the guarded text locations. A custom projection
 must declare `inspection_capabilities` as a frozenset of the check kinds it
 supplies in its direction. Use an empty frozenset if it supplies none.
 
-Output context is a tuple of messages. The server never selects input targets
-from that tuple. Use `RequestInspection.user_text(text)` when the same user
-text serves both purposes. For separate context, pass the input view and
-context messages to `RequestInspection` explicitly. An output-only operation
+`InspectionContext` carries request information for output checks. The server
+never selects input targets from its messages. Use `RequestInspection.user_text(text)`
+when the same user text serves both purposes. For separate context, pass the
+input view and an `InspectionContext` to `RequestInspection`. An output-only operation
 can supply context without running input checks or inventing a user prompt.
 
 The [output-only tests](../../../tests/server/experimental/test_output_only_operation.py)
@@ -50,7 +50,10 @@ The server validates context before checking input or dispatching upstream.
 | `NONE` | Optional. The server still passes available context. |
 | `USER_TEXT` | Must include user text. Other messages are allowed. |
 
-The server calls `inspect(check)` in subject order. Use `check.text` for the
+The server intersects the configured checks with `INPUT_CHECKS` or `OUTPUT_CHECKS`
+for the current stage. Each required kind must have a target before checking
+begins. The server calls `inspect(check)` in subject order for enabled kinds.
+Read output context from `check.context.messages`. Use `check.text` for the
 selected text. A checker that needs history can read the view through
 `check.subject.message_index`. The [library adapter](./rails/_adapter.py)
 ends the conversation at that index so the library checks the intended message.

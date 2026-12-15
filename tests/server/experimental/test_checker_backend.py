@@ -36,6 +36,7 @@ from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,
     CheckKind,
     InspectionCheck,
+    InspectionContext,
     InspectionMessage,
     InspectionSubject,
     InspectionView,
@@ -99,7 +100,7 @@ async def test_replacement_checker_preserves_server_enforcement_and_transport(st
     assert forwarded[0].body == body
     assert checker.policy_reads == 1
     assert [check.kind for check in checker.calls] == [CheckKind.INPUT_TEXT, CheckKind.OUTPUT_TEXT]
-    assert checker.calls[1].context == checker.calls[0].view.messages
+    assert checker.calls[1].context.messages == checker.calls[0].view.messages
     if code is None:
         assert response.status_code == 200
         assert response.content == (stream_body if streaming else buffered_body)
@@ -169,7 +170,7 @@ async def test_library_adapter_owns_target_selection_and_rail_translation(kind, 
         ),
         (subject,),
     )
-    context = (InspectionMessage("user", "original request"),)
+    context = InspectionContext((InspectionMessage("user", "original request"),))
     decision = await GuardrailsChecker(rails).inspect(InspectionCheck(view, subject, context))
     assert isinstance(decision, ContentAllowed)
     rails.check_async.assert_awaited_once_with(

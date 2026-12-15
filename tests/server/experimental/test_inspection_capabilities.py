@@ -31,6 +31,7 @@ from nemoguardrails.server.experimental._inspection import InspectionStage, Oper
 from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,
     CheckKind,
+    InspectionContext,
     InspectionMessage,
     InspectionSubject,
     InspectionView,
@@ -99,7 +100,9 @@ async def test_second_provider_shape_uses_the_same_kernel():
     checker = RecordingChecker(frozenset({CheckKind.OUTPUT_TEXT}))
     operation = BufferedGuardedOperation(
         "other.invoke",
-        lambda value: RequestInspection(output_context=(InspectionMessage("user", value["prompt"]),)),
+        lambda value: RequestInspection(
+            output_context=InspectionContext((InspectionMessage("user", value["prompt"]),))
+        ),
         lambda value: InspectionView(
             (InspectionMessage("assistant", value["answer"]),),
             (InspectionSubject(CheckKind.OUTPUT_TEXT, 0),),
@@ -114,7 +117,7 @@ async def test_second_provider_shape_uses_the_same_kernel():
     outcome = await execute_buffered_operation(operation, validate_content_checker(checker), request, dispatch)
     assert isinstance(outcome, OperationCompleted)
     assert outcome.response is response
-    assert checker.calls[0].context[0].content == "weather?"
+    assert checker.calls[0].context.messages[0].content == "weather?"
     unsupported = await execute_buffered_operation(
         replace(operation, capabilities=frozenset()), validate_content_checker(checker), request, dispatch
     )
@@ -172,7 +175,7 @@ async def test_check_exposes_only_the_selected_text():
             (InspectionSubject(kind, 1),),
         )
 
-    context = (InspectionMessage("user", "context"),)
+    context = InspectionContext((InspectionMessage("user", "context"),))
     operation = BufferedGuardedOperation(
         "example.invoke",
         lambda _: RequestInspection(project(CheckKind.INPUT_TEXT, "user", "question"), context),
@@ -186,4 +189,44 @@ async def test_check_exposes_only_the_selected_text():
 
     assert result == OperationCompleted("original")
     assert checker.text_calls == [("input", "question"), ("output", "answer")]
-    assert checker.calls[1][1].context[0].content == "context"
+    assert checker.calls[1][1].context.messages[0].content == "context"
+
+
+@pytest.mark.asyncio
+async def test_stage_selects_only_configured_subjects_in_projection_order(monkeypatch):
+    from nemoguardrails.server.experimental import _inspection
+
+    # Model a stage with two eligible kinds without adding a new provider profile.
+    monkeypatch.setattr(_inspection, "OUTPUT_CHECKS", TEXT_CHECKS)
+    checker = RecordingChecker(frozenset({CheckKind.OUTPUT_TEXT}))
+    view = InspectionView(
+        (
+            InspectionMessage("assistant", "first"),
+            InspectionMessage("user", "skip"),
+            InspectionMessage("assistant", "last"),
+        ),
+        (
+            InspectionSubject(CheckKind.OUTPUT_TEXT, 2),
+            InspectionSubject(CheckKind.INPUT_TEXT, 1),
+            InspectionSubject(CheckKind.OUTPUT_TEXT, 0),
+        ),
+    )
+
+    stopped = await _inspection.inspect_view(InspectionStage.OUTPUT, validate_content_checker(checker), view)
+
+    assert stopped is None
+    assert [check.text for check in checker.calls] == ["last", "first"]
+
+
+@pytest.mark.asyncio
+async def test_missing_required_kind_fails_before_checking_other_subjects(monkeypatch):
+    from nemoguardrails.server.experimental import _inspection
+
+    monkeypatch.setattr(_inspection, "OUTPUT_CHECKS", TEXT_CHECKS)
+    checker = RecordingChecker(TEXT_CHECKS)
+    stopped = await _inspection.inspect_view(
+        InspectionStage.OUTPUT, validate_content_checker(checker), InspectionView.assistant_text("answer")
+    )
+
+    assert isinstance(stopped, OperationProjectionFailed)
+    assert checker.calls == []

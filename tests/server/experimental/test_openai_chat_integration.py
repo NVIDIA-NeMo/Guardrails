@@ -124,7 +124,7 @@ def test_buffered_request_preparation_preserves_the_complete_provider_request():
 
     inspection = operation.operation.input_projection(prepared)
     assert inspection.input_view.messages[0].content == "question"
-    assert inspection.output_context is inspection.input_view.messages
+    assert inspection.output_context.messages is inspection.input_view.messages
     assert operation.forward_request(prepared) is request
 
 
@@ -179,7 +179,7 @@ async def test_openai_chat_passes_checks_without_rewriting_provider_http(proxy_h
     assert (b"x-provider-option", b"preserve") in dispatched[0].headers
     assert [call[0] for call in checker.calls] == ["input", "output"]
     assert checker.calls[0][1].text == "question"
-    assert checker.calls[1][1].context[0].content == "question"
+    assert checker.calls[1][1].context.messages[0].content == "question"
     assert checker.calls[1][1].text == "answer"
 
 
@@ -858,9 +858,13 @@ async def _post_to_custom_endpoint(endpoint, checker, dispatch):
 
 @pytest.mark.asyncio
 async def test_json_request_projection_owns_output_context():
-    from nemoguardrails.server.experimental.provider.inspection import InspectionMessage, RequestInspection
+    from nemoguardrails.server.experimental.provider.inspection import (
+        InspectionContext,
+        InspectionMessage,
+        RequestInspection,
+    )
 
-    context = (InspectionMessage("user", "separate context"),)
+    context = InspectionContext((InspectionMessage("user", "separate context"),))
 
     class Request(CHAT_COMPLETIONS_ENDPOINT.guarded_request_model):
         inspection_capabilities = frozenset({CheckKind.INPUT_TEXT})

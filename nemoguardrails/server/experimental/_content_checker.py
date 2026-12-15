@@ -23,9 +23,11 @@ from typing import Protocol, TypeAlias, cast
 from fastapi import Request
 
 from nemoguardrails.server.experimental.provider.inspection import (
+    INPUT_CHECKS,
+    OUTPUT_CHECKS,
     CheckKind,
     InspectionCheck,
-    InspectionMessage,
+    InspectionContext,
 )
 
 
@@ -77,10 +79,10 @@ class OutputContextRequirement(str, Enum):
     USER_TEXT = "user_text"
 
 
-def validate_output_context(requirement: OutputContextRequirement, context: tuple[InspectionMessage, ...]) -> None:
+def validate_output_context(requirement: OutputContextRequirement, context: InspectionContext) -> None:
     if requirement == OutputContextRequirement.NONE:
         return
-    if not any(message.role == "user" and isinstance(message.content, str) for message in context):
+    if not any(message.role == "user" and isinstance(message.content, str) for message in context.messages):
         raise UnsupportedContentCheckerConfiguration("The configured output checks require user text context.")
 
 
@@ -105,11 +107,11 @@ class InspectionPolicy:
 
     @property
     def inspect_input(self) -> bool:
-        return CheckKind.INPUT_TEXT in self.checks
+        return bool(self.checks & INPUT_CHECKS)
 
     @property
     def inspect_output(self) -> bool:
-        return CheckKind.OUTPUT_TEXT in self.checks
+        return bool(self.checks & OUTPUT_CHECKS)
 
 
 @dataclass(frozen=True, slots=True)

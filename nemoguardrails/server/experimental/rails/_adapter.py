@@ -114,7 +114,9 @@ class GuardrailsChecker:
             if check.kind == CheckKind.OUTPUT_TEXT:
                 validate_output_context(OutputContextRequirement.USER_TEXT, check.context)
             end = check.subject.message_index + 1
-            messages = [self._inspection_message(message) for message in (*check.context, *check.view.messages[:end])]
+            messages = [
+                self._inspection_message(message) for message in (*check.context.messages, *check.view.messages[:end])
+            ]
             result = await self._rails.check_async(messages, rail_types=[_RAIL_TYPES[check.kind]])
             return _decision(result)
         except Exception as error:

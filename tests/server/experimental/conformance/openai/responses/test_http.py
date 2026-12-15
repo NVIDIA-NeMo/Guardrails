@@ -54,8 +54,8 @@ async def test_unmodified_native_recording_passes_the_same_probe_path(stream, en
     assert checker.text_calls == expected
     for kind, check in checker.calls:
         if kind == "output":
-            assert check.context[0].role == "user"
-            assert check.context[0].content == request["input"]
+            assert check.context.messages[0].role == "user"
+            assert check.context.messages[0].content == request["input"]
 
 
 async def test_native_observations_distinguish_metadata_from_gateway_annotations():

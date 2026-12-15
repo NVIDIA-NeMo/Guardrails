@@ -28,6 +28,8 @@ class CheckKind(str, Enum):
     OUTPUT_TEXT = "output"
 
 
+INPUT_CHECKS = frozenset({CheckKind.INPUT_TEXT})
+OUTPUT_CHECKS = frozenset({CheckKind.OUTPUT_TEXT})
 TEXT_CHECKS = frozenset({CheckKind.INPUT_TEXT, CheckKind.OUTPUT_TEXT})
 
 
@@ -86,30 +88,39 @@ class InspectionView:
 
 
 @dataclass(frozen=True, slots=True)
+class InspectionContext:
+    """Request information available to a checker without selecting inspection targets."""
+
+    messages: tuple[InspectionMessage, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.messages, tuple) or not all(isinstance(m, InspectionMessage) for m in self.messages):
+            raise TypeError("Context messages must be a tuple of inspection messages.")
+
+
+@dataclass(frozen=True, slots=True)
 class RequestInspection:
     input_view: InspectionView = InspectionView((), ())
-    output_context: tuple[InspectionMessage, ...] = ()
+    output_context: InspectionContext = InspectionContext()
 
     @classmethod
     def user_text(cls, text: str) -> "RequestInspection":
         """Use the same user text for input inspection and output context."""
         view = InspectionView.user_text(text)
-        return cls(view, view.messages)
+        return cls(view, InspectionContext(view.messages))
 
     def __post_init__(self) -> None:
         if not isinstance(self.input_view, InspectionView):
             raise TypeError("Request inspection requires an input view.")
-        if not isinstance(self.output_context, tuple) or not all(
-            isinstance(m, InspectionMessage) for m in self.output_context
-        ):
-            raise TypeError("Output context must be a tuple of inspection messages.")
+        if not isinstance(self.output_context, InspectionContext):
+            raise TypeError("Output context must be an InspectionContext.")
 
 
 @dataclass(frozen=True, slots=True)
 class InspectionCheck:
     view: InspectionView
     subject: InspectionSubject
-    context: tuple[InspectionMessage, ...] = ()
+    context: InspectionContext = InspectionContext()
 
     def __post_init__(self) -> None:
         if self.subject not in self.view.subjects:
