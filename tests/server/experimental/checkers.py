@@ -19,7 +19,7 @@ These decisions are synthetic, not evidence of a configured Rails engine's
 verdict. Capture the full check objects so tests can inspect text and context.
 """
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     InputContentCheck,
 )

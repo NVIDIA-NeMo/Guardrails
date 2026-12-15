@@ -26,22 +26,22 @@ from fastapi import APIRouter, Request
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental import _application, _configuration, application
-from nemoguardrails.server.experimental.application import (
+from guardrails_gateway import _application, _configuration, application
+from guardrails_gateway.application import (
     ConfigEntry,
     ProviderConfig,
     ProxyConfig,
     create_proxy_application,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_integration
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.rails import ConfigContext
-from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
+from guardrails_gateway.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.integration import create_openai_integration
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway.rails import ConfigContext
+from guardrails_gateway.rails._repository import GuardrailsRepository
 from tests.server.experimental.test_openai_responses_integration import ResponseBody
 from tests.server.experimental.test_openai_responses_projections import response_payload
 from tests.server.experimental.test_openai_responses_streaming_projections import event_bytes

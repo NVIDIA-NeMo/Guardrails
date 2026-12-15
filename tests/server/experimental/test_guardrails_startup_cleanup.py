@@ -22,13 +22,13 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from guardrails_gateway._application import create_proxy_application
+from guardrails_gateway._runtime import get_runtime
+from guardrails_gateway.providers.openai.integration import create_openai_chat_integration
+from guardrails_gateway.rails import ConfigEntry, _repository
+from guardrails_gateway.rails._repository import GuardrailsRepository
 from nemoguardrails import Guardrails
 from nemoguardrails.guardrails import _lifecycle
-from nemoguardrails.server.experimental._application import create_proxy_application
-from nemoguardrails.server.experimental._runtime import get_runtime
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
-from nemoguardrails.server.experimental.rails import ConfigEntry, _repository
-from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
 
 
 class StartupResources:

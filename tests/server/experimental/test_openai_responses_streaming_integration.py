@@ -21,19 +21,19 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
-from nemoguardrails.server.experimental._http_kernel import create_http_proxy_router
-from nemoguardrails.server.experimental._provider_routes import include_provider_routes
-from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
-from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_integration
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway._guarded_proxy import create_guarded_http_operation
+from guardrails_gateway._http_kernel import create_http_proxy_router
+from guardrails_gateway._provider_routes import include_provider_routes
+from guardrails_gateway._streaming_http import StreamingHttpResponse
+from guardrails_gateway.providers.openai.errors import OPENAI_ERROR_MAPPING
+from guardrails_gateway.providers.openai.integration import create_openai_integration
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.server.experimental.test_openai_chat_streaming_integration import Source, StaticChecker
 from tests.server.experimental.test_openai_responses_integration import ResponseBody
 from tests.server.experimental.test_openai_responses_projections import response_payload

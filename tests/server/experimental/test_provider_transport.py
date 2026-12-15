@@ -21,24 +21,24 @@ from fastapi import FastAPI
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental._http_kernel import (
+from guardrails_gateway._http_kernel import (
     BufferedHttpRequest,
     BufferedHttpResponse,
     HttpDispatchFailed,
     InvalidContentLength,
     ResponseBodyTooLarge,
 )
-from nemoguardrails.server.experimental._provider_transport import ProviderTransport
-from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
-from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
-from nemoguardrails.server.experimental.routers.passthrough import _passthrough_response
+from guardrails_gateway._provider_transport import ProviderTransport
+from guardrails_gateway._streaming_http import StreamingHttpResponse
+from guardrails_gateway.provider.integration import UpstreamSettings
+from guardrails_gateway.providers.openai.integration import create_openai_chat_router
+from guardrails_gateway.routers.passthrough import _passthrough_response
 from tests.server.experimental.chat_fixtures import request_body, stream_event
 from tests.server.experimental.checkers import StaticChecker
 

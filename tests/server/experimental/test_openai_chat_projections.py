@@ -22,49 +22,49 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-import nemoguardrails.server.experimental._json_payload as json_payload
-from nemoguardrails.server.experimental._json_payload import (
+import guardrails_gateway._json_payload as json_payload
+from guardrails_gateway._json_payload import (
     InvalidJson,
     UnsupportedJsonShape,
     encode_json_object,
     parse_json_object,
 )
-from nemoguardrails.server.experimental.provider.payload import (
+from guardrails_gateway.provider.payload import (
     GuardedMessageTarget,
     validate_payload_projection_contract,
 )
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway.provider.projection_policy import (
     EXTENSION,
     export_payload_schema,
     field_coverage,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownContentFieldPolicy
-from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
+from guardrails_gateway.provider.types import GuardedMessage, UnknownContentFieldPolicy
+from guardrails_gateway.providers.openai.chat_completions.request_binding import (
     CAPABILITY_PROFILE as REQUEST_PROFILE,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
+from guardrails_gateway.providers.openai.chat_completions.request_binding import (
     PAYLOAD_CONTRACT as REQUEST_CONTRACT,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
+from guardrails_gateway.providers.openai.chat_completions.request_binding import (
     REQUEST_SOURCE_SCHEMA,
     ChatCompletionsGuardedRequest,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.request_projection import (
+from guardrails_gateway.providers.openai.chat_completions.request_projection import (
     ChatCompletionsGuardedRequestProjection,
     ChatCompletionsUserMessageProjection,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.response_binding import (
+from guardrails_gateway.providers.openai.chat_completions.response_binding import (
     CAPABILITY_PROFILE as RESPONSE_PROFILE,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.response_binding import (
+from guardrails_gateway.providers.openai.chat_completions.response_binding import (
     PAYLOAD_CONTRACT as RESPONSE_CONTRACT,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.response_binding import (
+from guardrails_gateway.providers.openai.chat_completions.response_binding import (
     RESPONSE_SOURCE_SCHEMA,
     ChatCompletionsGuardedResponse,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.response_projection import (
+from guardrails_gateway.providers.openai.chat_completions.response_projection import (
     ChatCompletionsAssistantMessageProjection,
     ChatCompletionsGuardedResponseProjection,
 )
@@ -443,9 +443,9 @@ def test_bindings_match_contract_identity_and_replacement_policy():
 @pytest.mark.parametrize(
     "module",
     [
-        "nemoguardrails.server.experimental.provider.payload",
-        "nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding",
-        "nemoguardrails.server.experimental.providers.openai.chat_completions.response_binding",
+        "guardrails_gateway.provider.payload",
+        "guardrails_gateway.providers.openai.chat_completions.request_binding",
+        "guardrails_gateway.providers.openai.chat_completions.response_binding",
     ],
 )
 def test_staged_projection_modules_import_in_fresh_interpreter(module):

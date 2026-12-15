@@ -25,16 +25,16 @@ import yaml
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider import contract_export
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import CONTRACT_VERSION, EXTENSION
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.provider import contract_export
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import CONTRACT_VERSION, EXTENSION
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
 
 ROOT = Path(__file__).parents[3]
-CONTRACTS = ROOT / "nemoguardrails/server/experimental/contracts"
+CONTRACTS = ROOT / "gateway/src/guardrails_gateway/contracts"
 EXPORTED = CONTRACTS / "openai/_generated/chat-completions.guard.yaml"
-MODULE = "nemoguardrails.server.experimental.provider.contract_export"
-ENDPOINT = "nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint:CHAT_COMPLETIONS_ENDPOINT"
+MODULE = "guardrails_gateway.provider.contract_export"
+ENDPOINT = "guardrails_gateway.providers.openai.chat_completions.endpoint:CHAT_COMPLETIONS_ENDPOINT"
 CLI = [sys.executable, "-m", MODULE, ENDPOINT]
 
 

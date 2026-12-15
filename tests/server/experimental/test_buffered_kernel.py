@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from nemoguardrails.server.experimental._buffered_kernel import (
+from guardrails_gateway._buffered_kernel import (
     InspectionStage,
     OperationBlocked,
     OperationCheckFailed,
@@ -28,18 +28,18 @@ from nemoguardrails.server.experimental._buffered_kernel import (
     OperationProjectionFailed,
     execute_buffered_operation,
 )
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
     ContentInspectionPolicy,
 )
-from nemoguardrails.server.experimental._guarded_operation import (
+from guardrails_gateway._guarded_operation import (
     BufferedGuardedOperation,
     ContentInspectionNotApplicable,
     UnsupportedGuardedPayload,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from guardrails_gateway.provider.types import GuardedMessage
 
 
 @dataclass

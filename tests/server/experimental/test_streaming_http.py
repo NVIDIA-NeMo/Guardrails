@@ -21,26 +21,26 @@ import anyio
 import pytest
 from starlette.requests import ClientDisconnect
 
-from nemoguardrails.server.experimental import _stream_cleanup
-from nemoguardrails.server.experimental._buffered_kernel import OperationProjectionFailed
-from nemoguardrails.server.experimental._content_checker import ContentAllowed, StreamBufferingPolicy
-from nemoguardrails.server.experimental._guarded_stream import (
+from guardrails_gateway import _stream_cleanup
+from guardrails_gateway._buffered_kernel import OperationProjectionFailed
+from guardrails_gateway._content_checker import ContentAllowed, StreamBufferingPolicy
+from guardrails_gateway._guarded_stream import (
     StreamInspectionUnsupported,
     StreamProcessingFailed,
     StreamUpstreamFailed,
 )
-from nemoguardrails.server.experimental._http_kernel import (
+from guardrails_gateway._http_kernel import (
     BufferedHttpRequest,
     BufferedHttpResponse,
     HttpDispatchFailed,
 )
-from nemoguardrails.server.experimental._streaming_http import (
+from guardrails_gateway._streaming_http import (
     StreamingHttpResponse,
     _ClosingStreamingResponse,
     execute_streaming_http,
 )
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent, iter_sse_events
-from nemoguardrails.server.experimental.provider.stream import (
+from guardrails_gateway.provider.sse import ServerSentEvent, iter_sse_events
+from guardrails_gateway.provider.stream import (
     ClassifiedStreamAdapter,
     GuardedStreamEvent,
     StreamCapabilityProfile,
@@ -48,10 +48,10 @@ from nemoguardrails.server.experimental.provider.stream import (
     StreamProjectionContract,
     StreamShapeCoverage,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_classifier import STREAM_CLASSIFIER
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_hooks import ChatCompletionsStreamHooks
-from nemoguardrails.server.experimental.providers.openai.errors import render_openai_error
+from guardrails_gateway.provider.types import GuardedMessage
+from guardrails_gateway.providers.openai.chat_completions.stream_classifier import STREAM_CLASSIFIER
+from guardrails_gateway.providers.openai.chat_completions.stream_hooks import ChatCompletionsStreamHooks
+from guardrails_gateway.providers.openai.errors import render_openai_error
 
 CONTRACT = StreamProjectionContract(
     projection_id="test.stream",

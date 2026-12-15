@@ -20,19 +20,19 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental._http_kernel import GuardedOperationPath
-from nemoguardrails.server.experimental._provider_routes import include_provider_routes
-from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway._http_kernel import GuardedOperationPath
+from guardrails_gateway._provider_routes import include_provider_routes
+from guardrails_gateway.provider.integration import UpstreamSettings
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
+from guardrails_gateway.providers.openai.integration import create_openai_chat_integration
 from tests.server.experimental.chat_fixtures import stream_event
 from tests.server.experimental.checkers import StaticChecker
 

@@ -17,8 +17,8 @@ import pytest
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import ValidationError as SchemaValidationError
 
-from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from guardrails_gateway.provider.projection_policy import EXTENSION
+from guardrails_gateway.provider.types import UnknownContentFieldPolicy
 
 
 def _reject_case_aliases(validator, reviewed, instance, schema):

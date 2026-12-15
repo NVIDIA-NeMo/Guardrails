@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from nemoguardrails.server.experimental.provider.transport import (
+from guardrails_gateway.provider.transport import (
     ExactApiRevision,
     ProviderApiRevisionBinding,
     ProviderBindingViolation,

@@ -27,18 +27,18 @@ import httpx
 import pytest
 from jsonschema import Draft202012Validator
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.sse import iter_sse_events
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.sse import iter_sse_events
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_request_jsons
 from tests.server.experimental.checkers import StaticChecker
 from tests.server.experimental.conformance.openai.litellm.support import response_validator

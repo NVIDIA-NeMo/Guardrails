@@ -22,18 +22,18 @@ import httpx
 import pytest
 import yaml
 
+from guardrails_gateway import _runtime, rails
+from guardrails_gateway._application import create_proxy_application
+from guardrails_gateway._content_checker import UnsupportedContentCheckerConfiguration
+from guardrails_gateway._runtime import ServerRuntime
+from guardrails_gateway.providers.openai.integration import create_openai_chat_integration
+from guardrails_gateway.rails import ConfigEntry, _repository
+from guardrails_gateway.rails._adapter import LegacyGuardrailsChecker
+from guardrails_gateway.rails._repository import GuardrailsRepository
+from guardrails_gateway.rails.config import validate_config_entries
 from nemoguardrails import Guardrails, RailsConfig
 from nemoguardrails.guardrails.iorails import IORails
 from nemoguardrails.http.transport import HttpxHTTPClient
-from nemoguardrails.server.experimental import _runtime, rails
-from nemoguardrails.server.experimental._application import create_proxy_application
-from nemoguardrails.server.experimental._content_checker import UnsupportedContentCheckerConfiguration
-from nemoguardrails.server.experimental._runtime import ServerRuntime
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
-from nemoguardrails.server.experimental.rails import ConfigEntry, _repository
-from nemoguardrails.server.experimental.rails._adapter import LegacyGuardrailsChecker
-from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
-from nemoguardrails.server.experimental.rails.config import validate_config_entries
 
 
 @pytest.mark.asyncio
@@ -484,11 +484,11 @@ async def test_repository_caches_and_closes_guardrails_by_config_id(tmp_path):
 
     with (
         patch(
-            "nemoguardrails.server.experimental.rails._repository.RailsConfig.from_path",
+            "guardrails_gateway.rails._repository.RailsConfig.from_path",
             return_value=RailsConfig.from_content(yaml_content="models: []"),
         ),
         patch(
-            "nemoguardrails.server.experimental.rails._repository.Guardrails",
+            "guardrails_gateway.rails._repository.Guardrails",
             return_value=guardrails,
         ) as guardrails_class,
     ):
@@ -515,10 +515,10 @@ async def test_repository_does_not_share_cores_between_config_ids(tmp_path):
 
     with (
         patch(
-            "nemoguardrails.server.experimental.rails._repository.RailsConfig.from_path",
+            "guardrails_gateway.rails._repository.RailsConfig.from_path",
             return_value=RailsConfig.from_content(yaml_content="models: []"),
         ),
-        patch("nemoguardrails.server.experimental.rails._repository.Guardrails", side_effect=guardrails),
+        patch("guardrails_gateway.rails._repository.Guardrails", side_effect=guardrails),
     ):
         await repository.startup()
         first = repository.get("tenant-a")
@@ -538,10 +538,10 @@ async def test_repository_cannot_restart_after_startup_failure(tmp_path):
 
     with (
         patch(
-            "nemoguardrails.server.experimental.rails._repository.RailsConfig.from_path",
+            "guardrails_gateway.rails._repository.RailsConfig.from_path",
             return_value=RailsConfig.from_content(yaml_content="models: []"),
         ),
-        patch("nemoguardrails.server.experimental.rails._repository.Guardrails", return_value=guardrails),
+        patch("guardrails_gateway.rails._repository.Guardrails", return_value=guardrails),
     ):
         with pytest.raises(RuntimeError, match="broken config"):
             await repository.startup()

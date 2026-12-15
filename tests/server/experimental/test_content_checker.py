@@ -17,7 +17,7 @@
 
 import pytest
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
@@ -31,7 +31,7 @@ from nemoguardrails.server.experimental._content_checker import (
     validate_content_check_decision,
     validate_content_checker,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from guardrails_gateway.provider.types import GuardedMessage
 
 
 class StaticChecker:

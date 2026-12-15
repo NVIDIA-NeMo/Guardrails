@@ -29,10 +29,10 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
-from nemoguardrails.server.experimental.provider.stream import StreamEventRole
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.sse import ServerSentEvent
+from guardrails_gateway.provider.stream import StreamEventRole
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
 
