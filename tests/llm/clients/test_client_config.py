@@ -58,9 +58,8 @@ class TestConnectionPool:
     @pytest.mark.asyncio
     async def test_limits(self):
         async with _make_client() as client:
-            pool = client._client._transport._pool
-            assert pool._max_connections == DEFAULT_CONNECTION_LIMITS.max_connections
-            assert pool._max_keepalive_connections == DEFAULT_CONNECTION_LIMITS.max_keepalive_connections
+            async with client._client._session_for_request() as session:
+                assert session.connector.limit == DEFAULT_CONNECTION_LIMITS.max_connections
 
 
 class TestMaxRetries:
