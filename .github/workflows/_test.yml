@@ -89,6 +89,10 @@ jobs:
           LANGCHAIN_PROVIDER_DRIFT_CHECK: ${{ inputs.upgrade-deps && '1' || '' }}
         run: make test
 
+      - name: Check Gateway and library distributions
+        if: inputs.with-coverage
+        run: python gateway/check_package.py
+
       - name: Upload coverage to Codecov
         if: inputs.with-coverage
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
