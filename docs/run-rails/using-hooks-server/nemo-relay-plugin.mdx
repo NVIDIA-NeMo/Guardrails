@@ -31,7 +31,7 @@ A tool's result reaches the model unchecked.
 Before you install the plugin, meet the following prerequisites:
 
 - NeMo Relay `>=1.0.0-rc.1,<2.0.0`.
-  The plugin uses the `v1.0` checked native contract and is built and tested against 1.0.0-rc.5.
+  The plugin uses the `v1.0` checked native contract and is built and tested against 1.0.0.
   Rebuild and replace the entire bundle when upgrading from the 0.11 integration.
 - A running hooks server, with a configuration for the tool names of the agent or application you check.
   Start the server from a clone of the repository with the configuration for your integration:
@@ -212,7 +212,7 @@ With the hooks server running the Claude Code example configuration, check the p
 
 In production, an administrator runs the managed Relay daemon.
 Its workers load the plugin for every user from the system `plugins.toml` of the machine they run on.
-Set up the daemon as described in the NeMo Relay [daemon documentation](https://github.com/NVIDIA/NeMo-Relay/blob/1.0.0-rc.5/docs/daemon/about.mdx), then add the plugin:
+Set up the daemon as described in the NeMo Relay [daemon documentation](https://github.com/NVIDIA/NeMo-Relay/blob/1.0.0/docs/daemon/about.mdx), then add the plugin:
 
 1. Put the bundle in a directory that administrators own and every user can read, such as `/opt/nemo-guardrails-relay-plugin`.
 1. From an account that can write `/etc/nemo-relay`, register the plugin:
@@ -234,7 +234,7 @@ Set up the daemon as described in the NeMo Relay [daemon documentation](https://
     Enable the plugin only after you add its override and configuration, because Relay refuses to start with the plugin enabled and either one missing.
     Validating a registered plugin writes its lifecycle state, so system registrations require administrator permissions.
 
-With a [remote daemon](https://github.com/NVIDIA/NeMo-Relay/blob/1.0.0-rc.5/docs/daemon/remote-server.mdx), the workers run on the client machines, not on the daemon host.
+With a [remote daemon](https://github.com/NVIDIA/NeMo-Relay/blob/1.0.0/docs/daemon/remote-server.mdx), the workers run on the client machines, not on the daemon host.
 Repeat these steps on every client machine with an endpoint that the client can reach.
 On each client, run `sudo nemo-relay plugins validate nvidia.nemo_guardrails`.
 A plugin installed only on the daemon host checks no calls from remote workers.
@@ -259,11 +259,11 @@ To stage a deployment, first run a daemon for your own user on one machine, as a
 
 A Python application loads the plugin from a `plugins.toml` it passes to Relay.
 Relay's Python package requires Python 3.11 or later.
-Install 1.0.0-rc.5 to match the rest of your Relay setup.
+Install 1.0.0 to match the rest of your Relay setup.
 Include the optional `langchain` extra if you use Relay's LangChain middleware:
 
 ```bash
-pip install "nemo-relay[langchain]==1.0.0rc5"
+pip install "nemo-relay[langchain]==1.0.0"
 ```
 
 Write the `plugins.toml` file with the same entries as in [Try the Plugin Out](#try-the-plugin-out).
@@ -431,5 +431,5 @@ Plan your deployment around the following limits:
 - [Check NeMo Relay Tool Calls with the Hooks Server](/run-guardrailed-inference/using-hooks-server/nemo-relay)
 - [Run the Hooks Server](/run-guardrailed-inference/using-hooks-server/run-hooks-server)
 - [Hooks Server Results and Errors](/run-guardrailed-inference/using-hooks-server/results-and-errors)
-- [Configure Discoverable Plugins](https://github.com/NVIDIA/NeMo-Relay/blob/1.0.0-rc.5/docs/configure-plugins/discoverable-plugins.mdx) in the NeMo Relay documentation
+- [Configure Discoverable Plugins](https://github.com/NVIDIA/NeMo-Relay/blob/1.0.0/docs/configure-plugins/discoverable-plugins.mdx) in the NeMo Relay documentation
 - [The plugin's README](https://github.com/NVIDIA-NeMo/Guardrails/tree/develop/crates/nemo-guardrails-relay-plugin), for building and testing it

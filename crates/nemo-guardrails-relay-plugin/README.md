@@ -34,7 +34,7 @@ Relay runs the guardrail once per tool call, so the plugin sends one request per
 ## Compatibility
 
 - NeMo Relay `>=1.0.0-rc.1,<2.0.0`, using the `v1.0` checked native contract.
-- Built and tested against the 1.0.0-rc.5 SDK and host.
+- Built and tested against the 1.0.0 SDK and host.
 - Rebuild and replace the entire plugin bundle when upgrading from the 0.11 integration.
 
 ## Configuration

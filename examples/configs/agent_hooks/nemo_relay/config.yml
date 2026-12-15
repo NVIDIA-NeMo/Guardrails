@@ -1,4 +1,4 @@
-# Needs NeMo Relay >=1.0.0-rc.1,<2.0.0; the plugin is built and tested against 1.0.0-rc.5.
+# Needs NeMo Relay >=1.0.0-rc.1,<2.0.0; the plugin is built and tested against 1.0.0.
 # Behind NeMo Relay's Claude Code or Codex integration, the agent's version is NeMo Relay's to set, not this server's.
 #
 # Checks the tool calls a NeMo Relay plugin's tool conditional-execution guardrail forwards, with
