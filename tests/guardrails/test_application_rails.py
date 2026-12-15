@@ -69,7 +69,6 @@ def write_config(root, *, inputs=("case lookup",), outputs=(), extra=None):
         yaml.safe_dump(
             {
                 "models": [],
-                "rail_manifest_dirs": ["rails"],
                 "rails": {"input": {"flows": list(inputs)}, "output": {"flows": list(outputs)}},
                 **(extra or {}),
             }
@@ -444,54 +443,70 @@ def test_wrong_direction_without_fallback(tmp_path):
         Guardrails(RailsConfig.from_path(str(tmp_path)))
 
 
-def test_trusted_discovery(tmp_path):
-    with pytest.raises(ValueError, match="requires RailsConfig.from_path"):
-        RailsConfig.from_content(config={"models": [], "rail_manifest_dirs": ["rails"]})
+def test_rejects_rails_directory_linked_outside_config(tmp_path):
     app_dir = tmp_path / "app"
     app_dir.mkdir()
     manifest(tmp_path)
     (app_dir / "rails").symlink_to(tmp_path / "rails", target_is_directory=True)
     write_config(app_dir)
-    with pytest.raises(ValueError, match="must exist inside"):
+    with pytest.raises(ValueError, match="outside"):
         RailsConfig.from_path(str(app_dir))
 
 
-def test_config_directory_discovers_nested_manifest_without_directory_setting(tmp_path):
-    manifest(tmp_path)
-    policy_dir = tmp_path / "kb_policies" / "support" / "messages"
-    policy_dir.parent.mkdir(parents=True)
-    (tmp_path / "rails" / "case_lookup").rename(policy_dir)
-    (tmp_path / "config.yml").write_text("models: []\nrails: {input: {flows: [case lookup]}}")
-    (tmp_path / "config.py").write_text(HOOK)
-    (tmp_path / "kb").mkdir()
-    (tmp_path / "kb" / "rail.py").write_text("raise AssertionError('knowledge base contents are data')")
-
-    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
-    assert app.check(message("CASE-17")).status == RailStatus.PASSED
-    blocked = app.check(message("CASE-99"))
-    assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "case lookup")
-    # Loading a single YAML file does not scan its siblings.
-    assert RailsConfig.from_path(str(tmp_path / "config.yml")).local_rail_manifests is None
+def test_directory_ignores_unrelated_manifests(tmp_path):
+    write_builtin_config(tmp_path)
+    for folder in (".", "helpers", "rails/group/nested", "service/rails", "kb/rails"):
+        path = tmp_path / folder
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "rail.py").write_text("raise AssertionError('unexpected manifest')")
+    assert RailsConfig.from_path(str(tmp_path)).local_rail_manifests is None
 
 
-@pytest.mark.parametrize("single_file", [False, True])
-def test_explicit_manifest_dirs_load_only_listed_directories(tmp_path, single_file):
-    manifest(tmp_path)
-    (tmp_path / "rail.py").write_text("raise AssertionError('unlisted manifest was imported')")
-    write_config(tmp_path)
-    (tmp_path / "config.py").write_text(HOOK)
+@pytest.mark.parametrize("source", ["directory", "import", "file", "content", "model"])
+@pytest.mark.parametrize("directories", [[], ["policies"]])
+def test_obsolete_manifest_dirs_rejected_before_any_manifest_runs(tmp_path, source, directories):
+    root = tmp_path / "app"
+    root.mkdir()
+    config = {"rail_manifest_dirs": directories}
+    for folder in (root, tmp_path / "shared"):
+        (folder / "rails").mkdir(parents=True)
+        (folder / "rails" / "rail.py").write_text(
+            "from pathlib import Path\nPath(__file__).with_suffix('.loaded').touch()"
+        )
+    if source == "import":
+        (tmp_path / "shared/config.yml").write_text(yaml.safe_dump(config))
+        config = {"import_paths": [str(tmp_path / "shared")]}
+    config_file = root / "config.yml"
+    config_file.write_text(yaml.safe_dump(config))
 
-    path = tmp_path / "config.yml" if single_file else tmp_path
-    app = Guardrails(RailsConfig.from_path(str(path)), require_iorails=True)
-    assert app.check(message("CASE-99")).rail == "case lookup"
+    with pytest.raises(ValueError, match=r"rail_manifest_dirs.*rails/rail.py.*rail_manifests.*\.railsignore"):
+        if source == "model":
+            RailsConfig(**config)
+        elif source == "content":
+            RailsConfig.from_content(yaml_content=config_file.read_text())
+        else:
+            RailsConfig.from_path(str(config_file if source == "file" else root))
+    assert not list(tmp_path.rglob("rail.loaded"))
 
 
-def test_import_paths_discovers_manifests_once_across_overlapping_directories(tmp_path):
+def test_single_yaml_skips_conventional_manifests_and_hooks(tmp_path):
+    write_builtin_config(tmp_path)
+    (tmp_path / "rails").mkdir()
+    (tmp_path / "rails" / "rail.py").write_text("raise AssertionError('unexpected manifest')")
+    (tmp_path / "config.py").write_text("raise AssertionError('unexpected hook')")
+    config = RailsConfig.from_path(str(tmp_path / "config.yml"))
+    assert config.local_rail_manifests is None
+    app = Guardrails(config, require_iorails=True)
+    assert app.check(message("original")).status == RailStatus.BLOCKED
+
+
+def test_import_paths_load_each_conventional_manifest_once(tmp_path):
     config_dir = tmp_path / "app"
     config_dir.mkdir()
     policy_dir = tmp_path / "shared"
     manifest(policy_dir)
     rail = policy_dir / "rails" / "case_lookup" / "rail.py"
+    (policy_dir / "rails" / "rail.py").symlink_to(rail)
     with rail.open("a") as module:
         module.write(
             dedent("""
@@ -504,7 +519,7 @@ def test_import_paths_discovers_manifests_once_across_overlapping_directories(tm
         yaml.safe_dump(
             {
                 "models": [],
-                "import_paths": [str(policy_dir), str(rail.parent)],
+                "import_paths": [str(policy_dir)],
                 "rails": {"input": {"flows": ["case lookup"]}},
             }
         )
@@ -519,10 +534,10 @@ def test_import_paths_discovers_manifests_once_across_overlapping_directories(tm
 def test_directory_discovery_respects_railsignore_and_rejects_outside_manifest(tmp_path):
     config_dir = tmp_path / "app"
     config_dir.mkdir()
-    (config_dir / "config.yml").write_text("models: []")
+    (config_dir / "rails").mkdir()
     outside = tmp_path / "elsewhere.py"
     outside.write_text("raise AssertionError('outside file executed')")
-    (config_dir / "rail.py").symlink_to(outside)
+    (config_dir / "rails" / "rail.py").symlink_to(outside)
     with pytest.raises(ValueError, match="outside"):
         RailsConfig.from_path(str(config_dir))
 
@@ -530,17 +545,10 @@ def test_directory_discovery_respects_railsignore_and_rejects_outside_manifest(t
     assert RailsConfig.from_path(str(config_dir)).local_rail_manifests is None
 
 
-@pytest.mark.parametrize(
-    ("path", "explicit_dirs"),
-    [
-        pytest.param(".", False, id="automatic-discovery"),
-        pytest.param(".", True, id="explicit-dirs"),
-        pytest.param("config.yml", True, id="explicit-dirs-from-single-file"),
-    ],
-)
-def test_railsignore_controls_whether_a_manifest_is_executed(tmp_path, path, explicit_dirs):
-    policies = tmp_path / "policies"
-    policies.mkdir()
+@pytest.mark.parametrize("folder", ["rails", "rails/policy"])
+def test_railsignore_controls_whether_a_manifest_is_executed(tmp_path, folder):
+    policies = tmp_path / folder
+    policies.mkdir(parents=True)
     (policies / "rail.py").write_text(
         dedent("""
             from pathlib import Path
@@ -550,18 +558,15 @@ def test_railsignore_controls_whether_a_manifest_is_executed(tmp_path, path, exp
             RAIL = RailManifest(name="message_policy")
         """)
     )
-    config = {"models": []}
-    if explicit_dirs:
-        config["rail_manifest_dirs"] = ["policies"]
-    (tmp_path / "config.yml").write_text(yaml.safe_dump(config))
+    (tmp_path / "config.yml").write_text("models: []")
 
     railsignore = tmp_path / ".railsignore"
     railsignore.write_text("*.py\n")
-    RailsConfig.from_path(str(tmp_path / path))
+    RailsConfig.from_path(str(tmp_path))
     assert not (policies / "rail.loaded").exists()
 
     railsignore.write_text("other.py\n")
-    RailsConfig.from_path(str(tmp_path / path))
+    RailsConfig.from_path(str(tmp_path))
     assert (policies / "rail.loaded").is_file()
 
 
@@ -574,19 +579,15 @@ def test_colang_import_of_builtin_rail_uses_only_the_builtin_manifest(tmp_path):
 
 
 def test_discovered_rail_py_must_export_a_manifest(tmp_path):
-    (tmp_path / "rail.py").write_text("RAIL = 'a rail name'")
+    (tmp_path / "rails").mkdir()
+    (tmp_path / "rails" / "rail.py").write_text("RAIL = 'a rail name'")
     with pytest.raises(ValueError, match=r"rail\.py must define RAIL as a RailManifest"):
         RailsConfig.from_path(str(tmp_path))
 
 
-def test_empty_manifest_dirs_disables_automatic_discovery(tmp_path):
-    (tmp_path / "config.yml").write_text("models: []\nrail_manifest_dirs: []")
-    (tmp_path / "rail.py").write_text("raise AssertionError('manifest discovery is disabled')")
-    assert RailsConfig.from_path(str(tmp_path)).local_rail_manifests is None
-
-
 def test_input_factory_in_a_configuration_directory(tmp_path):
-    (tmp_path / "rail.py").write_text(
+    (tmp_path / "rails").mkdir()
+    (tmp_path / "rails" / "rail.py").write_text(
         dedent("""\
             from nemoguardrails import Rail
 
@@ -721,7 +722,9 @@ def message_length_manifest():
 @pytest.mark.parametrize("source", ["content", "file"])
 def test_python_manifest_runs_the_registered_action(tmp_path, monkeypatch, message_length_manifest, source):
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "rail.py").write_text("raise AssertionError('unexpected directory scan')")
+    (tmp_path / "rails").mkdir()
+    (tmp_path / "rails/rail.py").write_text("raise AssertionError('unexpected directory scan')")
+    (tmp_path / "config.py").write_text("raise AssertionError('unexpected hook')")
     yaml_content = "models: []\nrails: {input: {flows: [check message length]}}"
     if source == "content":
         config = RailsConfig.from_content(yaml_content=yaml_content, rail_manifests=[message_length_manifest])
@@ -739,11 +742,7 @@ def test_python_manifest_runs_the_registered_action(tmp_path, monkeypatch, messa
     assert (blocked.status, blocked.rail) == (RailStatus.BLOCKED, "check message length")
 
 
-def test_from_content_explains_how_to_supply_a_manifest_even_if_one_was_passed(message_length_manifest):
-    with pytest.raises(ValueError, match=r"RailsConfig.from_path.*rail_manifests=\[RAIL\]"):
-        RailsConfig.from_content(
-            yaml_content="models: []\nrail_manifest_dirs: [policies]", rail_manifests=[message_length_manifest]
-        )
+def test_from_content_rejects_invalid_python_manifest():
     with pytest.raises(TypeError, match=r"rail_manifests\[0\] must be a RailManifest"):
         RailsConfig.from_content(config={"models": []}, rail_manifests=["policies"])
 
@@ -782,7 +781,7 @@ def test_sync_calls_reuse_hook_and_embedded_overrides(tmp_path):
             f.write("x")
     """)
     )
-    app = Guardrails(RailsConfig.from_path(str(tmp_path / "config.yml")), require_iorails=True)
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
     app.register_action_param("case_directory", {"CASE-99"})
     assert app.check(message("CASE-99")).status.value == "passed"
     with pytest.raises(RailCompilationError, match="check_case_reference"):
@@ -1138,7 +1137,7 @@ def test_builtin_override_reuses_shipped_manifest_and_yaml(tmp_path, app_from_di
         assert (tmp_path / "hook-calls").read_text() == "x"
 
 
-def test_imported_action_and_config_relative_to_declaring_yaml(tmp_path, monkeypatch):
+def test_imported_action_in_configuration_directory(tmp_path, monkeypatch):
     folder = tmp_path / "service"
     folder.mkdir()
     manifest(folder, import_target="case_package:check")
@@ -1152,7 +1151,7 @@ def test_imported_action_and_config_relative_to_declaring_yaml(tmp_path, monkeyp
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     write_config(folder)
-    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    app = Guardrails(RailsConfig.from_path(str(folder)), require_iorails=True)
     app.register_action_param("known", ["A"])
     assert app.check(message("A")).status.value == "passed"
     assert app.check(message("B")).status.value == "blocked"

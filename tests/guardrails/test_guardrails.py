@@ -1801,16 +1801,14 @@ class TestGuardrailsPickle:
                 }
             }
         )
-        # This was the Pydantic state before RailsConfig had manifest fields or private attributes.
+        # This was the Pydantic state before RailsConfig had private manifest attributes.
         legacy_state = config.__getstate__()
-        legacy_state["__dict__"] = {k: v for k, v in legacy_state["__dict__"].items() if k != "rail_manifest_dirs"}
         legacy_state["__pydantic_private__"] = None
         legacy_config = RailsConfig.__new__(RailsConfig)
         legacy_config.__setstate__(legacy_state)
         app = Guardrails.__new__(Guardrails)
         app.__setstate__({"config": legacy_config})
 
-        assert app.config.rail_manifest_dirs == []
         for restored in (app, pickle.loads(pickle.dumps(app))):
             assert restored.check([{"role": "user", "content": "private"}]).status == RailStatus.BLOCKED
 

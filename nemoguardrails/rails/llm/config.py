@@ -62,10 +62,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 ADDED_BY_LLMRAILS = "_added_by_llmrails"
-_MANIFEST_DIRS_REQUIRE_PATH = (
-    "rail_manifest_dirs requires RailsConfig.from_path(...) to resolve directories. "
-    "For RailsConfig.from_content(...), remove rail_manifest_dirs and pass rail_manifests=[RAIL] in Python."
-)
 
 # Load the default config values from the file
 with open(os.path.join(os.path.dirname(__file__), "default_config.yml")) as _fc:
@@ -826,9 +822,20 @@ def _warn_unknown_config_keys(raw: Any, parsed: Any, path: str = "") -> None:
             _warn_unknown_config_keys(value, item, f"{path}[{index}]")
 
 
+def _reject_manifest_dirs(config: dict, source: Optional[str] = None) -> None:
+    if "rail_manifest_dirs" in config:
+        location = f"{source}: " if source else ""
+        raise ValueError(
+            f"{location}Remove rail_manifest_dirs. Load a trusted configuration directory with "
+            "rails/rail.py or rails/*/rail.py, or pass rail_manifests=[RAIL] in Python. "
+            "To disable manifest discovery, add rail.py to .railsignore."
+        )
+
+
 def _join_config(dest_config: dict, additional_config: dict, source: Optional[str] = None):
     """Helper to join two configuration; *source* names where *additional_config* was read from, for errors."""
 
+    _reject_manifest_dirs(additional_config, source)
     dest_config["user_messages"] = {
         **dest_config.get("user_messages", {}),
         **additional_config.get("user_messages", {}),
@@ -874,12 +881,6 @@ def _join_config(dest_config: dict, additional_config: dict, source: Optional[st
             dest_config.get("embedding_search_provider", {}) or additional_config["embedding_search_provider"]
         )
 
-    if "rail_manifest_dirs" in additional_config:
-        directories = additional_config["rail_manifest_dirs"]
-        if not isinstance(directories, list):
-            raise ValueError("rail_manifest_dirs must be a list of relative directories")
-        dest_config.setdefault("rail_manifest_dirs", []).extend(directories)
-
     # We join the arrays and keep only unique elements for import paths.
     dest_config["import_paths"] = dest_config.get("import_paths", [])
     for import_path in additional_config.get("import_paths", []):
@@ -922,7 +923,6 @@ def _join_config(dest_config: dict, additional_config: dict, source: Optional[st
             "actions_server_url",
             "sensitive_data_detection",
             "embedding_search_provider",
-            "rail_manifest_dirs",
             "import_paths",
             "hooks_server",
         }
@@ -964,9 +964,8 @@ def _load_path(
 
     if os.path.isdir(config_path):
         root_directory = Path(config_path).resolve()
-        manifest_files = []
         if loader is not None:
-            loader.config_roots[root_directory] = None
+            loader.collect(root_directory, ignore_patterns)
         for root, _, files in os.walk(config_path, followlinks=True):
             # Followlinks to traverse symlinks instead of ignoring them.
 
@@ -984,11 +983,6 @@ def _load_path(
                 full_path = os.path.join(root, file)
                 rel_path = os.path.relpath(full_path, config_path)
 
-                if loader is not None and file == "rail.py":
-                    if not rel_path.startswith(f"kb{os.sep}"):
-                        manifest_files.append(Path(full_path))
-                    continue
-
                 # If it's a file in the `kb` folder we need to append it to the docs
                 if rel_path.startswith("kb"):
                     _raw_config = {"docs": []}
@@ -999,17 +993,11 @@ def _load_path(
                 elif file.endswith(".yml") or file.endswith(".yaml"):
                     with open(full_path, "r", encoding="utf-8") as f:
                         _raw_config = yaml.safe_load(f.read())
-                    if loader is not None and _raw_config:
-                        loader.collect(_raw_config, Path(full_path), root_directory, ignore_patterns)
 
                 elif file.endswith(".co"):
                     colang_files.append((file, full_path))
 
                 _join_config(raw_config, _raw_config, source=full_path)
-
-        if loader is not None and "rail_manifest_dirs" not in raw_config:
-            for manifest_file in sorted(manifest_files):
-                loader.add_file(manifest_file, root_directory)
 
     # If it's just a .co file, we append it as is to the config.
     elif config_path.endswith(".co"):
@@ -1192,10 +1180,6 @@ class RailsConfig(BaseModel):
         description="A list of additional paths from which configuration elements (colang flows, .yml files, actions)"
         " should be loaded.",
     )
-    rail_manifest_dirs: List[str] = Field(
-        default_factory=list,
-        description="Trusted config-relative directories containing application rail.py manifests.",
-    )
     imported_paths: Optional[Dict[str, str]] = Field(
         default_factory=dict,
         description="The mapping between the imported paths and the actual full path to which they were resolved.",
@@ -1323,16 +1307,11 @@ class RailsConfig(BaseModel):
                 return True
         return False
 
-    @field_validator("rail_manifest_dirs")
-    @classmethod
-    def _require_file_config(cls, value, info: ValidationInfo):
-        if value and not isinstance(info.context, LocalRailManifests):
-            raise ValueError(_MANIFEST_DIRS_REQUIRE_PATH)
-        return value
-
     @model_validator(mode="wrap")
     @classmethod
     def warn_unknown_keys(cls, values: Any, handler: ModelWrapValidatorHandler["RailsConfig"]) -> "RailsConfig":
+        if isinstance(values, dict):
+            _reject_manifest_dirs(values)
         config = handler(values)
         if isinstance(values, dict):
             _warn_unknown_config_keys(values, config)
@@ -1658,7 +1637,9 @@ class RailsConfig(BaseModel):
     ):
         """Load a configuration from a YAML file or a directory.
 
-        Directories discover rail.py manifests. Pass rail_manifests to add declarations from Python.
+        Directory loads execute manifests in rails/rail.py and rails/*/rail.py.
+        A single YAML file skips filesystem manifests and config.py hooks.
+        Both forms accept additional rail_manifests from Python.
         """
         if "," in config_path or config_path != config_path.strip():
             raise ValueError(
@@ -1671,11 +1652,6 @@ class RailsConfig(BaseModel):
         if os.path.isfile(config_path) and config_path.endswith((".yaml", ".yml")):
             with open(config_path) as f:
                 raw_config = yaml.safe_load(f.read())
-            source = Path(config_path)
-            parent = source.resolve().parent
-            loader.config_roots[parent] = None
-            if "rail_manifest_dirs" in raw_config:
-                loader.collect(raw_config, source, parent, _load_railsignore_patterns(str(source.parent)))
 
         elif os.path.isdir(config_path):
             raw_config, colang_files = _load_path(config_path, loader)
@@ -1697,11 +1673,7 @@ class RailsConfig(BaseModel):
         raw_config["config_path"] = config_path
 
         records = loader.load()
-        local_manifests = (
-            LocalRailManifests(records, rail_manifests)
-            if records or rail_manifests or raw_config.get("rail_manifest_dirs")
-            else None
-        )
+        local_manifests = LocalRailManifests(records, rail_manifests) if records or rail_manifests else None
         config = cls.parse_object(raw_config, local_manifests=local_manifests)
         roots = list(loader.config_roots)
         config._config_roots = tuple(roots[1:] + roots[:1])  # Imported hooks run before the root hook.
@@ -1766,8 +1738,6 @@ class RailsConfig(BaseModel):
         if len(raw_config.get("instructions", [])) == 0:
             raw_config["instructions"] = _default_config["instructions"]
 
-        if raw_config.get("rail_manifest_dirs"):
-            raise ValueError(_MANIFEST_DIRS_REQUIRE_PATH)
         local_manifests = LocalRailManifests((), rail_manifests) if rail_manifests else None
         return cls.parse_object(raw_config, local_manifests=local_manifests)
 

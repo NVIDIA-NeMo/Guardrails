@@ -31,31 +31,25 @@ class LocalManifestLoader:
         self.files: dict[Path, None] = {}
         self.config_roots: dict[Path, None] = {}
 
-    def add_file(self, path: Path, directory: Path) -> None:
-        file = path.resolve()
-        if not file.is_relative_to(directory):
-            raise ValueError(f"Manifest {file} is outside {directory}")
-        # Colang can import a shipped rail directory. Its manifest is already in the built-in catalog.
-        if not file.is_relative_to(BUILTIN_RAILS_PATH):
-            self.files[file] = None
-
-    def collect(self, raw: dict, source: Path, root: Path, ignore_patterns: set[str]) -> None:
-        directories = raw.get("rail_manifest_dirs", [])
-        if not isinstance(directories, list):
-            raise ValueError(f"{source}: rail_manifest_dirs must be a list of relative directories")
-        for entry in directories:
-            if not isinstance(entry, str) or not entry.strip() or Path(entry).is_absolute():
-                raise ValueError(f"{source}: expected a relative manifest directory, got {entry!r}")
-            directory = (source.parent / entry).resolve()
-            if not directory.is_relative_to(root.resolve()) or not directory.is_dir():
-                raise ValueError(f"{source}: manifest directory {entry!r} must exist inside {root}")
-            candidates = [directory / "rail.py", *sorted(directory.glob("*/rail.py"))]
-            files = [file for file in candidates if file.is_file()]
-            if not files:
-                raise ValueError(f"{source}: no rail.py manifests in {directory}")
-            for file in files:
-                if not is_ignored_by_railsignore(file.name, ignore_patterns):
-                    self.add_file(file, directory)
+    def collect(self, root: Path, ignore_patterns: set[str]) -> None:
+        """Collect rails/rail.py and rails/*/rail.py once per resolved configuration root."""
+        if root in self.config_roots:
+            return
+        self.config_roots[root] = None
+        directory = root / "rails"
+        if is_ignored_by_railsignore("rail.py", ignore_patterns) or not directory.is_dir():
+            return
+        if directory.resolve() != directory:
+            raise ValueError(f"Manifest directory {directory} resolves outside the conventional rails directory")
+        for path in (directory / "rail.py", *sorted(directory.glob("*/rail.py"))):
+            if not path.is_file():
+                continue
+            file = path.resolve()
+            if not file.is_relative_to(directory):
+                raise ValueError(f"Manifest {file} is outside {directory}")
+            # Imported library rails already belong to the built-in catalog.
+            if not file.is_relative_to(BUILTIN_RAILS_PATH):
+                self.files[file] = None
 
     def load(self) -> tuple[RailManifestRecord, ...]:
         records = []
