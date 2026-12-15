@@ -19,7 +19,6 @@ import ssl
 
 import aiohttp
 import httpx
-from httpx._utils import get_environment_proxies
 from yarl import URL
 
 from nemoguardrails.http._connector import BoundedTCPConnector
@@ -99,6 +98,8 @@ class AiohttpHTTPClient(HttpxHTTPClient):
     def _build_httpx_client(
         *, limits: httpx.Limits, follow_redirects: bool, verify: bool | str, cert: tuple[str, str] | None
     ) -> httpx.AsyncClient:
+        from httpx._utils import get_environment_proxies
+
         context = httpx.create_ssl_context(verify=verify)
         if cert is not None:
             context.load_cert_chain(*cert)
