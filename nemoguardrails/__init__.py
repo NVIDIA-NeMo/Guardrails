@@ -78,6 +78,7 @@ from nemoguardrails.llm.frameworks import (  # noqa: E402
 )
 from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel  # noqa: E402
 from nemoguardrails.llm.providers import register_provider  # noqa: E402
+from nemoguardrails.manifests.authoring import Rail  # noqa: E402
 from nemoguardrails.types import (  # noqa: E402
     ChatMessage,
     FinishReason,
@@ -109,6 +110,7 @@ __all__ = [
     "LLMRailsRemovalWarning",
     "LLMResponse",
     "LLMResponseChunk",
+    "Rail",
     "RailsConfig",
     "Role",
     "ToolCall",

@@ -23,7 +23,7 @@ from textwrap import dedent
 import pytest
 import yaml
 
-from nemoguardrails import Guardrails, RailsConfig
+from nemoguardrails import Guardrails, Rail, RailsConfig
 from nemoguardrails.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.exceptions import InvalidRailsConfigurationError
@@ -583,6 +583,120 @@ def test_empty_manifest_dirs_disables_automatic_discovery(tmp_path):
     (tmp_path / "config.yml").write_text("models: []\nrail_manifest_dirs: []")
     (tmp_path / "rail.py").write_text("raise AssertionError('manifest discovery is disabled')")
     assert RailsConfig.from_path(str(tmp_path)).local_rail_manifests is None
+
+
+def test_input_factory_in_a_configuration_directory(tmp_path):
+    (tmp_path / "rail.py").write_text(
+        dedent("""\
+            from nemoguardrails import Rail
+
+            RAIL = Rail.input("limit message length", action="check_length", bindings={"text": "user_message"})
+        """)
+    )
+    (tmp_path / "config.yml").write_text("models: []\nrails: {input: {flows: [limit message length]}}")
+    (tmp_path / "config.py").write_text(
+        dedent("""\
+            from nemoguardrails.actions.rail_outcome import RailOutcome
+
+            def check_length(text, max_chars):
+                return RailOutcome.block() if len(text) > max_chars else RailOutcome.allow()
+
+            def init(app):
+                app.register_action(check_length)
+                app.register_action_param("max_chars", 5)
+        """)
+    )
+    app = Guardrails(RailsConfig.from_path(str(tmp_path)), require_iorails=True)
+    assert app.check(message("hello")).status == RailStatus.PASSED
+    result = app.check(message("longer"))
+    assert (result.status, result.rail) == (RailStatus.BLOCKED, "limit message length")
+
+
+def test_input_rail_cannot_run_on_output_even_when_the_user_message_is_available():
+    rail = Rail.input("limit message length", action="check_length", bindings={"text": "user_message"})
+    config = RailsConfig.from_content(
+        yaml_content="rails: {output: {flows: [limit message length]}}",
+        rail_manifests=[rail],
+    )
+
+    with pytest.raises(ValueError, match="limit message length.*direction OUTPUT.*INPUT"):
+        Guardrails(config)
+
+
+def test_text_factories_use_message_parameters_and_support_rewrites():
+    config = RailsConfig.from_content(
+        config={"rails": {"input": {"flows": ["limit input"]}, "output": {"flows": ["mask reply"]}}},
+        rail_manifests=[
+            Rail.input("limit input", action="limit_input"),
+            Rail.output("mask reply", action="mask_reply", transform_target="bot_message"),
+        ],
+    )
+    app = Guardrails(config, require_iorails=True)
+
+    def limit_input(user_message):
+        return RailOutcome.block() if len(user_message) > 5 else RailOutcome.allow()
+
+    def mask_reply(bot_message):
+        return RailOutcome.transform([("bot_message", bot_message.replace("private", "***"))])
+
+    app.register_action(limit_input)
+    app.register_action(mask_reply)
+    assert app.check(message("hello")).status == RailStatus.PASSED
+    assert app.check(message("longer")).status == RailStatus.BLOCKED
+    result = app.check([{"role": "assistant", "content": "A private reply"}])
+    assert (result.status.value, result.content) == ("modified", "A *** reply")
+
+
+def test_tool_factories_bind_the_selected_call_and_result():
+    config = RailsConfig.from_content(
+        config={
+            "rails": {
+                "tool_call": {"per_tool": {"get_weather": ["allowed city"]}},
+                "tool_result": {"per_tool": {"get_weather": ["public forecast"]}},
+            }
+        },
+        rail_manifests=[
+            Rail.tool_call("allowed city", action="check_city"),
+            Rail.tool_result("public forecast", action="check_forecast"),
+        ],
+    )
+    app = Guardrails(config, require_iorails=True)
+
+    def check_city(tool_call):
+        return RailOutcome.allow() if tool_call.function.arguments["city"] == "Paris" else RailOutcome.block()
+
+    def check_forecast(tool_result):
+        return RailOutcome.allow() if tool_result.content == "18C" else RailOutcome.block()
+
+    app.register_action(check_city)
+    app.register_action(check_forecast)
+    history = make_tool_conversation(result_name=None)
+    assert app.check(history[:-1], rail_types=[RailType.TOOL_CALL]).status == RailStatus.PASSED
+    other_city = make_tool_conversation(arguments='{"city": "London"}')
+    call = app.check(other_city[:-1], rail_types=[RailType.TOOL_CALL])
+    assert (call.status, call.rail) == (RailStatus.BLOCKED, "allowed city")
+    assert app.check(history, rail_types=[RailType.TOOL_RESULT]).status == RailStatus.PASSED
+    denied = [*history[:-1], {**history[-1], "content": "private"}]
+    result = app.check(denied, rail_types=[RailType.TOOL_RESULT])
+    assert (result.status, result.rail) == (RailStatus.BLOCKED, "public forecast")
+
+
+def test_factory_uses_importable_default_until_an_action_is_registered(tmp_path, monkeypatch):
+    (tmp_path / "message_policy.py").write_text(
+        dedent("""\
+            from nemoguardrails.actions.rail_outcome import RailOutcome
+
+            def check(user_message):
+                return RailOutcome.block(metadata={"refusal_message": "Default policy"})
+        """)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    rail = Rail.input("message policy", action="check_message", target="message_policy:check")
+    config = RailsConfig.from_content(yaml_content="rails: {input: {flows: [message policy]}}", rail_manifests=[rail])
+    app = Guardrails(config, require_iorails=True)
+    assert app.check(message("hello")).content == "Default policy"
+    app.register_action(lambda user_message: RailOutcome.allow(), name="check_message")
+    assert app.check(message("hello")).status == RailStatus.PASSED
 
 
 @pytest.fixture
