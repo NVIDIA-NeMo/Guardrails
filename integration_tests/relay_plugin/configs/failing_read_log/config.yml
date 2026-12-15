@@ -1,0 +1,28 @@
+# A policy whose check of every `read_log` call fails, and whose check of every `task` call allows it, so a test can
+# delegate to a subagent and have only the subagent's call fail its check. No model is called.
+#
+# The CEL expression reads an argument no call passes, without `has()`, so it errors, and an expression that errors
+# fails the check instead of deciding it.
+
+models: []
+
+hooks_server:
+  allowed_tools:
+    - name: read_log
+      arguments: [service, lines]
+    - name: task
+      arguments: [description, subagent_type]
+  allow_unlisted_tools: false
+
+rails:
+  tool_call:
+    per_tool:
+      read_log:
+        - cel check tool call
+
+  config:
+    cel:
+      tool_call:
+        read_log:
+          expressions:
+            - 'args.no_such_argument > 0'
