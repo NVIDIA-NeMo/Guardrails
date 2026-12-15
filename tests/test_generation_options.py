@@ -17,6 +17,7 @@ import os.path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from nemoguardrails import LLMRails, RailsConfig
 from nemoguardrails.actions.rail_outcome import RailOutcome, TransformTarget
@@ -25,6 +26,7 @@ from nemoguardrails.rails.llm.options import (
     ActivatedRail,
     ExecutedAction,
     GenerationLog,
+    GenerationOptions,
     GenerationResponse,
     GenerationStats,
     ToolViolation,
@@ -701,3 +703,10 @@ def test_tool_violation_caps_the_tool_name_but_keeps_the_call_id_whole():
     )
 
     assert (violation.tool_call_id, violation.tool_name) == ("i" * 200, "n" * 64 + "...")
+
+
+@pytest.mark.parametrize("value", [5, None])
+def test_generation_options_reports_non_object_input_as_validation_error(value):
+    """Validating a value that is not an object raises a pydantic ValidationError, not a TypeError."""
+    with pytest.raises(ValidationError):
+        GenerationOptions.model_validate(value)
