@@ -59,8 +59,9 @@ from nemoguardrails.server.experimental.provider.inspection import (
     TEXT_CHECKS,
     CheckKind,
     ContentInspectionNotApplicable,
+    InspectionView,
+    RequestInspection,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
 @pytest.mark.parametrize(
@@ -102,12 +103,12 @@ class StaticChecker:
 
 def project_request(request):
     payload = json.loads(request.body)
-    return GuardedMessage("user", payload["input"])
+    return RequestInspection.user_text(payload["input"])
 
 
 def project_response(response):
     payload = json.loads(response.body)
-    return GuardedMessage("assistant", payload["output"])
+    return InspectionView.assistant_text(payload["output"])
 
 
 def projection_raising(failure):

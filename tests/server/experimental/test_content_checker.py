@@ -36,7 +36,6 @@ from nemoguardrails.server.experimental.provider.inspection import (
     InspectionMessage,
     InspectionView,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
 class StaticChecker:
@@ -53,33 +52,33 @@ class StaticChecker:
         return ContentAllowed()
 
 
-def test_guarded_message_preserves_role_and_content():
+def test_inspection_message_preserves_role_and_content():
     """Keep the provider-neutral role and content together."""
 
-    assert GuardedMessage("user", "question").content == "question"
-    assert GuardedMessage("assistant", "answer").content == "answer"
+    assert InspectionMessage("user", "question").content == "question"
+    assert InspectionMessage("assistant", "answer").content == "answer"
 
 
-@pytest.mark.parametrize("role", ["tool", "system", "User", "", None])
-def test_guarded_message_rejects_undeclared_roles(role):
+@pytest.mark.parametrize("role", ["tool", "User", "", None])
+def test_inspection_message_rejects_undeclared_roles(role):
     """Reject roles outside the provider-neutral checker boundary."""
 
     with pytest.raises(ValueError, match="role"):
-        GuardedMessage(role, "question")
+        InspectionMessage(role, "question")
 
 
 @pytest.mark.parametrize("content", [123, None, b"question", object()])
-def test_guarded_message_rejects_non_string_content(content):
+def test_inspection_message_rejects_non_string_content(content):
     """Reject content that a checker cannot inspect as text."""
 
-    with pytest.raises(TypeError, match="content must be a string"):
-        GuardedMessage("user", content)
+    with pytest.raises((TypeError, ValueError), match="content must be text|must select text"):
+        InspectionView.user_text(content)
 
 
 def test_output_check_preserves_source_contract():
     """Carry effective input context alongside generated output text."""
 
-    view = InspectionView.text(GuardedMessage("assistant", "answer"))
+    view = InspectionView.assistant_text("answer")
     check = InspectionCheck(view, view.subjects[0], (InspectionMessage("user", "question"),))
     assert check.context[0].content == "question"
     assert check.text == "answer"
@@ -109,7 +108,7 @@ async def test_static_checker_is_validated_once_without_a_resolver():
 
     validated = validate_content_checker(checker)
 
-    view = InspectionView.text(GuardedMessage("user", "question"))
+    view = InspectionView.user_text("question")
     assert await validated.inspect(InspectionCheck(view, view.subjects[0])) == ContentAllowed()
     assert validated.policy == InspectionPolicy(TEXT_CHECKS)
     assert checker.policy_reads == 1

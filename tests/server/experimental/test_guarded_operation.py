@@ -18,16 +18,15 @@
 import pytest
 
 from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation
-from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, InspectionView, RequestInspection
 
 
 def project_input(payload):
-    return GuardedMessage("user", payload["input"])
+    return RequestInspection.user_text(payload["input"])
 
 
 def project_output(payload):
-    return GuardedMessage("assistant", payload["output"])
+    return InspectionView.assistant_text(payload["output"])
 
 
 def test_buffered_operation_accepts_private_dotted_name_and_projections():
@@ -40,8 +39,8 @@ def test_buffered_operation_accepts_private_dotted_name_and_projections():
         capabilities=TEXT_CHECKS,
     )
 
-    assert operation.input_projection({"input": "question"}).content == "question"
-    assert operation.output_projection({"output": "answer"}).content == "answer"
+    assert operation.input_projection({"input": "question"}).input_view.messages[0].content == "question"
+    assert operation.output_projection({"output": "answer"}).messages[0].content == "answer"
 
 
 @pytest.mark.parametrize("name", ["", ".chat", "chat.", "chat-completions", "chat completions"])

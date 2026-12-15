@@ -25,7 +25,6 @@ from nemoguardrails.server.experimental.provider.inspection import (
     InspectionView,
     RequestInspection,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 RequestT = TypeVar("RequestT")
 ResponseT = TypeVar("ResponseT")
@@ -54,8 +53,8 @@ class UnsupportedGuardedRepresentation(UnsupportedGuardedPayload):
         super().__init__(message, code)
 
 
-RequestProjection: TypeAlias = Callable[[RequestT], RequestInspection | InspectionView | GuardedMessage]
-ResponseProjection: TypeAlias = Callable[[ResponseT], InspectionView | GuardedMessage | ContentInspectionNotApplicable]
+RequestProjection: TypeAlias = Callable[[RequestT], RequestInspection]
+ResponseProjection: TypeAlias = Callable[[ResponseT], InspectionView | ContentInspectionNotApplicable]
 
 
 @dataclass(frozen=True, slots=True)

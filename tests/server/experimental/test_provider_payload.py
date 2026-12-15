@@ -101,7 +101,7 @@ def test_guarded_text_alternatives_select_one_root_model_representation(projecti
     """Alternative locations select the one representation accepted by the projection."""
     target = request_locations().locate(projection, payload)
 
-    assert target.message.content == "hello"
+    assert target.text == "hello"
 
 
 def test_guarded_array_selection_requires_exactly_one_discriminator_match():
@@ -219,7 +219,7 @@ def test_message_target_reads_and_replaces_only_permitted_text():
     with pytest.raises(ValueError, match="does not support replacement"):
         GuardedMessageTarget("user", payload, "content", allows_replacement=False).replace_content("x")
     with pytest.raises(TypeError, match="must be a string"):
-        GuardedMessageTarget("user", {"content": None}, "content", allows_replacement=False).message
+        GuardedMessageTarget("user", {"content": None}, "content", allows_replacement=False).text
 
 
 class _Block(BaseModel):
@@ -240,7 +240,7 @@ def test_text_location_follows_array_selections_in_payloads_and_projections():
     payload = {"blocks": [{"type": "image"}, {"type": "text", "text": "hello"}]}
     projection = _Blocks.model_validate(payload)
 
-    assert location.locate(payload).message.content == "hello"
+    assert location.locate(payload).text == "hello"
     location.validate_projection(projection)
     assert location.matches_projection(projection) is True
     assert location.matches_projection(_Blocks(blocks=[_Block(type="image")])) is False
@@ -295,7 +295,7 @@ def test_payload_models_report_and_use_their_bindings():
 
     assert _AlternativeRequest.has_guarded_text_binding() is True
     assert _AlternativeRequest.has_response_mode_binding() is True
-    assert request.locate_guarded_message(payload).message.content == "hello"
+    assert request.locate_guarded_message(payload).text == "hello"
     assert request.streams_response is True
 
     unbound = _UnboundRequest.model_validate(payload)

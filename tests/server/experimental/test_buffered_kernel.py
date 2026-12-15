@@ -44,8 +44,9 @@ from nemoguardrails.server.experimental.provider.inspection import (
     CheckKind,
     ContentInspectionNotApplicable,
     InspectionMessage,
+    InspectionView,
+    RequestInspection,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
 @dataclass
@@ -108,8 +109,8 @@ def projection_raising(failure):
 def operation():
     return BufferedGuardedOperation(
         name="test.buffered",
-        input_projection=lambda request: GuardedMessage("user", request.text),
-        output_projection=lambda response: GuardedMessage("assistant", response.text),
+        input_projection=lambda request: RequestInspection.user_text(request.text),
+        output_projection=lambda response: InspectionView.assistant_text(response.text),
         capabilities=TEXT_CHECKS,
     )
 
@@ -126,7 +127,7 @@ async def test_no_inspection_validates_input_and_dispatches_original_values():
 
     def project_input(value):
         projected.append(value)
-        return GuardedMessage("user", value.text)
+        return RequestInspection.user_text(value.text)
 
     operation = BufferedGuardedOperation(
         name="test.transparent",
@@ -287,8 +288,8 @@ async def test_output_modification_fails_without_returning_provider_response(ope
 @pytest.mark.parametrize(
     ("projection", "message"),
     [
-        (lambda _request: "question", "must return GuardedMessage"),
-        (lambda _request: GuardedMessage("assistant", "question"), "user projection"),
+        (lambda _request: "question", "must return RequestInspection"),
+        (lambda _request: RequestInspection(InspectionView.assistant_text("question")), "select input subjects"),
     ],
 )
 async def test_invalid_input_projection_fails_before_dispatch(projection, message):
@@ -297,7 +298,7 @@ async def test_invalid_input_projection_fails_before_dispatch(projection, messag
     operation = BufferedGuardedOperation(
         name="test.invalid_input",
         input_projection=projection,
-        output_projection=lambda response: GuardedMessage("assistant", response.text),
+        output_projection=lambda response: InspectionView.assistant_text(response.text),
         capabilities=TEXT_CHECKS,
     )
 
@@ -314,8 +315,8 @@ async def test_invalid_input_projection_fails_before_dispatch(projection, messag
 @pytest.mark.parametrize(
     ("projection", "message"),
     [
-        (lambda _response: "answer", "must return GuardedMessage"),
-        (lambda _response: GuardedMessage("user", "answer"), "assistant projection"),
+        (lambda _response: "answer", "must return InspectionView"),
+        (lambda _response: InspectionView.user_text("answer"), "select output subjects"),
     ],
 )
 async def test_invalid_output_projection_fails_after_dispatch(projection, message):
@@ -323,7 +324,7 @@ async def test_invalid_output_projection_fails_after_dispatch(projection, messag
 
     operation = BufferedGuardedOperation(
         name="test.invalid_output",
-        input_projection=lambda request: GuardedMessage("user", request.text),
+        input_projection=lambda request: RequestInspection.user_text(request.text),
         output_projection=projection,
         capabilities=TEXT_CHECKS,
     )
@@ -349,7 +350,7 @@ async def test_unsupported_input_payload_fails_before_dispatch():
     operation = BufferedGuardedOperation(
         name="test.unsupported_input",
         input_projection=projection_raising(failure),
-        output_projection=lambda response: GuardedMessage("assistant", response.text),
+        output_projection=lambda response: InspectionView.assistant_text(response.text),
         capabilities=TEXT_CHECKS,
     )
 
@@ -371,7 +372,7 @@ async def test_unsupported_output_payload_hides_provider_response():
     response = Response("answer")
     operation = BufferedGuardedOperation(
         name="test.unsupported_output",
-        input_projection=lambda request: GuardedMessage("user", request.text),
+        input_projection=lambda request: RequestInspection.user_text(request.text),
         output_projection=projection_raising(failure),
         capabilities=TEXT_CHECKS,
     )
@@ -395,7 +396,7 @@ async def test_inapplicable_output_inspection_preserves_provider_response():
     checker = StaticChecker()
     operation = BufferedGuardedOperation(
         name="test.inapplicable_output",
-        input_projection=lambda request: GuardedMessage("user", request.text),
+        input_projection=lambda request: RequestInspection.user_text(request.text),
         output_projection=lambda _response: ContentInspectionNotApplicable(),
         capabilities=TEXT_CHECKS,
     )
@@ -418,14 +419,14 @@ async def test_input_inspection_cannot_be_declared_inapplicable():
     operation = BufferedGuardedOperation(
         name="test.inapplicable_input",
         input_projection=lambda _request: ContentInspectionNotApplicable(),
-        output_projection=lambda response: GuardedMessage("assistant", response.text),
+        output_projection=lambda response: InspectionView.assistant_text(response.text),
         capabilities=TEXT_CHECKS,
     )
 
     async def dispatch(_request):
         pytest.fail("an inapplicable input must not be dispatched")
 
-    with pytest.raises(TypeError, match="input projection cannot be inapplicable"):
+    with pytest.raises(TypeError, match="must return RequestInspection"):
         await execute_buffered_operation(
             operation, validate_content_checker(StaticChecker()), Request("question"), dispatch
         )

@@ -16,7 +16,7 @@
 """Declare provider endpoints handled by the guarded JSON pipeline."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from nemoguardrails.server.experimental._http_paths import GuardedOperationPath
 from nemoguardrails.server.experimental.provider.inspection import CheckKind
@@ -27,6 +27,23 @@ from nemoguardrails.server.experimental.provider.payload import (
 )
 from nemoguardrails.server.experimental.provider.stream import StreamBinding
 from nemoguardrails.server.experimental.provider.transport import ProviderApiRevisionBinding
+
+
+def _projection_capabilities(
+    model: type[GuardedPayloadModel], kind: CheckKind, *, custom: bool
+) -> frozenset[CheckKind]:
+    """Only the built-in text projection has a known capability by construction."""
+    if not custom and not model.has_guarded_text_binding():
+        direction = "request" if kind == CheckKind.INPUT_TEXT else "response"
+        raise ValueError(f"The guarded {direction} projection must declare its inspection binding.")
+    if not custom and model.locate_guarded_message is GuardedPayloadModel.locate_guarded_message:
+        return frozenset({kind})
+    declared = model.inspection_capabilities
+    if not isinstance(declared, frozenset) or any(not isinstance(item, CheckKind) or item != kind for item in declared):
+        raise ValueError(
+            f"{model.__name__} must declare inspection_capabilities for its custom {kind.value} projection."
+        )
+    return declared
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +63,7 @@ class GuardedJsonEndpoint:
     api_revision: ProviderApiRevisionBinding | None = None
     stream: StreamBinding | None = None
     operation_paths: tuple[GuardedOperationPath, ...] = ()
+    inspection_capabilities: frozenset[CheckKind] = field(init=False)
 
     def __post_init__(self) -> None:
         """Validate the route, projections, and executable inspection capabilities."""
@@ -68,24 +86,22 @@ class GuardedJsonEndpoint:
         ):
             raise ValueError("A guarded endpoint route and method must belong to one guarded operation path.")
         object.__setattr__(self, "operation_paths", operation_paths)
-        if not self.guarded_request_model.has_inspection_binding():
-            raise ValueError("The guarded request projection must declare its inspection binding.")
-        if not self.guarded_request_model.has_response_mode_binding():
+        request = self.guarded_request_model
+        response = self.guarded_response_model
+        inputs = _projection_capabilities(
+            request, CheckKind.INPUT_TEXT, custom=request.project_request is not GuardedRequestModel.project_request
+        )
+        outputs = _projection_capabilities(
+            response,
+            CheckKind.OUTPUT_TEXT,
+            custom=response.project_response is not GuardedPayloadModel.project_response,
+        )
+        object.__setattr__(self, "inspection_capabilities", inputs | outputs)
+        if not request.has_response_mode_binding():
             raise ValueError("The guarded request projection must declare its provider response mode.")
-        if not self.guarded_response_model.has_inspection_binding():
-            raise ValueError("The guarded response projection must declare its inspection binding.")
         request_contract = validate_payload_projection_contract(self.guarded_request_model, "request")
         response_contract = validate_payload_projection_contract(self.guarded_response_model, "response")
         if request_contract.profile != response_contract.profile:
             raise ValueError("Guarded request and response capability profiles must match.")
         if self.stream is not None and not isinstance(self.stream, StreamBinding):
             raise TypeError("The endpoint stream must be a StreamBinding.")
-
-    @property
-    def inspection_capabilities(self) -> frozenset[CheckKind]:
-        checks = set()
-        if CheckKind.INPUT_TEXT in self.guarded_request_model.inspection_capabilities:
-            checks.add(CheckKind.INPUT_TEXT)
-        if CheckKind.OUTPUT_TEXT in self.guarded_response_model.inspection_capabilities:
-            checks.add(CheckKind.OUTPUT_TEXT)
-        return frozenset(checks)

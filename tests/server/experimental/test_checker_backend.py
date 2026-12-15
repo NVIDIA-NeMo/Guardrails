@@ -39,8 +39,8 @@ from nemoguardrails.server.experimental.provider.inspection import (
     InspectionMessage,
     InspectionSubject,
     InspectionView,
+    RequestInspection,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 from nemoguardrails.server.experimental.rails._adapter import GuardrailsChecker
 from tests.server.experimental.chat_fixtures import request_body, stream_event
 from tests.server.experimental.test_openai_chat_streaming_integration import Source, make_client, post_stream
@@ -129,9 +129,9 @@ async def test_replacement_checker_cancellation_propagates_before_dispatch():
     async def dispatch(request):
         dispatched.append(request)
 
-    view = InspectionView.text(GuardedMessage("user", "question"))
+    view = InspectionView.user_text("question")
     operation = BufferedGuardedOperation(
-        "example", lambda _: view, lambda _: InspectionView((), ()), capabilities=TEXT_CHECKS
+        "example", lambda _: RequestInspection(view), lambda _: InspectionView((), ()), capabilities=TEXT_CHECKS
     )
     task = asyncio.create_task(
         execute_buffered_operation(
@@ -187,7 +187,7 @@ async def test_library_result_translation_failure_stays_inside_adapter():
     rails = MagicMock(
         config=RailsConfig.from_content(yaml_content="models: []"), check_async=AsyncMock(return_value=None)
     )
-    view = InspectionView.text(GuardedMessage("user", "question"))
+    view = InspectionView.user_text("question")
     decision = await GuardrailsChecker(rails).inspect(InspectionCheck(view, view.subjects[0]))
     assert isinstance(decision, ContentCheckFailed)
     assert isinstance(decision.cause, AttributeError)

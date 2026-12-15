@@ -18,7 +18,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Generic, Literal, TypeVar
+from typing import Generic, TypeVar
 
 from nemoguardrails.server.experimental._content_checker import (
     ContentBlocked,
@@ -42,7 +42,6 @@ from nemoguardrails.server.experimental.provider.inspection import (
     InspectionView,
     RequestInspection,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 RequestT = TypeVar("RequestT")
 ResponseT = TypeVar("ResponseT")
@@ -103,25 +102,6 @@ class PreparedOperationInput(Generic[RequestT]):
     output_context: tuple[InspectionMessage, ...]
 
 
-def _validate_view(
-    message: object, expected_role: Literal["user", "assistant"]
-) -> InspectionView | ContentInspectionNotApplicable:
-    if isinstance(message, ContentInspectionNotApplicable):
-        return message
-    if isinstance(message, GuardedMessage):
-        if message.role != expected_role:
-            raise ValueError(f"A guarded operation {expected_role} projection returned role {message.role!r}.")
-        return InspectionView.text(message)
-    if not isinstance(message, InspectionView):
-        raise TypeError(
-            "A guarded operation projection must return GuardedMessage, InspectionView or ContentInspectionNotApplicable."
-        )
-    expected_kind = CheckKind.INPUT_TEXT if expected_role == "user" else CheckKind.OUTPUT_TEXT
-    if any(subject.kind != expected_kind for subject in message.subjects):
-        raise ValueError("The projection contains subjects for the wrong inspection stage.")
-    return message
-
-
 async def inspect_view(
     stage: InspectionStage,
     resolved: _ResolvedContentChecker,
@@ -169,28 +149,24 @@ async def prepare_operation_input(
         )
     try:
         projected = operation.input_projection(request)
-        if isinstance(projected, RequestInspection):
-            input_view = _validate_view(projected.input_view, "user")
-            output_context = projected.output_context
-        else:
-            input_view = _validate_view(projected, "user")
-            output_context = input_view.messages if isinstance(input_view, InspectionView) else ()
     except UnsupportedGuardedPayload as failure:
         return OperationProjectionFailed(InspectionStage.INPUT, failure)
-    if isinstance(input_view, ContentInspectionNotApplicable):
-        raise TypeError("A guarded operation input projection cannot be inapplicable.")
+    if not isinstance(projected, RequestInspection):
+        raise TypeError("A request projection must return RequestInspection.")
+    if any(subject.kind != CheckKind.INPUT_TEXT for subject in projected.input_view.subjects):
+        raise ValueError("A request projection must select input subjects.")
 
     try:
-        validate_output_context(policy.output_context, output_context)
+        validate_output_context(policy.output_context, projected.output_context)
     except UnsupportedContentCheckerConfiguration as failure:
         return ContentCheckerConfigurationUnsupported(failure)
 
     if policy.inspect_input:
-        stopped = await inspect_view(InspectionStage.INPUT, checker, input_view)
+        stopped = await inspect_view(InspectionStage.INPUT, checker, projected.input_view)
         if stopped is not None:
             return stopped
 
-    return PreparedOperationInput(request, checker, output_context)
+    return PreparedOperationInput(request, checker, projected.output_context)
 
 
 async def execute_prepared_buffered_operation(
@@ -210,11 +186,15 @@ async def execute_prepared_buffered_operation(
 
     if prepared.resolved.policy.inspect_output:
         try:
-            output_view = _validate_view(operation.output_projection(response), "assistant")
+            output_view = operation.output_projection(response)
         except UnsupportedGuardedPayload as failure:
             return OperationProjectionFailed(InspectionStage.OUTPUT, failure)
         if isinstance(output_view, ContentInspectionNotApplicable):
             return OperationCompleted(response)
+        if not isinstance(output_view, InspectionView):
+            raise TypeError("A response projection must return InspectionView or ContentInspectionNotApplicable.")
+        if any(subject.kind != CheckKind.OUTPUT_TEXT for subject in output_view.subjects):
+            raise ValueError("A response projection must select output subjects.")
         stopped = await inspect_view(InspectionStage.OUTPUT, prepared.resolved, output_view, prepared.output_context)
         if stopped is not None:
             return stopped

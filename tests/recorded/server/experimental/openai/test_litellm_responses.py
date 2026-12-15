@@ -98,7 +98,7 @@ async def validate_inventory(upstream, request):
         assert set(payload["tool_usage"]) == {"image_gen", "web_search"}
         parsed = ENDPOINT.guarded_response_model.validate_payload(payload)
         Draft202012Validator(document["response"]).validate(payload)
-        return parsed.locate_guarded_message(payload).message.content
+        return parsed.locate_guarded_message(payload).text
 
     assert ENDPOINT.stream is not None
     adapter = ENDPOINT.stream.create_adapter()

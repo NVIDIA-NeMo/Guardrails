@@ -123,7 +123,7 @@ def test_buffered_request_preparation_preserves_the_complete_provider_request():
     prepared = operation.prepare_request(request)
 
     inspection = operation.operation.input_projection(prepared)
-    assert inspection.input_view.single_text("user").content == "question"
+    assert inspection.input_view.messages[0].content == "question"
     assert inspection.output_context is inspection.input_view.messages
     assert operation.forward_request(prepared) is request
 
@@ -792,7 +792,7 @@ def test_guarded_operation_requires_and_documents_the_bound_api_revision():
     operation = _revision_bound_operation()
 
     assert [parameter["name"] for parameter in operation.openapi_extra["parameters"]] == ["provider-version"]
-    assert operation.prepare_request(_chat_request((b"provider-version", b"2026-09-25"))).inspection.subjects
+    assert operation.prepare_request(_chat_request((b"provider-version", b"2026-09-25"))).inspection.input_view.subjects
     with pytest.raises(UnsupportedGuardedPayload) as rejected:
         operation.prepare_request(_chat_request((b"provider-version", b"2025-01-01")))
     assert rejected.value.code == "unsupported_provider_api_revision"
@@ -838,3 +838,75 @@ def test_stream_dispatch_requires_an_endpoint_stream_binding(policy_aware):
             max_stream_event_bytes=1024,
             max_pending_stream_bytes=1024,
         )
+
+
+@pytest.mark.asyncio
+async def test_json_request_projection_owns_output_context():
+    from nemoguardrails.server.experimental.provider.inspection import InspectionMessage, RequestInspection
+
+    context = (InspectionMessage("user", "separate context"),)
+
+    class Request(CHAT_COMPLETIONS_ENDPOINT.guarded_request_model):
+        inspection_capabilities = frozenset({CheckKind.INPUT_TEXT})
+
+        def project_request(self, payload):
+            return RequestInspection(super().project_request(payload).input_view, context)
+
+    endpoint = replace(CHAT_COMPLETIONS_ENDPOINT, guarded_request_model=Request)
+    checker = StaticChecker()
+    dispatched = []
+
+    async def dispatch(request):
+        dispatched.append(request.body)
+        return BufferedHttpResponse(200, _json_headers(), _response_body())
+
+    app = FastAPI()
+    app.include_router(
+        create_http_proxy_router(
+            operations=(_guarded_operation(endpoint, OPENAI_ERROR_MAPPING),),
+            checker=checker,
+            dispatch=dispatch,
+            render_outcome=render_openai_error,
+        )
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/chat/completions", content=_request_body(), headers={"content-type": "application/json"}
+        )
+    assert response.content == _response_body()
+    assert dispatched == [_request_body()]
+    assert checker.calls[0][1].text == "question"
+    assert checker.calls[1][1].context == context
+
+
+@pytest.mark.asyncio
+async def test_json_provider_without_output_capability_rejects_before_dispatch():
+    from nemoguardrails.server.experimental.provider.inspection import ContentInspectionNotApplicable
+
+    class MetadataOnly(CHAT_COMPLETIONS_ENDPOINT.guarded_response_model):
+        inspection_capabilities = frozenset()
+
+        def project_response(self, payload):
+            return ContentInspectionNotApplicable()
+
+    async def dispatch(_request):
+        pytest.fail("The configured output check is unsupported")
+
+    endpoint = replace(CHAT_COMPLETIONS_ENDPOINT, guarded_response_model=MetadataOnly)
+    checker = StaticChecker()
+    app = FastAPI()
+    app.include_router(
+        create_http_proxy_router(
+            operations=(_guarded_operation(endpoint, OPENAI_ERROR_MAPPING),),
+            checker=checker,
+            dispatch=dispatch,
+            render_outcome=render_openai_error,
+        )
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/chat/completions", content=_request_body(), headers={"content-type": "application/json"}
+        )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "unsupported_rail_types"
+    assert checker.calls == []

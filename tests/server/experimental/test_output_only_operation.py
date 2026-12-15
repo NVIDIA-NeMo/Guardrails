@@ -53,7 +53,6 @@ from nemoguardrails.server.experimental.provider.inspection import (
     RequestInspection,
 )
 from nemoguardrails.server.experimental.provider.stream import ClassifiedStreamAdapter
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 from nemoguardrails.server.experimental.rails._adapter import GuardrailsChecker
 from tests.server.experimental.test_guarded_stream import Classifier, Hooks
 from tests.server.experimental.test_http_kernel import render_test_outcome
@@ -99,7 +98,7 @@ async def retrieval(checker, *, context=(), response_body=BODY):
         payload = json.loads(response.body)
         if not isinstance(payload.get("text"), str):
             raise UnsupportedGuardedPayload("Unsupported retrieved content.")
-        return InspectionView.text(GuardedMessage("assistant", payload["text"]))
+        return InspectionView.assistant_text(payload["text"])
 
     operation = GuardedHttpOperation(
         GuardedOperationPath("/documents/{document_id}", frozenset({"GET"})),
@@ -246,12 +245,12 @@ async def test_unsupported_retrieved_content_is_not_released():
 
 @pytest.mark.asyncio
 async def test_input_subject_and_output_context_can_be_different():
-    input_view = InspectionView.text(GuardedMessage("user", "current request text"))
+    input_view = InspectionView.user_text("current request text")
     checker = Checker(OutputContextRequirement.USER_TEXT, checks=frozenset(CheckKind))
     operation = BufferedGuardedOperation(
         "example.invoke",
         lambda _: RequestInspection(input_view, CONTEXT),
-        lambda _: InspectionView.text(GuardedMessage("assistant", "answer")),
+        lambda _: InspectionView.assistant_text("answer"),
         capabilities=TEXT_CHECKS,
     )
     outcome = await execute_buffered_operation(
@@ -265,7 +264,7 @@ async def test_input_subject_and_output_context_can_be_different():
 
 @pytest.mark.asyncio
 async def test_input_subject_does_not_implicitly_satisfy_explicitly_missing_context():
-    input_view = InspectionView.text(GuardedMessage("user", "unrelated text"))
+    input_view = InspectionView.user_text("unrelated text")
     checker = Checker(OutputContextRequirement.USER_TEXT, checks=frozenset(CheckKind))
     dispatch = AsyncMock()
     operation = BufferedGuardedOperation(
@@ -304,7 +303,7 @@ async def test_library_adapter_conservatively_requires_user_context_before_dispa
     assert response.status_code == 422
     assert forwarded == []
     rails.check_async.assert_not_awaited()
-    view = InspectionView.text(GuardedMessage("assistant", "answer"))
+    view = InspectionView.assistant_text("answer")
     assert isinstance(await checker.inspect(InspectionCheck(view, view.subjects[0])), ContentCheckFailed)
     rails.check_async.assert_not_awaited()
 

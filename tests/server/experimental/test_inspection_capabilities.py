@@ -40,7 +40,6 @@ from nemoguardrails.server.experimental.provider.inspection import (
     InspectionView,
     RequestInspection,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 from tests.server.experimental.checkers import StaticChecker
 
 
@@ -75,7 +74,7 @@ async def test_multiple_text_subjects_use_one_kernel_and_stop_at_a_block():
         tuple(InspectionSubject(CheckKind.OUTPUT_TEXT, i) for i in range(3)),
     )
     operation = BufferedGuardedOperation(
-        "other.text", lambda _: InspectionView((), ()), lambda _: view, capabilities=TEXT_CHECKS
+        "other.text", lambda _: RequestInspection(), lambda _: view, capabilities=TEXT_CHECKS
     )
 
     async def dispatch(_):
@@ -104,7 +103,7 @@ async def test_second_provider_shape_uses_the_same_kernel():
     checker = RecordingChecker(frozenset({CheckKind.OUTPUT_TEXT}))
     operation = BufferedGuardedOperation(
         "other.invoke",
-        lambda value: InspectionView((InspectionMessage("user", value["prompt"]),), ()),
+        lambda value: RequestInspection(output_context=(InspectionMessage("user", value["prompt"]),)),
         lambda value: InspectionView(
             (InspectionMessage("assistant", value["answer"]),),
             (InspectionSubject(CheckKind.OUTPUT_TEXT, 0),),
@@ -128,7 +127,7 @@ async def test_second_provider_shape_uses_the_same_kernel():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "projection", [RequestInspection(), InspectionView((InspectionMessage("user", "prompt"),), ())]
+    "projection", [RequestInspection(), RequestInspection(InspectionView((InspectionMessage("user", "prompt"),), ()))]
 )
 async def test_configured_input_without_a_subject_stops_before_dispatch(projection):
     checker = RecordingChecker(frozenset({CheckKind.INPUT_TEXT}))
@@ -136,7 +135,7 @@ async def test_configured_input_without_a_subject_stops_before_dispatch(projecti
     operation = BufferedGuardedOperation(
         "example.invoke",
         lambda _: projection,
-        lambda _: GuardedMessage("assistant", "answer"),
+        lambda _: InspectionView.assistant_text("answer"),
         capabilities=TEXT_CHECKS,
     )
 
@@ -153,7 +152,7 @@ async def test_configured_output_without_a_subject_requires_explicit_non_applica
     checker = RecordingChecker(frozenset({CheckKind.OUTPUT_TEXT}))
     operation = BufferedGuardedOperation(
         "example.invoke",
-        lambda _: GuardedMessage("user", "prompt"),
+        lambda _: RequestInspection.user_text("prompt"),
         lambda _: InspectionView((), ()),
         capabilities=TEXT_CHECKS,
     )

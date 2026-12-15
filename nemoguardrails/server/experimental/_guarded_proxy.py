@@ -70,7 +70,7 @@ class GuardableProviderRequest:
     """Hold the original HTTP request and its validated inspection view."""
 
     request: BufferedHttpRequest
-    inspection: InspectionView
+    inspection: RequestInspection
     streaming: bool = False
 
 
@@ -107,9 +107,7 @@ def _prepare_guardable_request(
         raise UnsupportedGuardedPayload(str(error), endpoint.unsupported_request_code) from error
     try:
         projection = endpoint.guarded_request_model.validate_payload(payload)
-        inspection = projection.project_inspection(payload)
-        if isinstance(inspection, ContentInspectionNotApplicable):
-            raise UnsupportedGuardedPayload("Expected a request inspection view.", endpoint.unsupported_request_code)
+        inspection = projection.project_request(payload)
     except ValidationError as error:
         raise UnsupportedGuardedPayload(
             guarded_schema_error(error, "request"), endpoint.unsupported_request_code
@@ -147,7 +145,7 @@ def create_guarded_http_operation(
 
     def project_request(payload: GuardableProviderRequest) -> RequestInspection:
         """Select the inspection view from a prepared provider request."""
-        return RequestInspection(payload.inspection, payload.inspection.messages)
+        return payload.inspection
 
     def forward_request(request: GuardableProviderRequest) -> BufferedHttpRequest:
         """Forward the original HTTP request without reserializing its body."""
@@ -170,7 +168,7 @@ def create_guarded_http_operation(
         try:
             document = parse_json_object(payload.body)
             projection = endpoint.guarded_response_model.validate_payload(document)
-            return projection.project_inspection(document)
+            return projection.project_response(document)
         except ValidationError as error:
             raise UnsupportedGuardedPayload(
                 guarded_schema_error(error, "successful response"), endpoint.unsupported_response_code

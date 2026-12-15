@@ -133,7 +133,7 @@ async def test_native_responses_preserve_policy_and_wire(
         assert payload["input_transformations"] == []
         text = assistant_text(payload)
         parsed = ENDPOINT.guarded_response_model.validate_payload(payload)
-        assert parsed.locate_guarded_message(payload).message.content == text
+        assert parsed.locate_guarded_message(payload).text == text
         Draft202012Validator(document["response"]).validate(payload)
     assert text
 

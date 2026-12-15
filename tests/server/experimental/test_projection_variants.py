@@ -77,7 +77,7 @@ def test_buffered_variant_binding_selects_original_text(items):
     document = {"output": items}
     projection = Response.validate_payload(document)
     target = projection.locate_guarded_message(document)
-    assert target.message.content == "answer"
+    assert target.text == "answer"
     assert target.allows_replacement is False
     assert Response.guarded_text_location.object_path == (
         "output",
@@ -280,9 +280,9 @@ def test_scalar_variant_validation_preserves_original_target(scalar_variant_requ
     document = {"output": [{"type": "metadata"}, item]}
     projection = model.validate_payload(document)
     target = projection.locate_guarded_message(document)
-    assert target.message.content == "answer"
+    assert target.text == "answer"
     item["text"] = "updated"
-    assert target.message.content == "updated"
+    assert target.text == "updated"
     assert type(item["kind"]) is type(expected)
     assert model.model_validate(projection) is projection
 

@@ -50,7 +50,6 @@ from nemoguardrails.server.experimental.provider.stream import (
     UnsupportedProviderStream,
     validate_stream_event,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 log = logging.getLogger(__name__)
 
@@ -307,7 +306,7 @@ async def guard_provider_stream(
                 continue
             checked_events = _take_checked_events(pending, window.release_count)
             pending_bytes -= sum(len(event.raw) for event in checked_events)
-            view = InspectionView.text(GuardedMessage("assistant", "".join(window.processing)))
+            view = InspectionView.assistant_text("".join(window.processing))
             stopped = await inspect_view(InspectionStage.OUTPUT, inspection.checker, view, inspection.context)
             if stopped is None:
                 for event in checked_events:

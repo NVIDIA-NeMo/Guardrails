@@ -17,8 +17,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
 
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
-
 
 @dataclass(frozen=True, slots=True)
 class ContentInspectionNotApplicable:
@@ -79,26 +77,24 @@ class InspectionView:
                 raise ValueError("A text subject must select text.")
 
     @classmethod
-    def text(cls, message: GuardedMessage) -> "InspectionView":
-        kind = CheckKind.INPUT_TEXT if message.role == "user" else CheckKind.OUTPUT_TEXT
-        return cls(
-            (InspectionMessage(message.role, message.content),),
-            (InspectionSubject(kind, 0),),
-        )
+    def user_text(cls, text: str) -> "InspectionView":
+        return cls((InspectionMessage("user", text),), (InspectionSubject(CheckKind.INPUT_TEXT, 0),))
 
-    def single_text(self, role: Literal["user", "assistant"]) -> GuardedMessage:
-        if len(self.messages) != 1:
-            raise ValueError("The text adapter requires exactly one message.")
-        message = self.messages[0]
-        if message.role != role or not isinstance(message.content, str):
-            raise ValueError("The text adapter requires a matching text message.")
-        return GuardedMessage(role, message.content)
+    @classmethod
+    def assistant_text(cls, text: str) -> "InspectionView":
+        return cls((InspectionMessage("assistant", text),), (InspectionSubject(CheckKind.OUTPUT_TEXT, 0),))
 
 
 @dataclass(frozen=True, slots=True)
 class RequestInspection:
     input_view: InspectionView = InspectionView((), ())
     output_context: tuple[InspectionMessage, ...] = ()
+
+    @classmethod
+    def user_text(cls, text: str) -> "RequestInspection":
+        """Use the same user text for input inspection and output context."""
+        view = InspectionView.user_text(text)
+        return cls(view, view.messages)
 
     def __post_init__(self) -> None:
         if not isinstance(self.input_view, InspectionView):
