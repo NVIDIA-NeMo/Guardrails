@@ -157,7 +157,7 @@ async def test_library_adapter_owns_target_selection_and_rail_translation(kind, 
         config=RailsConfig.from_content(yaml_content="models: []"),
         check_async=AsyncMock(return_value=RailsResult(status=RailStatus.PASSED, content="target")),
     )
-    subject = InspectionSubject(kind, (1,))
+    subject = InspectionSubject(kind, 1)
     view = InspectionView(
         (
             InspectionMessage("system", "prefix"),

@@ -23,8 +23,6 @@ from typing import Protocol, TypeAlias, cast
 from fastapi import Request
 
 from nemoguardrails.server.experimental.provider.inspection import (
-    INPUT_CHECKS,
-    OUTPUT_CHECKS,
     CheckKind,
     InspectionCheck,
     InspectionView,
@@ -144,11 +142,11 @@ class InspectionPolicy:
 
     @property
     def inspect_input(self) -> bool:
-        return bool(self.checks & INPUT_CHECKS)
+        return CheckKind.INPUT_TEXT in self.checks
 
     @property
     def inspect_output(self) -> bool:
-        return bool(self.checks & OUTPUT_CHECKS)
+        return CheckKind.OUTPUT_TEXT in self.checks
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,11 +285,9 @@ class TextCheckerAdapter:
 
     async def inspect(self, check: InspectionCheck) -> ContentCheckDecision:
         if check.kind == CheckKind.INPUT_TEXT:
-            return await self.checker.check_input(InputContentCheck(check.view.single_text("user")))
+            return await self.checker.check_input(InputContentCheck(GuardedMessage("user", check.text)))
         if check.kind == CheckKind.OUTPUT_TEXT and check.context is not None:
-            return await self.checker.check_output(
-                OutputContentCheck(check.context.single_text("user"), check.view.single_text("assistant").content)
-            )
+            return await self.checker.check_output(OutputContentCheck(check.context.single_text("user"), check.text))
         raise UnsupportedContentCheckerConfiguration("The text checker cannot inspect this subject.")
 
 

@@ -17,7 +17,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Generic, Protocol, TypeVar
+from typing import Generic, TypeAlias, TypeVar
 
 from nemoguardrails.server.experimental.provider.inspection import (
     CheckKind,
@@ -27,7 +27,6 @@ from nemoguardrails.server.experimental.provider.inspection import (
 )
 from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
-PayloadT = TypeVar("PayloadT", contravariant=True)
 RequestT = TypeVar("RequestT")
 ResponseT = TypeVar("ResponseT")
 
@@ -55,19 +54,8 @@ class UnsupportedGuardedRepresentation(UnsupportedGuardedPayload):
         super().__init__(message, code)
 
 
-class InspectionProjection(Protocol[PayloadT]):
-    """Project inspection subjects from a provider-owned value."""
-
-    def __call__(self, payload: PayloadT) -> InspectionView | GuardedMessage | ContentInspectionNotApplicable:
-        """Return the inspection view or a legacy text message, when applicable."""
-
-        ...
-
-
-class RequestInspectionProjection(Protocol[PayloadT]):
-    def __call__(
-        self, payload: PayloadT
-    ) -> RequestInspection | InspectionView | GuardedMessage | ContentInspectionNotApplicable: ...
+RequestProjection: TypeAlias = Callable[[RequestT], RequestInspection | InspectionView | GuardedMessage]
+ResponseProjection: TypeAlias = Callable[[ResponseT], InspectionView | GuardedMessage | ContentInspectionNotApplicable]
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,8 +63,8 @@ class BufferedGuardedOperation(Generic[RequestT, ResponseT]):
     """Describe the checked input and output of one buffered operation."""
 
     name: str
-    input_projection: RequestInspectionProjection[RequestT]
-    output_projection: InspectionProjection[ResponseT]
+    input_projection: RequestProjection[RequestT]
+    output_projection: ResponseProjection[ResponseT]
     capabilities: frozenset[CheckKind]
 
     def __post_init__(self) -> None:

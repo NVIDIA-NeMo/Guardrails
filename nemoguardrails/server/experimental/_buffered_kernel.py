@@ -36,12 +36,10 @@ from nemoguardrails.server.experimental._content_checker import (
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
-    InspectionProjection,
     UnsupportedGuardedPayload,
 )
 from nemoguardrails.server.experimental.provider.inspection import (
-    INPUT_CHECKS,
-    OUTPUT_CHECKS,
+    CheckKind,
     ContentInspectionNotApplicable,
     InspectionCheck,
     InspectionView,
@@ -51,7 +49,6 @@ from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 RequestT = TypeVar("RequestT")
 ResponseT = TypeVar("ResponseT")
-PayloadT = TypeVar("PayloadT")
 
 
 class InspectionStage(str, Enum):
@@ -105,19 +102,8 @@ class PreparedOperationInput(Generic[RequestT]):
     """Carry one projected and inspected input into its response mode."""
 
     request: RequestT
-    input_view: InspectionView
     resolved: _ResolvedContentChecker
     output_context: InspectionView | None
-
-
-def _project_view(
-    projection: InspectionProjection[PayloadT],
-    payload: PayloadT,
-    expected_role: Literal["user", "assistant"],
-) -> InspectionView | ContentInspectionNotApplicable:
-    """Project and validate one result for content checking."""
-
-    return _validate_view(projection(payload), expected_role)
 
 
 def _validate_view(
@@ -133,8 +119,8 @@ def _validate_view(
         raise TypeError(
             "A guarded operation projection must return GuardedMessage, InspectionView or ContentInspectionNotApplicable."
         )
-    allowed = INPUT_CHECKS if expected_role == "user" else OUTPUT_CHECKS
-    if any(subject.kind not in allowed for subject in message.subjects):
+    expected_kind = CheckKind.INPUT_TEXT if expected_role == "user" else CheckKind.OUTPUT_TEXT
+    if any(subject.kind != expected_kind for subject in message.subjects):
         raise ValueError("The projection contains subjects for the wrong inspection stage.")
     return message
 
@@ -238,7 +224,7 @@ async def prepare_operation_input(
         if stopped is not None:
             return stopped
 
-    return PreparedOperationInput(request, input_view, validated, output_context)
+    return PreparedOperationInput(request, validated, output_context)
 
 
 async def execute_prepared_buffered_operation(
@@ -258,7 +244,7 @@ async def execute_prepared_buffered_operation(
 
     if prepared.resolved.policy.inspect_output:
         try:
-            output_view = _project_view(operation.output_projection, response, "assistant")
+            output_view = _validate_view(operation.output_projection(response), "assistant")
         except UnsupportedGuardedPayload as failure:
             return OperationProjectionFailed(InspectionStage.OUTPUT, failure)
         if isinstance(output_view, ContentInspectionNotApplicable):

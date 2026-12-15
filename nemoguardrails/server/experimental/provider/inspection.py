@@ -30,8 +30,6 @@ class CheckKind(str, Enum):
     OUTPUT_TEXT = "output"
 
 
-INPUT_CHECKS = frozenset({CheckKind.INPUT_TEXT})
-OUTPUT_CHECKS = frozenset({CheckKind.OUTPUT_TEXT})
 TEXT_CHECKS = frozenset({CheckKind.INPUT_TEXT, CheckKind.OUTPUT_TEXT})
 
 
@@ -39,7 +37,6 @@ TEXT_CHECKS = frozenset({CheckKind.INPUT_TEXT, CheckKind.OUTPUT_TEXT})
 class InspectionMessage:
     role: Literal["system", "developer", "user", "assistant"]
     content: str | None
-    source_path: tuple[str | int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.role not in {"system", "developer", "user", "assistant"}:
@@ -51,17 +48,13 @@ class InspectionMessage:
 @dataclass(frozen=True, slots=True)
 class InspectionSubject:
     kind: CheckKind
-    message_indices: tuple[int, ...]
+    message_index: int
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, CheckKind):
             raise TypeError("Inspection subjects require a CheckKind.")
-        if not self.message_indices or len(set(self.message_indices)) != len(self.message_indices):
-            raise ValueError("A subject requires distinct message positions.")
-        if any(type(index) is not int or index < 0 for index in self.message_indices):
-            raise ValueError("Subject message positions must be nonnegative integers.")
-        if len(self.message_indices) != 1:
-            raise ValueError("Text subjects select one message.")
+        if type(self.message_index) is not int or self.message_index < 0:
+            raise ValueError("A subject requires a nonnegative message index.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,21 +70,20 @@ class InspectionView:
             CheckKind.OUTPUT_TEXT: "assistant",
         }
         for subject in self.subjects:
-            for index in subject.message_indices:
-                if index >= len(self.messages):
-                    raise ValueError("A subject references a missing message.")
-                message = self.messages[index]
-                if message.role != roles[subject.kind]:
-                    raise ValueError("A subject's check kind does not match its message role.")
-                if subject.kind in TEXT_CHECKS and not isinstance(message.content, str):
-                    raise ValueError("A text subject must select text.")
+            if subject.message_index >= len(self.messages):
+                raise ValueError("A subject references a missing message.")
+            message = self.messages[subject.message_index]
+            if message.role != roles[subject.kind]:
+                raise ValueError("A subject's check kind does not match its message role.")
+            if not isinstance(message.content, str):
+                raise ValueError("A text subject must select text.")
 
     @classmethod
     def text(cls, message: GuardedMessage) -> "InspectionView":
         kind = CheckKind.INPUT_TEXT if message.role == "user" else CheckKind.OUTPUT_TEXT
         return cls(
             (InspectionMessage(message.role, message.content),),
-            (InspectionSubject(kind, (0,)),),
+            (InspectionSubject(kind, 0),),
         )
 
     def single_text(self, role: Literal["user", "assistant"]) -> GuardedMessage:
@@ -128,3 +120,9 @@ class InspectionCheck:
     @property
     def kind(self) -> CheckKind:
         return self.subject.kind
+
+    @property
+    def text(self) -> str:
+        content = self.view.messages[self.subject.message_index].content
+        assert isinstance(content, str)
+        return content

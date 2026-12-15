@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 
 from nemoguardrails.server.experimental._http_paths import GuardedOperationPath
-from nemoguardrails.server.experimental.provider.inspection import INPUT_CHECKS, OUTPUT_CHECKS, TEXT_CHECKS, CheckKind
+from nemoguardrails.server.experimental.provider.inspection import CheckKind
 from nemoguardrails.server.experimental.provider.payload import (
     GuardedPayloadModel,
     GuardedRequestModel,
@@ -80,12 +80,12 @@ class GuardedJsonEndpoint:
             raise ValueError("Guarded request and response capability profiles must match.")
         if self.stream is not None and not isinstance(self.stream, StreamBinding):
             raise TypeError("The endpoint stream must be a StreamBinding.")
-        if self.stream is not None and self.inspection_capabilities - TEXT_CHECKS:
-            raise ValueError("The text stream runtime cannot execute non-text inspection capabilities.")
 
     @property
     def inspection_capabilities(self) -> frozenset[CheckKind]:
-        return (
-            self.guarded_request_model.inspection_capabilities & INPUT_CHECKS
-            | self.guarded_response_model.inspection_capabilities & OUTPUT_CHECKS
-        )
+        checks = set()
+        if CheckKind.INPUT_TEXT in self.guarded_request_model.inspection_capabilities:
+            checks.add(CheckKind.INPUT_TEXT)
+        if CheckKind.OUTPUT_TEXT in self.guarded_response_model.inspection_capabilities:
+            checks.add(CheckKind.OUTPUT_TEXT)
+        return frozenset(checks)
