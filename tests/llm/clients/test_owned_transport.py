@@ -128,6 +128,18 @@ async def test_stream_disconnect_after_first_event_is_never_retried():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [None, 0, -1])
+async def test_model_pool_requires_positive_limit(monkeypatch, limit):
+    from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
+
+    monkeypatch.setattr(DEFAULT_CONNECTION_LIMITS, "max_connections", limit)
+    client = AiohttpModelClient(httpx.Timeout(1), proxy=None)
+    with pytest.raises(ValueError, match="positive max_connections"):
+        async with client._session_for_request():
+            pytest.fail("Invalid pool limit admitted a request")
+
+
+@pytest.mark.asyncio
 async def test_cancelling_stream_releases_only_pool_slot(monkeypatch):
     from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
 

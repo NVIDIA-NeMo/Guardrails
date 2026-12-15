@@ -107,8 +107,11 @@ class AiohttpModelClient:
         self.is_closed = False
 
     def _new_session(self) -> aiohttp.ClientSession:
+        limit = DEFAULT_CONNECTION_LIMITS.max_connections
+        if limit is None or limit <= 0:
+            raise ValueError("The model connection pool requires a positive max_connections limit.")
         connector = aiohttp.TCPConnector(
-            limit=DEFAULT_CONNECTION_LIMITS.max_connections or 0,
+            limit=limit,
             keepalive_timeout=DEFAULT_CONNECTION_LIMITS.keepalive_expiry,
             ssl=httpx.create_ssl_context(),
         )
