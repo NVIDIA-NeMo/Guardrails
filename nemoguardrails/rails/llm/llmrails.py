@@ -70,6 +70,7 @@ from nemoguardrails.embeddings.index import EmbeddingsIndex
 from nemoguardrails.embeddings.providers import register_embedding_provider
 from nemoguardrails.embeddings.providers.base import EmbeddingModel
 from nemoguardrails.exceptions import (
+    InvalidMessagesError,
     InvalidRailsConfigurationError,
     InvalidStateError,
     RailTypeNotConfiguredError,
@@ -716,14 +717,15 @@ class LLMRails(BaseGuardrails):
                         events.append({"type": "BotToolCalls", "tool_calls": msg["tool_calls"]})
                     else:
                         action_uid = new_uuid()
+                        bot_text = _assistant_text(msg)
                         start_event = new_event_dict(
                             "StartUtteranceBotAction",
-                            script=msg["content"],
+                            script=bot_text,
                             action_uid=action_uid,
                         )
                         finished_event = new_event_dict(
                             "UtteranceBotActionFinished",
-                            final_script=msg["content"],
+                            final_script=bot_text,
                             is_success=True,
                             action_uid=action_uid,
                         )
@@ -792,7 +794,7 @@ class LLMRails(BaseGuardrails):
                     )
 
                 elif msg["role"] == "assistant":
-                    raise ValueError(
+                    raise InvalidMessagesError(
                         "Providing `assistant` messages as input is not supported for Colang 2.0 configurations."
                     )
                 elif msg["role"] == "context":
@@ -860,6 +862,23 @@ class LLMRails(BaseGuardrails):
             "2.0 runtime state is not accepted."
         )
 
+    def _check_generation_input(
+        self, prompt: Optional[str], messages: Optional[List[dict]], state: Optional[Union[dict, State]]
+    ) -> None:
+        """Raise unless exactly one of prompt and non-empty messages is given and each message has what its role needs."""
+        if prompt is None and messages is None:
+            raise InvalidMessagesError("Either prompt or messages must be provided.")
+
+        if prompt is not None and messages is not None:
+            raise ValueError("Only one of prompt or messages can be provided.")
+
+        if messages is not None:
+            _validate_messages(messages)
+            if not messages:
+                raise InvalidMessagesError("Neither prompt nor messages provided for generation")
+            if self.config.colang_version != "1.0":
+                _check_colang_2_messages(messages, state)
+
     async def generate_async(
         self,
         prompt: Optional[str] = None,
@@ -895,11 +914,7 @@ class LLMRails(BaseGuardrails):
         # convert options to gen_options of type GenerationOptions
         gen_options: Optional[GenerationOptions] = None
 
-        if prompt is None and messages is None:
-            raise ValueError("Either prompt or messages must be provided.")
-
-        if prompt is not None and messages is not None:
-            raise ValueError("Only one of prompt or messages can be provided.")
+        self._check_generation_input(prompt, messages, state)
 
         if prompt is not None:
             # Currently, we transform the prompt request into a single turn conversation
@@ -972,8 +987,14 @@ class LLMRails(BaseGuardrails):
             and gen_options
             and gen_options.rails.dialog is False
         ):
+            output_rails_check_it = self.config.rails.output.flows and gen_options.rails.output is not False
+            if _has_only_function_call(messages[-1]) and output_rails_check_it:
+                raise InvalidMessagesError(
+                    "The last message (role 'assistant') has only a 'function_call', which output rails can't check; "
+                    "send it as 'tool_calls'."
+                )
             # We already have the first message with a context update, so we use that
-            messages[0]["content"]["bot_message"] = messages[-1]["content"]  # ty: ignore[invalid-assignment]
+            messages[0]["content"]["bot_message"] = _assistant_content(messages[-1])  # ty: ignore[invalid-assignment]
             messages = messages[0:-1]
 
         # TODO: Add support to load back history of events, next to history of messages
@@ -1392,6 +1413,9 @@ class LLMRails(BaseGuardrails):
             else:
                 return generator
 
+        # Malformed messages raise here, before the stream starts; checks that depend on options still fail in the stream.
+        self._check_generation_input(prompt, messages, state)
+
         self._explain_info = self._ensure_explain_info()
 
         streaming_handler = StreamingHandler(include_metadata=include_metadata)
@@ -1653,6 +1677,7 @@ class LLMRails(BaseGuardrails):
                 configured flows.
         """
         _reject_tools(tools)
+        _validate_messages(messages)
         if rail_types is not None:
             _reject_tool_rail_types(rail_types)
             for rt in rail_types:
@@ -1662,7 +1687,7 @@ class LLMRails(BaseGuardrails):
         else:
             options = _determine_rails_from_messages(messages)
 
-        if options is None:
+        if options is None or not messages:
             last_content = messages[-1].get("content", "") if messages else ""
             return RailsResult(status=RailStatus.PASSED, content=last_content)
 
@@ -2158,9 +2183,12 @@ def _normalize_messages_for_rails(
     return messages
 
 
-def _get_last_content_by_role(messages: List[dict], role: str) -> str:
+def _get_last_content_by_role(messages: List[dict], role: str) -> Union[str, list]:
     for msg in reversed(messages):
         if msg.get("role") == role:
+            # generate_async checks a refusal-only assistant message as its refusal text, so compare against that.
+            if role == "assistant" and msg.get("content") is None and msg.get("refusal") is not None:
+                return msg["refusal"]
             return msg.get("content", "")
     return ""
 
@@ -2179,3 +2207,104 @@ def _get_last_response_content(response: "GenerationResponse") -> str:
     if isinstance(response.response, str):
         return response.response
     return ""
+
+
+_MESSAGE_ROLES = ("developer", "system", "user", "assistant", "tool", "function", "context", "event")
+
+
+def _validate_messages(messages: Any) -> None:
+    """Raise InvalidMessagesError unless `messages` is a list of dicts that each carry what their role needs."""
+    if not isinstance(messages, list):
+        raise InvalidMessagesError(f"messages must be a list of message dicts, got {type(messages).__name__}.")
+    for index, message in enumerate(messages):
+        problem = _message_problem(message)
+        if problem is not None:
+            raise InvalidMessagesError(f"messages[{index}] {problem}.")
+
+
+def _message_problem(message: Any) -> Optional[str]:
+    """Describe what makes a message unusable, or return None when it is well formed."""
+    if not isinstance(message, dict):
+        return f"must be a dict, got {type(message).__name__}"
+    role = message.get("role")
+    # generate_async returns `exception` messages, so callers may send them back as history.
+    if role == "exception":
+        return None
+    if role not in _MESSAGE_ROLES:
+        return f"needs a 'role' of {', '.join(_MESSAGE_ROLES)}"
+    content = message.get("content")
+    if role in ("user", "system", "developer") and not _is_text_or_part_list(content):
+        return f"(role '{role}') needs 'content' as a string or a list of content-part dicts"
+    if role == "context" and not isinstance(content, dict):
+        return "(role 'context') needs 'content' as a dict"
+    if role == "event" and not (isinstance(message.get("event"), dict) and "type" in message["event"]):
+        return "(role 'event') needs 'event' as a dict with a 'type'"
+    if role == "tool" and "content" not in message:
+        return "(role 'tool') needs 'content'"
+    if role == "assistant":
+        return _assistant_message_problem(message)
+    return None
+
+
+def _is_text_or_part_list(content: Any) -> bool:
+    if isinstance(content, str):
+        return True
+    return isinstance(content, list) and all(isinstance(part, dict) for part in content)
+
+
+def _assistant_message_problem(message: dict) -> Optional[str]:
+    """Describe what makes an assistant message unusable, or return None when it is well formed."""
+    content = message.get("content")
+    tool_calls = message.get("tool_calls")
+    if content is None:
+        if message.get("refusal") is None and message.get("function_call") is None and not tool_calls:
+            return "(role 'assistant') needs 'content', 'refusal', 'function_call' or 'tool_calls'"
+    elif not _is_text_or_part_list(content):
+        return "(role 'assistant') needs 'content' as a string or a list of content-part dicts"
+    if not isinstance(message.get("refusal"), (str, type(None))):
+        return "(role 'assistant') needs 'refusal' as a string"
+    if tool_calls is not None and not (isinstance(tool_calls, list) and all(isinstance(c, dict) for c in tool_calls)):
+        return "(role 'assistant') needs 'tool_calls' as a list of dicts"
+    return None
+
+
+def _has_only_function_call(message: dict) -> bool:
+    if message.get("role") != "assistant" or message.get("tool_calls"):
+        return False
+    return message.get("content") is None and message.get("refusal") is None
+
+
+def _assistant_content(message: dict) -> Union[str, list]:
+    """Return an assistant message's content, else its refusal, else an empty string for a call-only message."""
+    content = message.get("content")
+    if content is not None:
+        return content
+    return message.get("refusal") or ""
+
+
+def _assistant_text(message: dict) -> str:
+    """Return an assistant message's content as text, joining the text and refusal of its content parts."""
+    content = _assistant_content(message)
+    if isinstance(content, str):
+        return content
+    texts = (part.get("text") if part.get("type") == "text" else part.get("refusal") for part in content)
+    return " ".join(text for text in texts if isinstance(text, str))
+
+
+def _check_colang_2_messages(messages: List[dict], state: Any) -> None:
+    """Raise InvalidMessagesError for assistant history and for tool messages that answer no running action."""
+    running_actions = state.actions if isinstance(state, State) else {}
+    last_index = len(messages) - 1
+    for index, message in enumerate(messages):
+        # Only a final plain assistant message can become $bot_message; event conversion rejects the rest.
+        if message["role"] == "assistant" and (index < last_index or message.get("tool_calls")):
+            raise InvalidMessagesError(
+                f"messages[{index}] (role 'assistant') is not supported as input for Colang 2.0 configurations."
+            )
+        if message["role"] != "tool":
+            continue
+        tool_call_id = message.get("tool_call_id")
+        if not isinstance(tool_call_id, str) or tool_call_id not in running_actions:
+            raise InvalidMessagesError(
+                f"messages[{index}] (role 'tool') must answer an action running in the supplied Colang 2.x state."
+            )
