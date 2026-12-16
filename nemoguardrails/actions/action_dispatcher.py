@@ -92,16 +92,20 @@ class ActionDispatcher:
         config_path: Optional[str] = None,
         import_paths: Optional[List[str]] = None,
         rail_catalog: Optional[RailCatalog] = None,
+        load_cwd_actions: bool = True,
     ):
         """
         Initializes an actions dispatcher.
         Args:
             load_all_actions (bool, optional): When set to True, it loads all actions in the
-                'actions' folder both in the current working directory and in the package.
+                'actions' folder in the package and, unless `load_cwd_actions` is False, in the
+                current working directory.
             config_path (str, optional): The path from which the configuration was loaded.
                 If there are actions at the specified path, it loads them as well.
             import_paths (List[str], optional): Additional imported paths from which actions
                 should be loaded.
+            load_cwd_actions (bool, optional): When False, `load_all_actions` skips the
+                current working directory.
         """
         log.info("Initializing action dispatcher")
 
@@ -127,8 +131,8 @@ class ActionDispatcher:
             self._load_unmanifested_library_actions(library_path)
 
             # Next, we load all actions from the current working directory
-            # TODO: add support for an explicit ACTIONS_PATH
-            self.load_actions_from_path(Path.cwd())
+            if load_cwd_actions:
+                self.load_actions_from_path(Path.cwd())
 
             # Last, but not least, if there was a config path, we try to load actions
             # from there as well.

@@ -73,14 +73,18 @@ nemoguardrails chat --config examples/configs/content_safety [--verbose] [--stre
 Start a separate server process for running custom actions. Process separation does not sandbox action code or restrict its filesystem and network access.
 
 ```bash
-nemoguardrails actions-server --port 8001
+nemoguardrails actions-server --port 8001 --actions-path path/to/my-actions
 ```
 
 ### Options
 
 | Option | Description |
 |--------|-------------|
+| `--host` | The interface to listen on. The server does not authenticate requests, so the default is loopback only. Default: `127.0.0.1`. |
 | `--port` | The port that the server should listen on. Default: `8001`. |
+| `--actions-path` | A directory whose `actions.py` file and `actions/` folder hold custom actions to serve. Repeat the option for more directories. Without it, the server serves only the library's actions. |
+
+For how to upgrade from version 0.25.0 or earlier, refer to [Use the Actions Server](/run-guardrailed-inference/using-fastapi-server/actions-server#upgrade-from-earlier-versions).
 
 ---
 
