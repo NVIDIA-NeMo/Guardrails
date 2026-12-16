@@ -19,6 +19,7 @@ import os
 import sys
 from unittest.mock import MagicMock, patch
 
+import click
 import pytest
 from typer.testing import CliRunner
 
@@ -492,7 +493,7 @@ class TestActionsServerCommand:
         result = runner.invoke(app, ["actions-server", f"--host={host}"])
 
         assert result.exit_code == 2
-        assert "--host" in result.output
+        assert "--host" in click.unstyle(result.output)
         mock_uvicorn.assert_not_called()
 
     @patch("uvicorn.run")
