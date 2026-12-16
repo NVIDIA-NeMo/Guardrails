@@ -83,10 +83,7 @@ from nemoguardrails.guardrails.telemetry import (
 )
 from nemoguardrails.guardrails.tool_parsing import parse_tool_definitions
 from nemoguardrails.llm.call import stream_chunk_metadata
-from nemoguardrails.llm.clients._errors import (
-    STREAM_ERROR_TYPES,
-    build_streaming_error_payload,
-)
+from nemoguardrails.llm.clients._errors import build_streaming_error_payload
 from nemoguardrails.llm.models.resources import resolve_model_resources
 from nemoguardrails.llm.taskmanager import LLMTaskManager
 from nemoguardrails.logging.explain import LLMCallInfo
@@ -135,30 +132,20 @@ NONSTREAM_MAX_CONCURRENCY = 256
 STREAM_MAX_CONCURRENCY = 256
 
 
+class _StreamErrorPayload(str):
+    """An error or refusal payload the engine wrote into a stream, which model text never is, whatever its shape."""
+
+
+def _stream_error_payload(exc: BaseException) -> _StreamErrorPayload:
+    """The payload that ends a stream on ``exc``."""
+    return _StreamErrorPayload(build_streaming_error_payload(exc))
+
+
 def _is_stream_error_chunk(chunk: Union[str, dict]) -> bool:
-    """True when a streamed chunk is an error/violation payload.
-
-    Covers the ``generation_error`` / ``downstream_error`` payloads pushed on a
-    generation failure and the ``guardrails_violation`` payload emitted when
-    rails block. Handles plain-string chunks and the ``{"text": ...}`` frames
-    produced when ``include_metadata=True``. The cheap ``"error"`` substring
-    guard keeps the per-chunk hot path from JSON-parsing ordinary text tokens.
-
-    The ``type`` must be one of the internal markers in ``STREAM_ERROR_TYPES``:
-    matching any object that merely has an ``error`` key would let model output
-    that looks like an OpenAI error truncate the stream and skip output rails.
-    """
+    """True when a chunk, or the text of a ``{"text": ...}`` frame, is an error or refusal payload the engine wrote."""
     text = chunk.get("text") if isinstance(chunk, dict) else chunk
-    if not isinstance(text, str) or '"error"' not in text:
-        return False
-    try:
-        parsed = json.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return False
-    if not isinstance(parsed, dict):
-        return False
-    error_obj = parsed.get("error")
-    return isinstance(error_obj, dict) and error_obj.get("type") in STREAM_ERROR_TYPES
+    # The type, not the shape: model text shaped like a payload must not end the stream ahead of the rails.
+    return isinstance(text, _StreamErrorPayload)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +184,11 @@ def _stream_error_field(chunk: Union[str, dict], field: str) -> Optional[str]:
     """
     text = chunk["text"] if isinstance(chunk, dict) else chunk
     return json.loads(text)["error"].get(field)
+
+
+def _is_output_refusal(chunk: Union[str, dict]) -> bool:
+    """True when an error chunk is the output rails' refusal rather than a generation error."""
+    return _stream_error_field(chunk, "param") == "output_rails"
 
 
 def _serialize_tool_calls(tool_calls: list[ToolCall]) -> list[dict]:
@@ -1223,15 +1215,17 @@ class IORails(BaseGuardrails):
         rail family blocked (``input_rails`` / ``tool_result_rails`` / ``tool_call_rails`` /
         ``output_rails``).
         """
-        return json.dumps(
-            {
-                "error": {
-                    "message": message,
-                    "type": "guardrails_violation",
-                    "param": param,
-                    "code": "content_blocked",
+        return _StreamErrorPayload(
+            json.dumps(
+                {
+                    "error": {
+                        "message": message,
+                        "type": "guardrails_violation",
+                        "param": param,
+                        "code": "content_blocked",
+                    }
                 }
-            }
+            )
         )
 
     async def _do_generate(
@@ -1939,7 +1933,7 @@ class IORails(BaseGuardrails):
 
         async def _end_stream_with_payload(e: Exception) -> None:
             """End the stream with the error payload for ``e``, leaving the recording to the caller."""
-            await streaming_handler.push_chunk(build_streaming_error_payload(e))
+            await streaming_handler.push_chunk(_stream_error_payload(e))
             await streaming_handler.push_chunk(END_OF_STREAM)  # type: ignore[arg-type]
 
         async def _speculation_admitted(request_span) -> bool:
@@ -1968,8 +1962,9 @@ class IORails(BaseGuardrails):
             concurrent task so LLM tokens start flowing immediately.  When
             ``spec_stats`` is provided, the task records its wall-clock duration
             into it (``generation_duration_ms``) for speculative telemetry, and
-            leaves a failure there (``generation_error``) for stream_async to
-            record, since an input verdict may end the stream before it surfaces.
+            leaves a failure there (``generation_error``) for the gate to
+            record once its payload reaches the caller, since a verdict or a
+            refusal may end the stream first.
 
             Inherits the request ID from the caller context via create_task().
             """
@@ -2150,7 +2145,8 @@ class IORails(BaseGuardrails):
                                     spec_stats = {
                                         "first_completed": None,
                                         "first_rejector": GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE,
-                                        "safe": True,
+                                        # Set by the release only, so a request abandoned before the verdict saves nothing.
+                                        "safe": False,
                                         "output_rails_early_reject": False,
                                         "cancellation_event": GuardrailsAttributes.SPECULATIVE_CANCELLATION_NONE,
                                     }
@@ -2225,6 +2221,8 @@ class IORails(BaseGuardrails):
                                             )
                                             if self._metrics_enabled:
                                                 record_request_blocked(RailDirection.OUTPUT)
+                                            if spec_stats is not None:
+                                                spec_stats["safe"] = False
                                             violation = self._guardrails_violation_payload(
                                                 f"Blocked by tool call rails: {client_reason(tool_call)}",
                                                 "tool_call_rails",
@@ -2252,6 +2250,9 @@ class IORails(BaseGuardrails):
                             except Exception:
                                 elapsed_ms = (time.monotonic() - t0) * 1000
                                 log.error("[%s] stream_async failed time=%.1fms", req_id, elapsed_ms, exc_info=True)
+                                if spec_stats is not None:
+                                    # A request that ends in an error saved nothing, whatever the input verdict was.
+                                    spec_stats["safe"] = False
                                 raise
                             finally:
                                 elapsed_ms = (time.monotonic() - t0) * 1000
@@ -2279,13 +2280,6 @@ class IORails(BaseGuardrails):
                                 if use_speculative and spec_stats is not None:
                                     # The gate turned this error into a chunk, so no exception reached request_metrics.
                                     stream_error = spec_stats.get("error")
-                                    # A generation error the input verdict overtook is not counted.
-                                    input_rejected = (
-                                        spec_stats.get("first_rejector")
-                                        == GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_INPUT_RAILS
-                                    )
-                                    if stream_error is None and not input_rejected:
-                                        stream_error = spec_stats.get("generation_error")
                                     if stream_error is not None:
                                         record_span_error(request_span, stream_error)
                                         if self._metrics_enabled:
@@ -2394,7 +2388,7 @@ class IORails(BaseGuardrails):
             spec_stats["cancellation_event"] = cancellation_event
             spec_stats["output_rails_wasted_chunks"] = len(held)
             spec_stats["safe"] = False
-            return _frame_for_stream(build_streaming_error_payload(exc), include_metadata)
+            return _frame_for_stream(_stream_error_payload(exc), include_metadata)
 
         def _mark_release(first_completed):
             spec_stats["first_completed"] = first_completed
@@ -2402,6 +2396,16 @@ class IORails(BaseGuardrails):
             spec_stats["release_queue_chunk_count"] = len(held)
             if hold_start is not None:
                 spec_stats["release_queue_duration_ms"] = (time.monotonic() - hold_start) * 1000
+
+        def _mark_final_chunk(chunk):
+            """Record the output-rail refusal or the generation error that ``chunk`` ends the stream with."""
+            if _is_output_refusal(chunk):
+                spec_stats["first_rejector"] = output_rails
+            else:
+                # Recorded only here, as a generation error queued behind a refusal never reaches the caller.
+                spec_stats["error"] = spec_stats.get("generation_error")
+                spec_stats["first_rejector"] = no_rejector
+            spec_stats["safe"] = False
 
         def _verdict_frame(first_completed, cancellation_event):
             """The frame that ends the stream on the input verdict, or None to release the held chunks."""
@@ -2421,6 +2425,8 @@ class IORails(BaseGuardrails):
         chunks = aiter(base_iterator)
         next_chunk: Optional[asyncio.Future] = None
         stream_ended = False
+        # A generation error read before the input verdict, sent after the held chunks if the input rails pass.
+        generation_error_chunk: Optional[Union[str, dict]] = None
 
         async def _stop_in_flight(pending_read: Optional[asyncio.Future]) -> None:
             """Cancel the work still running before a frame that ends the stream, since the caller may stop reading there."""
@@ -2438,38 +2444,32 @@ class IORails(BaseGuardrails):
                 try:
                     chunk = arrived.result()
                 except Exception:
+                    # Stopped first, since generation keeps filling an unbounded queue while the verdict is pending.
+                    await _cancel_and_drain((generation_task,), req_id)
                     # Without speculation the input verdict comes before any output rail runs, so it wins here too.
                     await input_task
                     frame = _verdict_frame(input_rails, GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION)
                     if frame is None:
                         raise
                     held.clear()
-                    await _stop_in_flight(None)
                     yield frame
                     return
                 if chunk is _END_OF_CHUNKS:
                     stream_ended = True
                     break
 
-                # An error chunk during the speculation window is either an
-                # output-rails violation or a generation error surfaced by the
-                # base iterator.  Either way we short-circuit: cancel the work
-                # still running (output-reject early short-circuit) and
-                # forward the payload.  Held (validated-but-unreleased) chunks are
-                # discarded — the request is being refused.
                 if _is_stream_error_chunk(chunk):
-                    is_output_violation = _stream_error_field(chunk, "param") == "output_rails"
-                    if is_output_violation:
-                        spec_stats["first_completed"] = output_rails
-                        spec_stats["first_rejector"] = output_rails
-                        spec_stats["output_rails_early_reject"] = True
-                    else:
-                        # Generation error surfaced as a chunk — not a rail rejection.
-                        spec_stats["first_completed"] = generation
-                        spec_stats["first_rejector"] = no_rejector
+                    if not _is_output_refusal(chunk):
+                        # Without speculation the input verdict comes before generation starts, so it wins here too.
+                        generation_error_chunk = chunk
+                        stream_ended = True
+                        break
+                    # An output-rail refusal refuses the request whatever the input verdict, so it goes out at once.
+                    _mark_final_chunk(chunk)
+                    spec_stats["first_completed"] = output_rails
+                    spec_stats["output_rails_early_reject"] = True
                     spec_stats["cancellation_event"] = GuardrailsAttributes.SPECULATIVE_CANCELLATION_INPUT_RAILS
                     spec_stats["output_rails_wasted_chunks"] = len(held)
-                    spec_stats["safe"] = False
                     held.clear()
                     log.info("[%s] Speculative stream short-circuit (%s)", req_id, spec_stats["first_rejector"])
                     await _stop_in_flight(next_chunk)
@@ -2511,14 +2511,30 @@ class IORails(BaseGuardrails):
             for held_chunk in held:
                 yield held_chunk
             held.clear()
+            # A refusal or error from here on is the last chunk, and generation stops before it goes out.
+            if generation_error_chunk is not None:
+                _mark_final_chunk(generation_error_chunk)
+                await _stop_in_flight(None)
+                yield generation_error_chunk
+                return
             if next_chunk is not None:
                 pending, next_chunk = next_chunk, None
                 chunk = await pending
                 if chunk is _END_OF_CHUNKS:
                     return
+                if _is_stream_error_chunk(chunk):
+                    _mark_final_chunk(chunk)
+                    await _stop_in_flight(None)
+                    yield chunk
+                    return
                 yield chunk
             if not stream_ended:
                 async for chunk in chunks:
+                    if _is_stream_error_chunk(chunk):
+                        _mark_final_chunk(chunk)
+                        await _stop_in_flight(None)
+                        yield chunk
+                        return
                     yield chunk
         finally:
             await _cancel_and_drain((next_chunk, input_task), req_id)

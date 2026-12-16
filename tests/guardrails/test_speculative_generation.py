@@ -609,6 +609,8 @@ class TestASpeculativeTurnCarriesAnUndecidedMask:
 
 STREAM_TOKENS = ["Hello", " from", " the", " streaming", " LLM", "!"]
 _WEATHER_CALL = ToolCall(id="call_1", function=ToolCallFunction(name="get_weather", arguments={"city": "Paris"}))
+_STRING_ERROR_TEXT = '{"error": "connection refused"}'
+_INTERNAL_ERROR_TEXT = '{"error": {"type": "generation_error", "message": "MODEL_TEXT"}}'
 
 
 def _token_stream(*, tokens=STREAM_TOKENS, produced=None, cancelled=None):
@@ -720,6 +722,26 @@ def _event_when_gate_waits_after(io, reads: int) -> asyncio.Event:
     return waiting
 
 
+def _event_when_gate_reads_an_error(io) -> asyncio.Event:
+    """Return an event set once the speculative gate has been woken by an error payload it read during the speculation window."""
+    error_read = asyncio.Event()
+
+    async def _source(chunks):
+        async for chunk in chunks:
+            if _is_stream_error_chunk(chunk):
+                _set_once_this_task_ends(error_read)
+            yield chunk
+
+    _wrap_gate_source(io, _source)
+    return error_read
+
+
+async def _partial_then_failure(model_type, messages, **kwargs):
+    """Mock LLM stream that sends one token, then fails."""
+    yield LLMResponseChunk(delta_content="partial")
+    raise RuntimeError("LLM died")
+
+
 def _gate_reads_after(io, event: asyncio.Event) -> None:
     """Make ``io``'s speculative gate wait for ``event`` before it reads its first chunk."""
 
@@ -729,6 +751,21 @@ def _gate_reads_after(io, event: asyncio.Event) -> None:
             yield chunk
 
     _wrap_gate_source(io, _source)
+
+
+def _output_refuses_batch_after_the_release(refused_batch: int, input_finished: asyncio.Event):
+    """Output-rail stub that waits for the input rails to finish, then passes each batch until it refuses batch ``refused_batch``."""
+    checked = 0
+
+    async def _check(messages, chunk, *, enabled=True):
+        nonlocal checked
+        checked += 1
+        await input_finished.wait()
+        if checked == refused_batch:
+            return RailResult.block(reason="blocked")
+        return RailResult.allow()
+
+    return _check
 
 
 def _undecided_input_rails(cancelled: asyncio.Event):
@@ -934,15 +971,16 @@ class TestSpeculativeStreaming:
 
     @pytest.mark.asyncio
     async def test_an_output_rail_error_before_the_input_verdict_gives_way_to_an_input_block(self, iorails_spec_stream):
-        """An output rail that raises before the input rails block ends the stream with the input refusal, as without speculation."""
+        """An output rail that raises before the input rails block stops generation, then ends the stream with the input refusal, as without speculation."""
         io = iorails_spec_stream
-        output_raised = asyncio.Event()
+        generation_cancelled = asyncio.Event()
 
         async def _output_rail_raises(messages, chunk, *, enabled=True):
-            output_raised.set()
             raise LLMCallException("content filter", status=400)
 
-        _wire_stream(io, input_safe=False, input_after=output_raised)
+        _wire_stream(
+            io, input_safe=False, input_after=generation_cancelled, stream=_token_stream(cancelled=generation_cancelled)
+        )
         io.rails_manager.is_output_safe = _output_rail_raises
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
@@ -952,15 +990,14 @@ class TestSpeculativeStreaming:
 
     @pytest.mark.asyncio
     async def test_an_output_rail_error_before_a_passing_input_verdict_is_raised(self, iorails_spec_stream):
-        """An output rail that raises before the input rails pass ends the stream with that error, as without speculation."""
+        """An output rail that raises before the input rails pass stops generation, then ends the stream with that error, as without speculation."""
         io = iorails_spec_stream
-        output_raised = asyncio.Event()
+        generation_cancelled = asyncio.Event()
 
         async def _output_rail_raises(messages, chunk, *, enabled=True):
-            output_raised.set()
             raise LLMCallException("content filter", status=400)
 
-        _wire_stream(io, input_after=output_raised)
+        _wire_stream(io, input_after=generation_cancelled, stream=_token_stream(cancelled=generation_cancelled))
         io.rails_manager.is_output_safe = _output_rail_raises
 
         with pytest.raises(LLMCallException, match="content filter"):
@@ -1098,6 +1135,34 @@ class TestSpeculativeStreaming:
         assert _content_of(chunks) == "partial"
         assert json.loads(_error_chunks(chunks)[0])["error"]["type"] == "generation_error"
         assert [str(call.args[0].inner_exception) for call in request_errors.call_args_list] == ["LLM died"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("refused_batch", "released"), [(1, ""), (2, "Hello from the")], ids=["pending-read", "later-read"]
+    )
+    async def test_an_output_refusal_after_the_release_stops_generation_first(
+        self, iorails_spec_stream, refused_batch, released
+    ):
+        """An output-rail refusal after the input rails passed stops generation before it reaches the caller, whether the gate was reading that batch at the release or read it later."""
+        io = iorails_spec_stream
+        input_finished = asyncio.Event()
+        generation_cancelled = asyncio.Event()
+        _wire_stream(io, stream=_token_stream(cancelled=generation_cancelled))
+        io.rails_manager.is_input_safe = _rails(finished=input_finished)
+        io.rails_manager.is_output_safe = _output_refuses_batch_after_the_release(refused_batch, input_finished)
+
+        stream = io.stream_async(MESSAGES)
+        chunks = []
+        try:
+            while not _error_chunks(chunks):
+                chunks.append(await asyncio.wait_for(anext(stream), timeout=3.0))
+            stopped_before_the_refusal = generation_cancelled.is_set()
+        finally:
+            await stream.aclose()
+
+        assert _content_of(chunks) == released
+        assert json.loads(chunks[-1])["error"]["param"] == "output_rails"
+        assert stopped_before_the_refusal
 
     @pytest.mark.asyncio
     async def test_streaming_verdict_releases_held_chunks_while_generation_stalls(self, iorails_spec_stream_input_only):
@@ -1352,37 +1417,87 @@ class TestSpeculativeStreaming:
         assert blocked.call_count == (0 if exc else 1)
 
     @pytest.mark.asyncio
-    async def test_streaming_generation_error_during_speculation_is_not_a_rejection(
-        self, iorails_spec_stream_input_only
+    @pytest.mark.parametrize("rail_exc", [None, RuntimeError("rail down")], ids=["input-reject", "input-rail-failure"])
+    async def test_a_generation_error_read_before_the_input_verdict_gives_way_to_it(
+        self, iorails_spec_stream_input_only, rail_exc
     ):
-        """An LLM failure while input rails are still pending is an outage, not a reject."""
+        """A main-model failure the gate reads while the input rails are pending waits for their verdict, so the caller sees and the request counts only the block or the rail failure."""
         io = iorails_spec_stream_input_only
+        error_read = _event_when_gate_reads_an_error(io)
 
-        async def _failing_stream(model_type, messages, **kwargs):
-            yield LLMResponseChunk(delta_content="partial")
-            raise RuntimeError("LLM died")
+        async def _input_verdict_after_the_error_is_read(messages, *, enabled=True):
+            await error_read.wait()
+            if rail_exc is not None:
+                raise rail_exc
+            return RailResult.block(reason="unsafe")
 
-        _wire_stream(io, input_after=_never(), stream=_failing_stream)
+        _wire_stream(io, stream=_partial_then_failure)
+        io.rails_manager.is_input_safe = _input_verdict_after_the_error_is_read
+        io._metrics_enabled = True
 
-        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+        with (
+            patch("nemoguardrails.guardrails.iorails.record_request_blocked") as blocked,
+            patch("nemoguardrails.guardrails.iorails.record_request_error") as request_errors,
+        ):
+            chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
-        assert _content_of(chunks) == ""  # the held token is dropped with the request
-        assert json.loads(_error_chunks(chunks)[0])["error"]["type"] == "generation_error"
+        assert _content_of(chunks) == ""
+        [error] = [json.loads(c)["error"] for c in _error_chunks(chunks)]
+        if rail_exc is None:
+            assert error["param"] == "input_rails"
+            assert blocked.call_count == 1
+            request_errors.assert_not_called()
+        else:
+            assert "rail down" in error["message"]
+            request_errors.assert_called_once_with(rail_exc)
 
     @pytest.mark.asyncio
-    async def test_streaming_error_shaped_content_is_not_an_error_chunk(self, iorails_spec_stream_input_only):
-        """Model content shaped like an error payload flows through as content.
-
-        Only the internal markers in ``STREAM_ERROR_TYPES`` terminate a stream, so
-        ``{"error": "..."}`` must neither short-circuit the gate nor crash it.
-        """
+    async def test_a_generation_error_read_before_a_passing_input_verdict_follows_the_held_chunks(
+        self, iorails_spec_stream_input_only
+    ):
+        """A main-model failure the gate reads while the input rails are pending reaches the caller after the held chunks once the input rails pass, as without speculation, and counts once."""
         io = iorails_spec_stream_input_only
-        content = '{"error": "connection refused"}'
-        _wire_stream(io, stream=_token_stream(tokens=[content]))
+        error_read = _event_when_gate_reads_an_error(io)
+        _wire_stream(io, input_after=error_read, stream=_partial_then_failure)
+        io._metrics_enabled = True
+
+        with patch("nemoguardrails.guardrails.iorails.record_request_error") as request_errors:
+            chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        assert chunks[:-1] == ["partial"]
+        assert json.loads(chunks[-1])["error"]["type"] == "generation_error"
+        assert [str(call.args[0].inner_exception) for call in request_errors.call_args_list] == ["LLM died"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "content", [_STRING_ERROR_TEXT, _INTERNAL_ERROR_TEXT], ids=["string-error", "internal-error"]
+    )
+    async def test_streaming_error_shaped_content_is_not_an_error_chunk(self, iorails_spec_stream_input_only, content):
+        """Model content shaped like an error payload, even one the engine writes, is held for the input verdict and released as content."""
+        io = iorails_spec_stream_input_only
+        gate_waiting = _event_when_gate_waits_after(io, 1)
+        _wire_stream(io, input_after=gate_waiting, stream=_token_stream(tokens=[content, " after"]))
 
         chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
 
-        assert [c for c in chunks if isinstance(c, str)] == [content]
+        assert [c for c in chunks if isinstance(c, str)] == [content, " after"]
+
+    @pytest.mark.asyncio
+    async def test_error_shaped_model_text_stays_behind_an_input_block(self, iorails_spec_stream_input_only):
+        """Model text shaped like an error payload the engine writes waits for the input verdict, so an input block drops it."""
+        io = iorails_spec_stream_input_only
+        gate_waiting = _event_when_gate_waits_after(io, 1)
+        _wire_stream(
+            io,
+            input_safe=False,
+            input_after=gate_waiting,
+            stream=_token_stream(tokens=[_INTERNAL_ERROR_TEXT, " after"]),
+        )
+
+        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        assert [c for c in chunks if "MODEL_TEXT" in c] == []
+        assert [json.loads(c)["error"]["param"] for c in _error_chunks(chunks)] == ["input_rails"]
 
     @pytest.mark.asyncio
     async def test_streaming_both_rails_reject_first_rejector_wins(self, iorails_spec_stream):
@@ -1471,8 +1586,7 @@ class TestSpeculativeStreamingTelemetry:
         assert attrs["speculative_generation.first_rejector"] == "none"
         assert attrs["speculative_generation.first_completed"] == "input_rails"
         assert attrs["speculative_generation.output_rails_early_reject"] is False
-        # both task durations recorded → time_saved present for a safe request
-        assert attrs["speculative_generation.time_saved_ms"] >= 0.0
+        assert attrs["speculative_generation.time_saved_ms"] == attrs["speculative_generation.overlap_ms"]
 
     @pytest.mark.asyncio
     async def test_streaming_input_reject_span_attrs(self, iorails_spec_stream_tracing, span_exporter):
@@ -1545,6 +1659,190 @@ class TestSpeculativeStreamingTelemetry:
         assert attrs["speculative_generation.first_completed"] == "output_rails"
         assert attrs["speculative_generation.output_rails_early_reject"] is True
         assert attrs["speculative_generation.cancellation_event"] == "input_rails_cancelled"
+
+    @pytest.mark.asyncio
+    async def test_an_output_refusal_after_the_release_span_attrs(self, iorails_spec_stream_tracing, span_exporter):
+        """An output-rail refusal after the input rails passed names the output rails as the rejector and saves no time."""
+        io = iorails_spec_stream_tracing
+        input_finished = asyncio.Event()
+        _wire_stream(io)
+        io.rails_manager.is_input_safe = _rails(finished=input_finished)
+        io.rails_manager.is_output_safe = _output_refuses_batch_after_the_release(1, input_finished)
+
+        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        attrs = await self._request_attrs(span_exporter)
+        assert [json.loads(c)["error"]["param"] for c in _error_chunks(chunks)] == ["output_rails"]
+        assert attrs["speculative_generation.first_completed"] == "input_rails"
+        assert attrs["speculative_generation.first_rejector"] == "output_rails"
+        assert attrs["speculative_generation.output_rails_early_reject"] is False
+        assert attrs["speculative_generation.time_saved_ms"] == 0.0
+
+    @pytest.mark.asyncio
+    async def test_an_output_rail_error_raised_after_a_passing_input_verdict_saves_no_time(
+        self, iorails_spec_stream_tracing, span_exporter
+    ):
+        """An output rail that raises before the input rails pass ends the request with that error, so it saves no time."""
+        io = iorails_spec_stream_tracing
+        generation_cancelled = asyncio.Event()
+
+        async def _output_rail_raises(messages, chunk, *, enabled=True):
+            raise LLMCallException("content filter", status=400)
+
+        _wire_stream(io, input_after=generation_cancelled, stream=_token_stream(cancelled=generation_cancelled))
+        io.rails_manager.is_output_safe = _output_rail_raises
+
+        with pytest.raises(LLMCallException, match="content filter"):
+            await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        attrs = await self._request_attrs(span_exporter)
+        assert attrs["speculative_generation.first_rejector"] == "none"
+        assert attrs["speculative_generation.time_saved_ms"] == 0.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed_batch", [1, 2], ids=["pending-read", "later-read"])
+    async def test_an_output_rail_error_after_the_release_saves_no_time(
+        self, iorails_spec_stream_tracing, span_exporter, failed_batch
+    ):
+        """An output rail that raises after the input rails passed ends the request with that error, so it saves no time."""
+        io = iorails_spec_stream_tracing
+        input_finished = asyncio.Event()
+        checked = 0
+
+        async def _output_rail_raises_on_the_failed_batch(messages, chunk, *, enabled=True):
+            nonlocal checked
+            checked += 1
+            await input_finished.wait()
+            if checked == failed_batch:
+                raise LLMCallException("content filter", status=400)
+            return RailResult.allow()
+
+        _wire_stream(io)
+        io.rails_manager.is_input_safe = _rails(finished=input_finished)
+        io.rails_manager.is_output_safe = _output_rail_raises_on_the_failed_batch
+
+        with pytest.raises(LLMCallException, match="content filter"):
+            await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        attrs = await self._request_attrs(span_exporter)
+        assert attrs["speculative_generation.first_rejector"] == "none"
+        assert attrs["speculative_generation.time_saved_ms"] == 0.0
+
+    @pytest.mark.asyncio
+    async def test_a_tool_call_block_after_the_release_saves_no_time(self, iorails_spec_stream_tracing, span_exporter):
+        """A tool-call rail block after the input rails passed refuses the request, so it saves no time."""
+        io = iorails_spec_stream_tracing
+        generation_done = asyncio.Event()
+
+        async def _tool_call_stream(model_type, messages, **kwargs):
+            yield LLMResponseChunk(delta_tool_calls=[_WEATHER_CALL])
+            generation_done.set()
+
+        _wire_stream(io, input_after=generation_done, stream=_tool_call_stream)
+        io.rails_manager.are_tool_calls_safe = AsyncMock(return_value=RailResult.block(reason="disallowed tool"))
+
+        chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        attrs = await self._request_attrs(span_exporter)
+        assert [json.loads(c)["error"]["param"] for c in _error_chunks(chunks)] == ["tool_call_rails"]
+        assert attrs["speculative_generation.time_saved_ms"] == 0.0
+
+    @pytest.mark.asyncio
+    async def test_a_stream_cancelled_before_the_input_verdict_saves_no_time(
+        self, iorails_spec_stream_tracing, span_exporter
+    ):
+        """A caller that cancels the stream before the input verdict abandons the request, so it saves no time."""
+        io = iorails_spec_stream_tracing
+        gate_waiting = _event_when_gate_waits_after(io, 1)
+        _wire_stream(io, input_after=_never(), stream=_token_stream(cancelled=asyncio.Event()))
+        reader = asyncio.create_task(_collect(io.stream_async(MESSAGES)))
+        await asyncio.wait_for(gate_waiting.wait(), timeout=3.0)
+
+        reader.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(reader, timeout=3.0)
+        attrs = await self._request_attrs(span_exporter)
+        assert attrs["speculative_generation.time_saved_ms"] == 0.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("input_passes", [False, True], ids=["input-pending", "input-passed"])
+    async def test_a_generation_error_behind_an_output_refusal_is_not_recorded(
+        self, iorails_spec_stream_tracing, span_exporter, input_passes
+    ):
+        """A main-model failure queued behind an output-rail refusal never reaches the caller, so the request records the block and no error."""
+        io = iorails_spec_stream_tracing
+        output_started = asyncio.Event()
+        generation_error_reported = asyncio.Event()
+        input_finished = asyncio.Event()
+
+        def _payload_reporting_the_generation_error(exc):
+            generation_error_reported.set()
+            return build_streaming_error_payload(exc)
+
+        async def _stream_then_fail(model_type, messages, **kwargs):
+            for tok in STREAM_TOKENS[:3]:
+                yield LLMResponseChunk(delta_content=tok)
+            await output_started.wait()
+            raise RuntimeError("LLM died")
+
+        async def _input_passes_after_the_generation_error(messages, *, enabled=True):
+            _set_once_this_task_ends(input_finished)
+            await generation_error_reported.wait()
+            return RailResult.allow()
+
+        refuse_after = input_finished if input_passes else generation_error_reported
+
+        async def _output_refuses_after_the_generation_error(messages, chunk, *, enabled=True):
+            output_started.set()
+            await refuse_after.wait()
+            return RailResult.block(reason="blocked")
+
+        _wire_stream(io, input_after=_never(), stream=_stream_then_fail)
+        if input_passes:
+            io.rails_manager.is_input_safe = _input_passes_after_the_generation_error
+        io.rails_manager.is_output_safe = _output_refuses_after_the_generation_error
+        io._metrics_enabled = True
+
+        with (
+            patch(
+                "nemoguardrails.guardrails.iorails.build_streaming_error_payload",
+                side_effect=_payload_reporting_the_generation_error,
+            ),
+            patch("nemoguardrails.guardrails.iorails.record_request_error") as request_errors,
+        ):
+            chunks = await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        request_span = next(s for s in span_exporter.get_finished_spans() if s.name == "guardrails.request")
+        assert [json.loads(c)["error"]["param"] for c in _error_chunks(chunks)] == ["output_rails"]
+        assert request_span.status.status_code != StatusCode.ERROR
+        assert dict(request_span.attributes)["speculative_generation.first_rejector"] == "output_rails"
+        request_errors.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("input_safe", "first_rejector"), [(False, "input_rails"), (True, "none")], ids=["input-reject", "input-pass"]
+    )
+    async def test_a_generation_error_read_before_the_input_verdict_span_attrs(
+        self, iorails_spec_stream_tracing, span_exporter, input_safe, first_rejector
+    ):
+        """A main-model failure read before the input verdict cancels nothing, and the verdict decides whether the request records a block or the error."""
+        io = iorails_spec_stream_tracing
+        error_read = _event_when_gate_reads_an_error(io)
+        _wire_stream(io, input_safe=input_safe, input_after=error_read, stream=_partial_then_failure)
+
+        await asyncio.wait_for(_collect(io.stream_async(MESSAGES)), timeout=3.0)
+
+        request_span = next(s for s in span_exporter.get_finished_spans() if s.name == "guardrails.request")
+        attrs = dict(request_span.attributes)
+        assert attrs["speculative_generation.first_completed"] == "generation"
+        assert attrs["speculative_generation.cancellation_event"] == "none"
+        assert attrs["speculative_generation.first_rejector"] == first_rejector
+        assert attrs["speculative_generation.time_saved_ms"] == 0.0
+        if input_safe:
+            assert request_span.status.status_code == StatusCode.ERROR
+        else:
+            assert request_span.status.status_code != StatusCode.ERROR
 
     @pytest.mark.asyncio
     async def test_streaming_gen_first_rail_error_span_attrs(self, iorails_spec_stream_tracing, span_exporter):

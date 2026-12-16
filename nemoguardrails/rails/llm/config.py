@@ -383,9 +383,9 @@ class InputRails(BaseModel):
             "Upper bound on the number of chunks held in the speculative awaiting-release buffer "
             "during streaming speculation. The buffer only grows while the input rails are still "
             "pending; if it reaches the bound first, the engine cancels generation and the input "
-            "rails and ends the stream with an error. At the default the bound is effectively "
-            "unreachable — roughly 80 seconds of generation at 50 tokens/sec. Only used when "
-            "speculative_generation is True for streaming requests."
+            "rails and ends the stream with an error. The default holds roughly 80 seconds of "
+            "generation at 50 chunks/sec. Only used when speculative_generation is True for "
+            "streaming requests."
         ),
     )
 

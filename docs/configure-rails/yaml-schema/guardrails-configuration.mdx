@@ -400,7 +400,9 @@ While the input-rail verdict is still pending (the *speculation window*), valida
 Streaming speculation only supports check-first behavior. If `rails.output.streaming.stream_first` is `True`, it is overridden to check-first for speculative requests, and the engine issues a `UserWarning` and logs a warning at startup.
 For how the override affects latency, see [Streaming Latency by Output-Rail Mode](#streaming-latency-by-output-rail-mode).
 
-If the main LLM fails during the speculation window, any chunks already held in the buffer are discarded along with the request. Without speculation those chunks would have reached the client before the failure.
+If the main LLM fails during the speculation window, the engine waits for the input-rail verdict, so the client receives what it would without speculation.
+If the input rails reject or fail, the stream ends with that refusal or error, and the generation error is not reported.
+If they pass, the client receives the held chunks, then the generation error.
 
 An input rail that fails is reported as it is without speculation.
 A rail that fails closed, for example because its safety model is unreachable, blocks the request with a `guardrails_violation` that names the failed rail, and increments the blocked counter.
@@ -413,13 +415,13 @@ A rail model that answers with an HTTP error status ends the request with a `dow
 #### Streaming Latency by Output-Rail Mode
 
 Because of the check-first override, where streaming speculation saves time depends on the output-rail configuration.
-In the following table, *I* is the input-rail latency, *O* is the latency of one output-rail check, and *T* is the main LLM's time to first token.
+In the following table, *I* is the input-rail latency, *O* is the latency of one output-rail check, *T* is the main LLM's time to first token, and *B* is the time from the start of generation until the first batch passes its output-rail check.
 Each cell compares a speculative streaming request with the same request without speculation, when generation takes longer than the input rails.
 
 | Output rails | First chunk | Last chunk | End of stream |
 | --- | --- | --- | --- |
 | None | Earlier by the smaller of *I* and *T* | Earlier by *I* | Earlier by *I* |
-| `stream_first: False` | Earlier by *I* | Earlier by *I* | Earlier by *I* |
+| `stream_first: False` | Earlier by the smaller of *I* and *B* | Earlier by *I* | Earlier by *I* |
 | `stream_first: True` | Later by *O* - *I* | Later by *O* - *I* | Earlier by *I* |
 
 Without speculation, `stream_first: True` sends each batch before its output-rail check, so the first and last chunks wait for the input rails but not for an output-rail check.
@@ -433,17 +435,17 @@ The awaiting-release buffer is bounded by `rails.input.speculative_max_buffered_
 
 The buffer only grows while the input rails are still pending, which is the speculation window. Once the verdict arrives, the buffer is flushed (on pass) or discarded (on reject) and the stream becomes a pass-through. So its size is simply how much the model produced while the input rails were still working:
 
-| Input-rail latency | Held at ~50 tokens/sec |
+| Input-rail latency | Held at ~50 chunks/sec |
 | --- | --- |
 | 361 ms | ~20 chunks |
 | 5 s | ~250 chunks |
 | 80 s | ~4096 chunks (the default bound) |
 
-At the default the bound is effectively unreachable: a request would time out long before the buffer fills.
+The bound counts chunks, not tokens, and a chunk can hold more than one token, depending on the provider.
 
 If the buffer reaches the bound before the input rails decide, the engine cancels the generation and the input rails and ends the stream with a `generation_error` payload.
 The request counts as an error, not a block, and the request span status is `ERROR` with the exception type `SpeculationBufferOverflowError`.
-Set the bound above the longest input-rail latency you expect, multiplied by the model's generation rate.
+Set the bound above the longest input-rail latency you expect, multiplied by the rate at which the model streams chunks.
 
 <Note>
     The bound caps what speculation holds, not total memory. Tokens waiting for the output rails sit in the internal stream buffer as they do without speculation, so resident memory still scales with the response length and the number of concurrent streams (up to 256).
