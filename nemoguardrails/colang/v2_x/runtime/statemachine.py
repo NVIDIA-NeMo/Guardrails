@@ -450,7 +450,7 @@ def _process_internal_events_without_default_matchers(state: State, event: Event
         if flow_id in state.flow_configs and flow_id != "main":
             parameters = state.flow_configs[flow_id].parameters
             if f"${len(parameters)}" in event.arguments:
-                raise ColangRuntimeError(f"To many parameters provided in start of flow '{flow_id}'")
+                raise ColangRuntimeError(f"Too many parameters provided in start of flow '{flow_id}'")
 
             started_instance = None
             if event.arguments.get("activated", None) and flow_id in state.flow_id_states:

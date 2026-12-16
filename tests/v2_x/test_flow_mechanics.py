@@ -465,7 +465,7 @@ def test_flow_parameters_reject_extra_positional_arguments(parameters, extra_cou
       match Never()
     """
 
-    with pytest.raises(ColangRuntimeError, match="To many parameters provided in start of flow 'child'"):
+    with pytest.raises(ColangRuntimeError, match="Too many parameters provided in start of flow 'child'"):
         run_to_completion(_init_state(content), start_main_flow_event)
 
 
@@ -517,7 +517,7 @@ def test_rejected_flow_start_leaves_no_child_and_allows_retry(statement):
     """
     state = _init_state(content)
 
-    with pytest.raises(ColangRuntimeError, match="To many parameters"):
+    with pytest.raises(ColangRuntimeError, match="Too many parameters"):
         run_to_completion(state, start_main_flow_event)
 
     assert not state.flow_id_states.get("child")
@@ -558,7 +558,7 @@ def test_activation_reuse_rejects_extra_positional_arguments():
     assert child.activated == 1
     child_links = {flow.uid: list(flow.child_flow_uids) for flow in state.flow_states.values()}
 
-    with pytest.raises(ColangRuntimeError, match="To many parameters"):
+    with pytest.raises(ColangRuntimeError, match="Too many parameters"):
         run_to_completion(state, {"type": "InvalidActivation"})
 
     assert state.flow_id_states["child"] == [child]
