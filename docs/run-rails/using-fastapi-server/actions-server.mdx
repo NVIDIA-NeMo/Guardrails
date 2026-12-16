@@ -358,7 +358,7 @@ It now listens on `127.0.0.1` and loads custom actions only from the `--actions-
 - If you start the server from the directory that contains your `actions.py` file or `actions/` folder, pass `--actions-path .`.
   The server exits with an error if an `--actions-path` directory contains neither.
 - If you serve `nemoguardrails.actions_server.actions_server:app` with Uvicorn directly, that app now serves only the library's actions.
-  To serve your own, run `nemoguardrails actions-server` with `--actions-path`, or build the app with `create_app([path, ...])` from the same module.
+  To serve your own, run `nemoguardrails actions-server` with `--actions-path`, or build the app with `create_app([path, ...])` from `nemoguardrails.actions_server.factory`.
 
 For a working directory that contains your actions, the following command restores the previous behavior:
 

@@ -485,6 +485,29 @@ class TestActionsServerCommand:
         assert result.exit_code == 0, result.output
         assert mock_uvicorn.call_args.kwargs["host"] == "0.0.0.0"
 
+    @pytest.mark.parametrize("host", ["", " "])
+    @patch("uvicorn.run")
+    def test_actions_server_rejects_an_empty_host(self, mock_uvicorn, host):
+        """An empty or blank `--host`, which Uvicorn would bind to every interface, exits 2 before the server starts."""
+        result = runner.invoke(app, ["actions-server", f"--host={host}"])
+
+        assert result.exit_code == 2
+        assert "--host" in result.output
+        mock_uvicorn.assert_not_called()
+
+    @patch("uvicorn.run")
+    def test_actions_server_never_builds_the_module_level_app(self, mock_uvicorn, monkeypatch):
+        """The command builds only its own app and never imports the module whose `app` Uvicorn serves."""
+        import nemoguardrails.actions_server as actions_server_package
+
+        monkeypatch.delitem(sys.modules, "nemoguardrails.actions_server.actions_server", raising=False)
+        monkeypatch.delattr(actions_server_package, "actions_server", raising=False)
+
+        result = runner.invoke(app, ["actions-server"])
+
+        assert result.exit_code == 0, result.output
+        assert "nemoguardrails.actions_server.actions_server" not in sys.modules
+
     @patch("uvicorn.run")
     def test_actions_server_ignores_actions_in_the_working_directory(self, mock_uvicorn, tmp_path, monkeypatch):
         """Started beside an `actions.py`, the server serves only the library's actions and never imports that file."""
@@ -530,6 +553,42 @@ class TestActionsServerCommand:
         assert self._run_action(mock_uvicorn, "echo_as_named") == {"status": "success", "result": "echo_as_named:x"}
         assert "echo_trimmed" not in self._listed_actions(mock_uvicorn)
         assert not (tmp_path / "my-actions" / "imported").exists()
+
+    @patch("uvicorn.run")
+    def test_actions_server_serves_the_working_directory_given_as_dot(self, mock_uvicorn, tmp_path, monkeypatch):
+        """`--actions-path .` serves the working directory's `actions.py`."""
+        self._write_echo_action(tmp_path / "actions.py", "echo_from_dot")
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["actions-server", "--actions-path=."])
+
+        assert result.exit_code == 0, result.output
+        assert self._run_action(mock_uvicorn, "echo_from_dot") == {"status": "success", "result": "echo_from_dot:x"}
+
+    @patch("uvicorn.run")
+    def test_actions_server_rejects_an_empty_actions_path(self, mock_uvicorn, tmp_path, monkeypatch):
+        """An empty `--actions-path` exits 2 instead of loading the working directory's actions."""
+        self._write_echo_action(tmp_path / "actions.py", "echo_sentinel")
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["actions-server", "--actions-path="])
+
+        assert result.exit_code == 2
+        mock_uvicorn.assert_not_called()
+        assert not (tmp_path / "imported").exists()
+
+    @patch("uvicorn.run")
+    def test_actions_server_rejects_an_actions_path_given_twice(self, mock_uvicorn, tmp_path, monkeypatch):
+        """Two `--actions-path` values naming one directory exit 1 before its files are imported."""
+        self._write_echo_action(tmp_path / "actions.py", "echo_sentinel")
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["actions-server", "--actions-path=.", f"--actions-path={tmp_path}"])
+
+        assert result.exit_code == 1
+        assert "more than once" in result.output
+        mock_uvicorn.assert_not_called()
+        assert not (tmp_path / "imported").exists()
 
     @patch("uvicorn.run")
     def test_actions_server_rejects_an_actions_path_without_actions(self, mock_uvicorn, tmp_path):
