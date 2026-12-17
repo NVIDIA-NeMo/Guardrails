@@ -246,3 +246,26 @@ async def test_pool_enforces_total_limit_across_warm_origins(monkeypatch):
             assert (await client.request("GET", str(second.make_url("/")))).is_success
         finally:
             await client.close()
+
+
+@pytest.mark.asyncio
+async def test_buffered_upload_does_not_wait_for_continue(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+
+    async def ignore_expect(request):
+        assert request.headers["Expect"] == "100-continue"
+
+    async def echo(request):
+        return web.Response(body=await request.read())
+
+    app = web.Application()
+    app.router.add_post("/", echo, expect_handler=ignore_expect)
+    async with TestServer(app) as server:
+        client = create_http_client(timeout=2)
+        try:
+            response = await client.request(
+                "POST", str(server.make_url("/")), content=b"abc", headers={"Expect": "100-continue"}
+            )
+            assert response.content == b"abc"
+        finally:
+            await client.close()

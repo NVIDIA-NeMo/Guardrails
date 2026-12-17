@@ -25,6 +25,14 @@ from nemoguardrails.http._connector import BoundedTCPConnector
 from nemoguardrails.http.transport import HttpxHTTPClient
 
 
+class _BufferedRequest(aiohttp.ClientRequest):
+    def update_expect_continue(self, expect: bool = False) -> None:
+        # Preserve the caller's Expect header, but send the body immediately like HTTPX.
+        # Some servers read the body without sending an interim response.
+        if expect:
+            super().update_expect_continue(expect)
+
+
 class _AiohttpTransport(httpx.AsyncBaseTransport):
     def __init__(self, context: ssl.SSLContext):
         self._context = context
@@ -34,6 +42,7 @@ class _AiohttpTransport(httpx.AsyncBaseTransport):
         # RailsManager can be constructed before its event loop starts.
         if self._session is None:
             self._session = aiohttp.ClientSession(
+                request_class=_BufferedRequest,
                 connector=BoundedTCPConnector(ssl_context=self._context),
                 cookie_jar=aiohttp.DummyCookieJar(),
                 timeout=aiohttp.ClientTimeout(total=None),
