@@ -517,7 +517,7 @@ async def test_owned_and_injected_model_clients_have_the_same_wire_contract(monk
     requests = []
 
     async def reply(request):
-        requests.append((request.raw_path, request.headers["X-Route"], await request.read()))
+        requests.append((request.raw_path, request.headers["X-Route"], await request.json()))
         return web.json_response({"ok": True}, headers={"X-Metadata": "café"})
 
     app = web.Application()
