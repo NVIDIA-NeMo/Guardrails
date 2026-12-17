@@ -110,6 +110,7 @@ Catch the narrowest error that the integration can handle without changing its i
 - Uses a 30-second total timeout.
 - Verifies TLS certificates.
 - Does not follow redirects.
+- Limits individual response header fields to 16 KiB on direct aiohttp connections.
 - Allows up to 100 concurrent direct connections and reuses idle connections for five seconds.
 
 Requests routed through an environment proxy use HTTPX, including SOCKS proxies. Destinations covered by `NO_PROXY` use the direct pool. Passing `limits=httpx.Limits(...)` selects the HTTPX pool with those limits. Passing `httpx_client=...` uses your existing HTTPX client and leaves it open when the wrapper closes.

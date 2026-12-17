@@ -288,3 +288,23 @@ async def test_direct_request_preserves_query_delimiter(monkeypatch, target):
             assert response.text == target
         finally:
             await client.close()
+
+
+@pytest.mark.asyncio
+async def test_direct_response_accepts_large_but_bounded_metadata(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+
+    async def reply(request):
+        return web.Response(headers={"X-Metadata": "a" * int(request.match_info["size"])})
+
+    app = web.Application()
+    app.router.add_get("/{size}", reply)
+    async with TestServer(app) as server:
+        client = create_http_client()
+        try:
+            response = await client.request("GET", str(server.make_url("/9000")))
+            assert response.headers["x-metadata"] == "a" * 9000
+            with pytest.raises(HTTPConnectionError):
+                await client.request("GET", str(server.make_url("/16385")))
+        finally:
+            await client.close()

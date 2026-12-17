@@ -21,7 +21,7 @@ import aiohttp
 import httpx
 from yarl import URL
 
-from nemoguardrails.http._connector import BoundedTCPConnector
+from nemoguardrails.http._connector import MAX_RESPONSE_FIELD_SIZE, BoundedTCPConnector
 from nemoguardrails.http.transport import HttpxHTTPClient
 
 
@@ -43,6 +43,7 @@ class _AiohttpTransport(httpx.AsyncBaseTransport):
         if self._session is None:
             self._session = aiohttp.ClientSession(
                 request_class=_BufferedRequest,
+                max_field_size=MAX_RESPONSE_FIELD_SIZE,
                 connector=BoundedTCPConnector(ssl_context=self._context),
                 cookie_jar=aiohttp.DummyCookieJar(),
                 timeout=aiohttp.ClientTimeout(total=None),
