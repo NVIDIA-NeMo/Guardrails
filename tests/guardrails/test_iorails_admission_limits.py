@@ -26,9 +26,9 @@ from nemoguardrails.exceptions import (
     NonStreamingWorkQueueFullError,
     StreamingCapacityExceededError,
 )
-from nemoguardrails.guardrails.engine_registry import EngineRegistry
 from nemoguardrails.guardrails.guardrails_types import RailResult
 from nemoguardrails.guardrails.iorails import AdmissionLimits, IORails
+from nemoguardrails.guardrails.model_runtime import ModelRuntime
 from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.types import LLMResponseChunk
 from tests.guardrails.async_helpers import saturate_stream_semaphore
@@ -65,9 +65,9 @@ def _gated_generate(release: asyncio.Event):
 
 
 def _gated_stream(release: asyncio.Event):
-    """Build a stand-in for the main model's stream that yields one chunk, then waits for *release*."""
+    """Build a stand-in for the main model's stream_async that yields one chunk, then waits for *release*."""
 
-    async def gated_stream(model_type, messages, **kwargs):
+    async def gated_stream(messages, **kwargs):
         yield LLMResponseChunk(delta_content="first")
         await release.wait()
 
@@ -136,7 +136,7 @@ async def test_streams_past_the_limit_are_rejected(monkeypatch):
     release = asyncio.Event()
     async with _build_iorails(_INPUT_ONLY_CONFIG) as iorails:
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _gated_stream(release)
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _gated_stream(release)
         streams = [iorails.stream_async(messages=[{"role": "user", "content": f"m{i}"}]) for i in range(3)]
         try:
             assert [await asyncio.wait_for(anext(stream), REJECTION_TIMEOUT) for stream in streams[:2]] == [
@@ -196,12 +196,12 @@ def test_zero_workers_or_streams_raises(monkeypatch, env_var):
 
 
 def test_invalid_variable_raises_before_iorails_builds_its_engines(monkeypatch):
-    """An invalid IORAILS_MAX_* value raises before IORails builds its engine registry."""
+    """An invalid IORAILS_MAX_* value raises before IORails builds its model runtime."""
     monkeypatch.setenv("IORAILS_MAX_STREAMS", "abc")
-    with patch("nemoguardrails.guardrails.iorails.EngineRegistry", wraps=EngineRegistry) as engine_registry:
+    with patch("nemoguardrails.guardrails.iorails.ModelRuntime", wraps=ModelRuntime) as model_runtime:
         with pytest.raises(ConfigurationError, match="IORAILS_MAX_STREAMS must be an integer of at least 1"):
             _build_iorails()
-    engine_registry.assert_not_called()
+    model_runtime.assert_not_called()
 
 
 def test_invalid_variable_raises_through_guardrails(monkeypatch):
