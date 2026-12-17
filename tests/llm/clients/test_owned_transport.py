@@ -509,3 +509,30 @@ async def test_model_response_metadata(streaming, metadata):
                 await read_headers()
         else:
             assert (await read_headers())["x-metadata"] == metadata
+
+
+@pytest.mark.asyncio
+async def test_owned_and_injected_model_clients_have_the_same_wire_contract(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    requests = []
+
+    async def reply(request):
+        requests.append((request.raw_path, request.headers["X-Route"], await request.read()))
+        return web.json_response({"ok": True}, headers={"X-Metadata": "café"})
+
+    app = web.Application()
+    app.router.add_post("/{path:.*}", reply)
+    async with TestServer(app) as server, httpx.AsyncClient(trust_env=False) as injected:
+        for transport in (injected, None):
+            async with OpenAICompatibleClient(
+                base_url=str(server.make_url("/v%2F1%3A")),
+                http_client=transport,
+                custom_headers={"X-Route": "test"},
+                custom_query={"tag": ["a+b", "two words"], "flag": True},
+            ) as client:
+                result = await client.chat_completion("test", [])
+                assert result.body == {"ok": True}
+                assert result.headers["x-metadata"] == "café"
+            assert not injected.is_closed
+    assert len(requests) == 2
+    assert requests[0] == requests[1]
