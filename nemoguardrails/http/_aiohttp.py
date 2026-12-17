@@ -72,10 +72,14 @@ class _AiohttpTransport(httpx.AsyncBaseTransport):
             headers.pop("Content-Length", None)
         # HTTPX has already applied URL credentials, cookies, and redirect policy.
         url = request.url.copy_with(username=None, password=None, fragment=None)
+        target = URL(str(url), encoded=True)
+        # yarl drops a bare query separator. Preserve it in the encoded request target.
+        if not url.query and url.raw_path.endswith(b"?"):
+            target = target.with_path(target.raw_path + "?", encoded=True)
         try:
             async with self._get_session().request(
                 request.method,
-                URL(str(url), encoded=True),
+                target,
                 headers=headers.multi_items(),
                 data=body or None,
                 chunked=True if chunked else None,

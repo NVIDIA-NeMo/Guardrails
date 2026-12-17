@@ -269,3 +269,22 @@ async def test_buffered_upload_does_not_wait_for_continue(monkeypatch):
             assert response.content == b"abc"
         finally:
             await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["/check%2Fname?", "/check?value=?", "/check"])
+async def test_direct_request_preserves_query_delimiter(monkeypatch, target):
+    monkeypatch.setenv("NO_PROXY", "*")
+
+    async def echo(request):
+        return web.Response(text=request.raw_path)
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", echo)
+    async with TestServer(app) as server:
+        client = create_http_client()
+        try:
+            response = await client.request("GET", str(server.make_url("/")).rstrip("/") + target)
+            assert response.text == target
+        finally:
+            await client.close()
