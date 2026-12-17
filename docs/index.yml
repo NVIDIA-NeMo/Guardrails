@@ -139,6 +139,9 @@ navigation:
           - page: Language Detector
             path: configure-rails/guardrail-catalog/language-detector.mdx
             slug: language-detector
+          - page: Embedding Topic Detector
+            path: configure-rails/guardrail-catalog/embedding-topic-detector.mdx
+            slug: embedding-topic-detector
           - section: Third-Party APIs
             path: configure-rails/guardrail-catalog/third-party.mdx
             slug: third-party
@@ -179,9 +182,15 @@ navigation:
               - page: GuardrailsAI
                 path: configure-rails/guardrail-catalog/community/guardrails-ai.mdx
                 slug: guardrails-ai
+              - page: HiddenLayer
+                path: configure-rails/guardrail-catalog/community/hiddenlayer.mdx
+                slug: hiddenlayer
               - page: HuggingFace Classifier
                 path: configure-rails/guardrail-catalog/community/hf-classifier.mdx
                 slug: hf-classifier
+              - page: Decision Model
+                path: configure-rails/guardrail-catalog/community/decision-model.mdx
+                slug: decision-model
               - page: Llama Guard
                 path: configure-rails/guardrail-catalog/community/llama-guard.mdx
                 slug: llama-guard

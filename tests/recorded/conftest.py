@@ -14,9 +14,10 @@
 # limitations under the License.
 
 import json
+import re
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 import pytest_asyncio
@@ -38,6 +39,8 @@ from tests.recorded.sanitization import (
 )
 from tests.recorded.utils import (
     DUMMY_F5_GUARDRAILS_API_KEY,
+    DUMMY_HIDDENLAYER_CLIENT_ID,
+    DUMMY_HIDDENLAYER_CLIENT_SECRET,
     DUMMY_NVIDIA_API_KEY,
     DUMMY_OPENAI_API_KEY,
     set_api_key_for_record_mode,
@@ -167,12 +170,49 @@ def _normalize_raw_match_body(body: Any) -> Any:
     return body
 
 
+def _normalize_request_tool_arguments(body: Any) -> Any:
+    """Ignore only JSON whitespace outside strings in valid tool-argument objects.
+
+    Request history now preserves the caller's original formatting. Keep stored
+    cassettes intact, and do not normalize malformed arguments or other content.
+    """
+
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"Invalid JSON constant: {value}")
+
+    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+        return body
+    for message in body["messages"]:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict) or call.get("type") != "function":
+                continue
+            function = call.get("function")
+            if not isinstance(function, dict) or not isinstance(arguments := function.get("arguments"), str):
+                continue
+            try:
+                if not isinstance(json.loads(arguments, parse_constant=reject_constant), dict):
+                    continue
+            except (ValueError, RecursionError):
+                continue
+            function["arguments"] = re.sub(
+                r'"(?:\\.|[^"\\])*"|[ \t\r\n]+',
+                lambda match: match[0] if match[0].startswith('"') else "",
+                arguments,
+            )
+    return body
+
+
 def recorded_body_matcher(request_1: Any, request_2: Any) -> None:
     """Compare recorded and replay requests after applying the same scrubbing rules.
 
-    This keeps replay strict about semantic request changes while ignoring
-    redacted secrets and normalization that are intentionally applied at record
-    time.
+    Keep replay strict about semantic request changes while ignoring redacted
+    secrets, smart punctuation, and whitespace outside JSON tool-argument strings.
+    Committed cassettes and actual provider request bodies remain unchanged.
     """
     body_1 = read_body(request_1)
     body_2 = read_body(request_2)
@@ -180,8 +220,8 @@ def recorded_body_matcher(request_1: Any, request_2: Any) -> None:
     json_body_2 = _decode_match_body_json(body_2)
 
     if json_body_1 is not _NON_JSON_BODY and json_body_2 is not _NON_JSON_BODY:
-        matched_1 = normalize_body(_scrub_request_json(json_body_1))
-        matched_2 = normalize_body(_scrub_request_json(json_body_2))
+        matched_1 = _normalize_request_tool_arguments(normalize_body(_scrub_request_json(json_body_1)))
+        matched_2 = _normalize_request_tool_arguments(normalize_body(_scrub_request_json(json_body_2)))
         if matched_1 != matched_2:
             raise AssertionError(
                 "Recorded request JSON body does not match replay request after scrubbing and normalization:\n"
@@ -430,6 +470,27 @@ def nvidia_inference_key(monkeypatch: pytest.MonkeyPatch, record_mode: str) -> s
 def f5_api_key(monkeypatch: pytest.MonkeyPatch, record_mode: str) -> str:
     monkeypatch.delenv("F5_GUARDRAILS_API_URL", raising=False)
     return set_api_key_for_record_mode(monkeypatch, "F5_GUARDRAILS_API_KEY", DUMMY_F5_GUARDRAILS_API_KEY, record_mode)
+
+
+@pytest.fixture
+def hiddenlayer_credentials(monkeypatch: pytest.MonkeyPatch, record_mode: str) -> Tuple[str, str]:
+    """Install the HiddenLayer OAuth2 client credentials and start from an empty token cache.
+
+    The rail caches access tokens at module level, so without the reset only the first test of a
+    session exchanges one. The rest would replay against a cassette holding an exchange they never
+    make, and fail that exchange's cassette miss when run on their own.
+    """
+    from nemoguardrails.library.hiddenlayer._token import _reset_token_cache
+
+    monkeypatch.delenv("HIDDENLAYER_BASE_URL", raising=False)
+    _reset_token_cache()
+    client_id = set_api_key_for_record_mode(
+        monkeypatch, "HIDDENLAYER_CLIENT_ID", DUMMY_HIDDENLAYER_CLIENT_ID, record_mode
+    )
+    client_secret = set_api_key_for_record_mode(
+        monkeypatch, "HIDDENLAYER_CLIENT_SECRET", DUMMY_HIDDENLAYER_CLIENT_SECRET, record_mode
+    )
+    return client_id, _RedactedCredential(client_secret)
 
 
 @pytest.fixture

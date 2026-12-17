@@ -97,6 +97,57 @@
       "title": "CelOptions",
       "type": "object"
     },
+    "ChoiceBlockCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "choice_in": {
+          "description": "Block when the selected label is in this list.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Choice In",
+          "type": "array"
+        }
+      },
+      "required": [
+        "choice_in"
+      ],
+      "title": "ChoiceBlockCondition",
+      "type": "object"
+    },
+    "ChoiceQuestionConfig": {
+      "additionalProperties": false,
+      "description": "A question answered by selecting one of the declared labels.",
+      "properties": {
+        "choices": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "minProperties": 2,
+          "title": "Choices",
+          "type": "object"
+        },
+        "instructions": {
+          "description": "Instructions for the decision model.",
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "type": {
+          "const": "choice",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instructions",
+        "type",
+        "choices"
+      ],
+      "title": "ChoiceQuestionConfig",
+      "type": "object"
+    },
     "ClavataRailConfig": {
       "description": "Configuration data for the Clavata API",
       "properties": {
@@ -262,6 +313,134 @@
         }
       },
       "title": "CrowdStrikeAIDRRailConfig",
+      "type": "object"
+    },
+    "DecisionModelConfig": {
+      "additionalProperties": false,
+      "description": "Rules selected by each flow's $rule parameter.",
+      "properties": {
+        "fail_open": {
+          "default": false,
+          "description": "Allow text on provider failure instead of blocking.",
+          "title": "Fail Open",
+          "type": "boolean"
+        },
+        "rules": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DecisionRule"
+          },
+          "description": "Named decision rules.",
+          "minProperties": 1,
+          "title": "Rules",
+          "type": "object"
+        }
+      },
+      "required": [
+        "rules"
+      ],
+      "title": "DecisionModelConfig",
+      "type": "object"
+    },
+    "DecisionRule": {
+      "additionalProperties": false,
+      "properties": {
+        "block_if": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProbabilityBlockCondition"
+            },
+            {
+              "$ref": "#/$defs/ChoiceBlockCondition"
+            }
+          ],
+          "title": "Block If"
+        },
+        "question": {
+          "discriminator": {
+            "mapping": {
+              "choice": "#/$defs/ChoiceQuestionConfig",
+              "noul": "#/$defs/NoulQuestionConfig"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/NoulQuestionConfig"
+            },
+            {
+              "$ref": "#/$defs/ChoiceQuestionConfig"
+            }
+          ],
+          "title": "Question"
+        }
+      },
+      "required": [
+        "question",
+        "block_if"
+      ],
+      "title": "DecisionRule",
+      "type": "object"
+    },
+    "EmbeddingTopicDetector": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "const": "nearest_example",
+          "default": "nearest_example",
+          "title": "Algorithm",
+          "type": "string"
+        },
+        "batch_size": {
+          "default": 32,
+          "minimum": 1,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "embedding_engine": {
+          "default": "FastEmbed",
+          "enum": [
+            "FastEmbed",
+            "SentenceTransformers"
+          ],
+          "title": "Embedding Engine",
+          "type": "string"
+        },
+        "embedding_model": {
+          "default": "all-MiniLM-L6-v2",
+          "minLength": 1,
+          "title": "Embedding Model",
+          "type": "string"
+        },
+        "examples": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "minProperties": 1,
+          "title": "Examples",
+          "type": "object"
+        },
+        "mode": {
+          "default": "allowlist",
+          "enum": [
+            "allowlist",
+            "blocklist"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "threshold": {
+          "title": "Threshold",
+          "type": "number"
+        }
+      },
+      "required": [
+        "threshold",
+        "examples"
+      ],
+      "title": "EmbeddingTopicDetector",
       "type": "object"
     },
     "F5GuardrailsRailConfig": {
@@ -474,6 +653,80 @@
         "name"
       ],
       "title": "GuardrailsAIValidatorConfig",
+      "type": "object"
+    },
+    "HiddenLayerRailConfig": {
+      "additionalProperties": false,
+      "description": "Configuration for the HiddenLayer AI Runtime Security integration.\n\nThe client ID and secret are intentionally not part of this config. They are secrets and\nmust be provided via the HIDDENLAYER_CLIENT_ID and HIDDENLAYER_CLIENT_SECRET environment\nvariables.",
+      "properties": {
+        "api_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Base URL of the HiddenLayer API serving the NeMo Guardrails request-evaluation and response-evaluation routes. Falls back to the HIDDENLAYER_BASE_URL environment variable, then to https://api.us.hiddenlayer.ai. Must use https://, except on a loopback host.",
+          "title": "Api Url"
+        },
+        "fail_open": {
+          "default": false,
+          "description": "If True, allow content through when the HiddenLayer API cannot be reached or does not answer with a verdict. It covers every non-success status, including a 401 or 403 from a revoked or misscoped credential, as well as timeouts, connection errors and an unreadable body: an operator whose key stops working gets an unguarded rail rather than an error. An evaluation HiddenLayer itself could not complete is not covered, because that comes back as a 200 carrying a verdict, which is always applied. This changes the security posture of the rail and should be reviewed as part of the guardrails config.",
+          "title": "Fail Open",
+          "type": "boolean"
+        },
+        "max_retries": {
+          "default": 2,
+          "description": "Number of additional attempts after the HiddenLayer API returns HTTP 429, 502, 503 or 504. Total attempts per request equal max_retries + 1.",
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "max_retry_after_seconds": {
+          "default": 30.0,
+          "description": "Upper bound (in seconds) on how long to honor a Retry-After header, and on the exponential backoff delay.",
+          "minimum": 0.0,
+          "title": "Max Retry After Seconds",
+          "type": "number"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "HiddenLayer project ID or alias whose policy evaluates the interactions. Falls back to the HIDDENLAYER_PROJECT_ID environment variable. When unset, or when the ID is unknown, HiddenLayer uses the tenant's default project.",
+          "title": "Project Id"
+        },
+        "requester_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Requester ID recorded with each evaluation. Falls back to the HIDDENLAYER_REQUESTER_ID environment variable, then to 'hiddenlayer-nemo'.",
+          "title": "Requester Id"
+        },
+        "retry_backoff_seconds": {
+          "default": 1.0,
+          "description": "Base delay (in seconds) for exponential backoff with jitter when a retryable response has no usable Retry-After header.",
+          "minimum": 0.0,
+          "title": "Retry Backoff Seconds",
+          "type": "number"
+        }
+      },
+      "title": "HiddenLayerRailConfig",
       "type": "object"
     },
     "InjectionDetection": {
@@ -811,6 +1064,29 @@
       "title": "MultilingualConfig",
       "type": "object"
     },
+    "NoulQuestionConfig": {
+      "additionalProperties": false,
+      "description": "A yes/no question whose answer is a probability.",
+      "properties": {
+        "instructions": {
+          "description": "Instructions for the decision model.",
+          "minLength": 1,
+          "title": "Instructions",
+          "type": "string"
+        },
+        "type": {
+          "const": "noul",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instructions",
+        "type"
+      ],
+      "title": "NoulQuestionConfig",
+      "type": "object"
+    },
     "PangeaRailConfig": {
       "description": "Configuration data for the Pangea AI Guard API",
       "properties": {
@@ -1013,6 +1289,23 @@
       "title": "PrivateAIDetectionOptions",
       "type": "object"
     },
+    "ProbabilityBlockCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "probability_at_least": {
+          "description": "Block at or above this probability.",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Probability At Least",
+          "type": "number"
+        }
+      },
+      "required": [
+        "probability_at_least"
+      ],
+      "title": "ProbabilityBlockCondition",
+      "type": "object"
+    },
     "ReasoningConfig": {
       "description": "Configuration for reasoning mode in content safety models.",
       "properties": {
@@ -1194,6 +1487,16 @@
           "title": "Mask Token",
           "type": "string"
         },
+        "masking_strategy": {
+          "default": "per_type",
+          "description": "How placeholders are allocated. `per_type` replaces every detected value of an entity type with the same token, e.g. `<PERSON>`. `per_value` numbers the distinct values of a type in order of appearance, so two people become `<PERSON_1>` and `<PERSON_2>` while one person mentioned twice stays `<PERSON_1>`.",
+          "enum": [
+            "per_type",
+            "per_value"
+          ],
+          "title": "Masking Strategy",
+          "type": "string"
+        },
         "score_threshold": {
           "default": 0.2,
           "description": "The score threshold that should be used to detect the sensitive data.",
@@ -1317,6 +1620,34 @@
       ],
       "description": "Configuration for CrowdStrike AIDR."
     },
+    "decision_model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DecisionModelConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Configuration for the decision model rail."
+    },
+    "embedding_topic_detector": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/EmbeddingTopicDetector"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Named embedding topic policies referenced by flows.",
+      "title": "Embedding Topic Detector"
+    },
     "f5": {
       "anyOf": [
         {
@@ -1395,6 +1726,17 @@
       "default": null,
       "description": "Named HF classifier configurations. Keys are classifier names referenced by flows.",
       "title": "Hf Classifier"
+    },
+    "hiddenlayer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HiddenLayerRailConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Configuration for HiddenLayer AI Runtime Security."
     },
     "injection_detection": {
       "anyOf": [

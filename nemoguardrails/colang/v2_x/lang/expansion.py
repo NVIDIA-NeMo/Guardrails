@@ -41,7 +41,7 @@ from nemoguardrails.colang.v2_x.lang.colang_ast import (
 )
 from nemoguardrails.colang.v2_x.runtime.errors import ColangSyntaxError
 from nemoguardrails.colang.v2_x.runtime.flows import FlowConfig, InternalEvents
-from nemoguardrails.colang.v2_x.runtime.utils import escape_special_string_characters
+from nemoguardrails.colang.v2_x.runtime.utils import STRING_LITERAL_PATTERN
 from nemoguardrails.utils import new_var_uuid
 
 
@@ -725,16 +725,24 @@ def _expand_deactivate_element(
     return new_elements
 
 
+def _find_nld_instruction_literal(expression: str) -> Optional[str]:
+    """Return the first string literal written right after `...` in code, ignoring `...` inside other literals."""
+    code_start = 0
+    for literal in re.finditer(STRING_LITERAL_PATTERN, expression):
+        if re.search(r"\.\.\.\s*$", expression[code_start : literal.start()]):
+            return literal.group(0)
+        code_start = literal.end()
+    return None
+
+
 def _expand_assignment_stmt_element(element: Assignment) -> List[ElementType]:
     new_elements: List[ElementType] = []
 
-    # Check if the expression is an NLD instruction
-    nld_instruction_pattern = r'\.\.\.\s*("""|\'\'\')((?:\\\1|(?!\1)[\s\S])*?)\1|\.\.\.\s*("|\')((?:\\\3|(?!\3).)*?)\3'
-    match = re.search(nld_instruction_pattern, element.expression)
+    # Pass the author's literal through as source, so its escapes and interpolations keep their meaning.
+    instruction_literal = _find_nld_instruction_literal(element.expression)
 
-    if match:
+    if instruction_literal:
         # Replace the assignment with the GenerateValueAction system action
-        instruction = escape_special_string_characters(match.group(2) or match.group(4))
         new_elements.append(
             SpecOp(
                 op="await",
@@ -743,7 +751,7 @@ def _expand_assignment_stmt_element(element: Assignment) -> List[ElementType]:
                     spec_type=SpecType.ACTION,
                     arguments={
                         "var_name": f'"{element.key}"',
-                        "instructions": f'"{instruction}"',
+                        "instructions": instruction_literal,
                     },
                 ),
                 return_var_name=element.key,

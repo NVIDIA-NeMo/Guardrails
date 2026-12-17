@@ -193,7 +193,7 @@ def test_failed_judge_blocks_the_call(relay_plugin, judge_hooks_server, judge, f
         call_tool("fetch_url", {"url": "https://docs.example/status"}, tool)
 
     assert str(error.value) == (
-        "internal error: NeMo Guardrails check failed for tool call 'fetch_url': "
+        "internal error: Reported by plugin 'nvidia.nemo_guardrails': NeMo Guardrails check failed for tool call 'fetch_url': "
         f"server returned HTTP 500 Internal Server Error (rail_failed): {detail} "
         "(a rail failed instead of deciding, such as a judge model that can't be reached)"
     )
@@ -210,7 +210,7 @@ def test_check_timeout_blocks_the_call(relay_plugin, judge_hooks_server, judge):
         call_tool("fetch_url", {"url": "https://docs.example/slow"}, tool)
 
     assert str(error.value) == (
-        "internal error: NeMo Guardrails check failed for tool call 'fetch_url': "
+        "internal error: Reported by plugin 'nvidia.nemo_guardrails': NeMo Guardrails check failed for tool call 'fetch_url': "
         f"request timed out after {CHECK_TIMEOUT_MILLIS} ms"
     )
     assert tool.runs == []
@@ -255,7 +255,7 @@ def test_unreachable_server_blocks_the_call(relay_plugin, refused_endpoint):
 
     message = str(error.value)
     assert message.startswith(
-        "internal error: NeMo Guardrails check failed for tool call 'search': "
+        "internal error: Reported by plugin 'nvidia.nemo_guardrails': NeMo Guardrails check failed for tool call 'search': "
         f"error sending request for url ({refused_endpoint}/v1/hooks/nemo-relay)"
     ), message
     assert "Connection refused" in message, message

@@ -8,8 +8,7 @@ provider-integration specifics that matter when editing this package.
 ## Architecture Map
 
 - `Guardrails` (`guardrails/guardrails.py`) is the modern entry point; it
-  delegates to `IORails` (`guardrails/iorails.py`, input/output rails dispatched
-  through the engine registry) or to the legacy `LLMRails`
+  delegates to `IORails` (`guardrails/iorails.py`, input, output, and tool rails) or to the legacy `LLMRails`
   (`rails/llm/llmrails.py`, the full event-driven Colang pipeline).
 - `RailsConfig` (`rails/llm/config.py`) is the user-facing config, loaded via
   `from_path`/`from_content`.

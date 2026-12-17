@@ -281,7 +281,16 @@ def create_text_chunks(text: str, chunk_length: int = 384, overlap: int = 128) -
         Tuple of (chunks, offsets) where:
         - chunks: List of text chunks
         - offsets: List of starting positions for each chunk in the original text
+
+    Raises:
+        ValueError: If chunk_length is not positive, overlap is negative, or overlap is not less than chunk_length.
     """
+    if chunk_length <= 0:
+        raise ValueError("chunk_length must be positive")
+    if overlap < 0:
+        raise ValueError("overlap must be nonnegative")
+    if overlap >= chunk_length:
+        raise ValueError("overlap must be less than chunk_length")
     chunks = []
     offsets = []
     start = 0

@@ -464,5 +464,6 @@ pytest tests/test_gliner.py -v
 ```
 
 For a self-hosted alternative using the `nvidia/gliner-PII` model directly, the [`examples/deployment/gliner_server/`](https://github.com/NVIDIA-NeMo/Guardrails/tree/develop/examples/deployment/gliner_server/) directory provides a reference implementation. The server exposes a `POST /v1/extract` endpoint. If you use it, set `server_endpoint` to `http://localhost:1235/v1/extract`. Refer to the [deployment README](https://github.com/NVIDIA-NeMo/Guardrails/tree/develop/examples/deployment/gliner_server/README.md) for setup instructions.
+The reference server returns HTTP 422 for requests outside its chunking limits, such as a `chunk_length` above `4096` or, at the default `chunk_length` and `overlap`, text longer than 256,000 characters.
 
 For more information on GLiNER, refer to the [GLiNER GitHub repository](https://github.com/urchade/GLiNER).

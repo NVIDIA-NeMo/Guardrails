@@ -262,7 +262,7 @@ def _forward_metrics_options(exporter: Optional[str], host: Optional[str], port:
         os.environ["NEMO_GUARDRAILS_SERVER_METRICS_PORT"] = str(port)
 
 
-_HOOKS_SERVER_INFO_LOGGERS = ("nemoguardrails.server", "nemoguardrails.guardrails")
+_HOOKS_SERVER_INFO_LOGGERS = ("nemoguardrails.server", "nemoguardrails.guardrails", "nemoguardrails.llm.clients.base")
 
 
 @app.command("hooks-server")
@@ -392,16 +392,56 @@ def convert(
     )
 
 
+def _holds_actions(path: Path) -> bool:
+    """Whether *path* has the `actions.py` file or `actions/` folder that the action dispatcher loads."""
+    return (path / "actions.py").is_file() or (path / "actions").is_dir()
+
+
+def _require_interface(host: str) -> str:
+    """Reject an empty or blank `--host`, which Uvicorn would bind to every interface."""
+    if not host.strip():
+        raise typer.BadParameter("must name an interface, such as 127.0.0.1, or 0.0.0.0 for all interfaces.")
+    return host
+
+
+def _checked_actions_paths(actions_paths: List[Path]) -> List[Path]:
+    """Resolve *actions_paths*, exiting if one holds no actions or names a directory already given."""
+    checked: List[Path] = []
+    for path in (actions_path.resolve() for actions_path in actions_paths):
+        if not _holds_actions(path):
+            typer.secho(f"--actions-path {path} has no actions.py file or actions/ folder.", fg=typer.colors.RED)
+            raise typer.Exit(1)
+        if path in checked:
+            typer.secho(f"--actions-path {path} is given more than once.", fg=typer.colors.RED)
+            raise typer.Exit(1)
+        checked.append(path)
+    return checked
+
+
 @app.command("actions-server")
 def action_server(
+    host: str = typer.Option(
+        default="127.0.0.1",
+        callback=_require_interface,
+        help="The interface to listen on. The server has no authentication, so the default is loopback only.",
+    ),
     port: int = typer.Option(default=8001, help="The port that the server should listen on. "),
+    actions_path: List[Path] = typer.Option(
+        default=[],
+        exists=True,
+        file_okay=False,
+        # No `resolve_path`: Click would turn an empty value into the working directory before checking it.
+        help="A directory whose actions.py file and actions/ folder hold custom actions to serve. "
+        "Repeat it for more directories. Without it, the server serves only the library's actions.",
+    ),
 ):
     """Start a NeMo Guardrails actions server."""
+    actions_paths = _checked_actions_paths(actions_path)
 
     try:
         import uvicorn
 
-        from nemoguardrails.actions_server import actions_server
+        from nemoguardrails.actions_server.factory import create_app
     except ImportError:
         typer.secho(
             "Server dependencies are missing. Install them with: pip install nemoguardrails[server]",
@@ -409,7 +449,7 @@ def action_server(
         )
         raise typer.Exit(1)
 
-    uvicorn.run(actions_server.app, port=port, log_level="info", host="0.0.0.0")
+    uvicorn.run(create_app(actions_paths), port=port, log_level="info", host=host)
 
 
 @app.command()

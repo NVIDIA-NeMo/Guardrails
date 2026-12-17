@@ -142,6 +142,14 @@ rails:
 
 `$argument=query` scopes the tool call check to the call's `query` field only, so other arguments (for example a request ID) never reach the regex, avoiding a false-positive match on unrelated data. Omit `$argument=` to check the call's full argument set. It applies to tool call surfaces only; tool result surfaces have no argument structure to scope and do not accept it.
 
+A tool call pattern is matched against the checked arguments in two forms: each string in them, keys and values at any depth, and the arguments as JSON, such as `{"query": "DROP TABLE users"}`.
+A tool result pattern is matched against a plain-string result as it is, and against a result made of content parts in the same two forms.
+The rail blocks when a pattern matches either form.
+Because each string is matched on its own, `^` and `$` anchor to the start and end of a string, `\\s` matches a tab or a line break inside a string, and non-ASCII characters match as written.
+Numbers, booleans and `null` are not strings, so a pattern matches them only in the JSON form.
+Keys are strings too, so `^query$` matches an argument named `query`.
+Write each pattern to match what to block: a pattern that matches anything except an allowed value, such as a negative lookahead, also matches the keys and the JSON form, so it blocks every call.
+
 For the full per-tool surface reference, refer to [Rail Engine Support](/reference/rail-engine-support#tool-call-surfaces).
 
 ## Complete Example
@@ -189,6 +197,10 @@ The `detect_regex_pattern` action returns a `RegexDetectionResult` with the foll
 | `is_match` | bool | `True` if any pattern matched, `False` otherwise. |
 | `text` | str | The original text that was checked. |
 | `detections` | List[str] | List of the pattern strings that matched. Empty if no match. |
+
+The tool rails return the same fields.
+For a tool call, `text` is the checked arguments as JSON.
+For a tool result, `text` is a plain-string result as it is, or a result's content parts as JSON.
 
 For example, if the input text `"my SSN is 123-45-6789"` is checked against a pattern `\\d{3}-\\d{2}-\\d{4}`, the result would be:
 

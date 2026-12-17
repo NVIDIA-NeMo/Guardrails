@@ -242,6 +242,12 @@ def test_model_dependent_surfaces_declare_model_bindings():
     }
 
     assert declared == expected
+    assert {
+        key for key, surface in surfaces.items() if any(b.resource == "decision_model" for b in surface.bindings)
+    } == {
+        (RailDirection.INPUT, "decision model check input"),
+        (RailDirection.OUTPUT, "decision model check output"),
+    }
 
 
 def test_retrieval_dependent_surfaces_declare_context_inputs():
@@ -318,6 +324,7 @@ def test_configurable_api_key_requirements_document_shipped_names():
     manifests = all_rail_manifests()
 
     expected = {
+        "decision_model": "DECISION_MODEL_API_KEY",
         "gliner": "NVIDIA_API_KEY",
         "jailbreak_detection": "NVIDIA_API_KEY",
         "trend_micro": "V1_API_KEY",

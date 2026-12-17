@@ -26,10 +26,10 @@ import logging
 import os
 import time
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import nullcontext, suppress
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 from nemoguardrails.actions.rail_outcome import TransformTarget
 from nemoguardrails.base_guardrails import BaseGuardrails
@@ -49,7 +49,6 @@ from nemoguardrails.guardrails.compiled_rail import (
     compile_rail,
     unservable_reason,
 )
-from nemoguardrails.guardrails.engine_registry import EngineRegistry
 from nemoguardrails.guardrails.guardrails_types import (
     LLMMessage,
     LLMMessages,
@@ -65,7 +64,7 @@ from nemoguardrails.guardrails.guardrails_types import (
     serialize_prompt,
     truncate,
 )
-from nemoguardrails.guardrails.model_engine import _parse_tools_openai
+from nemoguardrails.guardrails.model_runtime import ModelRuntime
 from nemoguardrails.guardrails.rails_manager import RailsManager
 from nemoguardrails.guardrails.telemetry import (
     are_metrics_enabled,
@@ -84,11 +83,10 @@ from nemoguardrails.guardrails.telemetry import (
     stream_active_metric,
     traced_request,
 )
-from nemoguardrails.llm.call import _extract_and_remove_think_tags
-from nemoguardrails.llm.clients._errors import (
-    STREAM_ERROR_TYPES,
-    build_streaming_error_payload,
-)
+from nemoguardrails.guardrails.tool_parsing import parse_tool_definitions
+from nemoguardrails.llm.call import stream_chunk_metadata
+from nemoguardrails.llm.clients._errors import build_streaming_error_payload
+from nemoguardrails.llm.models.resources import resolve_model_resources
 from nemoguardrails.llm.taskmanager import LLMTaskManager
 from nemoguardrails.logging.explain import LLMCallInfo
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
@@ -166,30 +164,63 @@ def _limit_from_env(env_var: str, default: int, *, minimum: int) -> int:
     return value
 
 
+class _StreamErrorPayload(str):
+    """An error or refusal payload the engine wrote into a stream, which model text never is, whatever its shape."""
+
+
+def _stream_error_payload(exc: BaseException) -> _StreamErrorPayload:
+    """The payload that ends a stream on ``exc``."""
+    return _StreamErrorPayload(build_streaming_error_payload(exc))
+
+
 def _is_stream_error_chunk(chunk: Union[str, dict]) -> bool:
-    """True when a streamed chunk is an error/violation payload.
-
-    Covers the ``generation_error`` / ``downstream_error`` payloads pushed on a
-    generation failure and the ``guardrails_violation`` payload emitted when
-    rails block. Handles plain-string chunks and the ``{"text": ...}`` frames
-    produced when ``include_metadata=True``. The cheap ``"error"`` substring
-    guard keeps the per-chunk hot path from JSON-parsing ordinary text tokens.
-
-    The ``type`` must be one of the internal markers in ``STREAM_ERROR_TYPES``:
-    matching any object that merely has an ``error`` key would let model output
-    that looks like an OpenAI error truncate the stream and skip output rails.
-    """
+    """True when a chunk, or the text of a ``{"text": ...}`` frame, is an error or refusal payload the engine wrote."""
     text = chunk.get("text") if isinstance(chunk, dict) else chunk
-    if not isinstance(text, str) or '"error"' not in text:
-        return False
-    try:
-        parsed = json.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        return False
-    if not isinstance(parsed, dict):
-        return False
-    error_obj = parsed.get("error")
-    return isinstance(error_obj, dict) and error_obj.get("type") in STREAM_ERROR_TYPES
+    # The type, not the shape: model text shaped like a payload must not end the stream ahead of the rails.
+    return isinstance(text, _StreamErrorPayload)
+
+
+@dataclass(frozen=True, slots=True)
+class _RailFailure:
+    """An exception that escaped the input rails, such as an HTTP error status a rail re-raised."""
+
+    exc: BaseException
+
+
+# Returned by ``anext`` once a stream is exhausted, so a racing task need not raise StopAsyncIteration.
+_END_OF_CHUNKS = object()
+
+
+class SpeculationBufferOverflowError(Exception):
+    """Generation filled the speculative release buffer before the input rails decided."""
+
+
+async def _cancel_and_drain(tasks: Iterable[Optional[asyncio.Future]], req_id: str) -> None:
+    """Cancel the tasks still running, then wait for all of them, logging any exception other than the cancellation."""
+    running = [task for task in tasks if task is not None]
+    for task in running:
+        task.cancel()
+    # asyncio.wait, unlike awaiting each task, lets a cancellation of the caller propagate.
+    await asyncio.wait(running)
+    for task in running:
+        if not task.cancelled() and task.exception() is not None:
+            log.warning("[%s] Speculative task raised during cleanup", req_id, exc_info=task.exception())
+
+
+def _stream_error_field(chunk: Union[str, dict], field: str) -> Optional[str]:
+    """Return ``error.<field>`` from a chunk already accepted by ``_is_stream_error_chunk``.
+
+    That predicate guarantees a parseable ``{"error": {...}}`` payload, so the
+    only case left is a field the payload does not carry.  Keep the guard at the
+    call site: this raises on anything else.
+    """
+    text = chunk["text"] if isinstance(chunk, dict) else chunk
+    return json.loads(text)["error"].get(field)
+
+
+def _is_output_refusal(chunk: Union[str, dict]) -> bool:
+    """True when an error chunk is the output rails' refusal rather than a generation error."""
+    return _stream_error_field(chunk, "param") == "output_rails"
 
 
 def _serialize_tool_calls(tool_calls: list[ToolCall]) -> list[dict]:
@@ -210,26 +241,6 @@ def _serialize_tool_calls(tool_calls: list[ToolCall]) -> list[dict]:
         }
         for tool_call in tool_calls
     ]
-
-
-def _stream_chunk_metadata(chunk: LLMResponseChunk) -> Optional[dict]:
-    """Extract per-chunk streaming metadata (usage + provider_metadata) for the StreamingHandler.
-
-    Mirrors LLMRails' streaming metadata contract so ``include_metadata`` consumers see the same
-    frames from both engines: token usage as a flat ``input/output/total_tokens`` dict and
-    ``provider_metadata`` verbatim. Returns ``None`` when the chunk carries neither, so ordinary
-    text tokens push no metadata and the StreamingHandler emits them as bare ``{"text": ...}``.
-    """
-    metadata: dict = {}
-    if chunk.provider_metadata:
-        metadata["provider_metadata"] = chunk.provider_metadata
-    if chunk.usage:
-        metadata["usage"] = {
-            "input_tokens": chunk.usage.input_tokens,
-            "output_tokens": chunk.usage.output_tokens,
-            "total_tokens": chunk.usage.total_tokens,
-        }
-    return metadata or None
 
 
 def _frame_for_stream(payload: str, include_metadata: Optional[bool]) -> Union[str, dict]:
@@ -398,7 +409,6 @@ def _build_generation_log(
 
 def _build_generation_response(
     response_text: str,
-    reasoning_content: Optional[str],
     response: LLMResponse,
     log: Optional[GenerationLog] = None,
 ) -> GenerationResponse:
@@ -413,8 +423,8 @@ def _build_generation_response(
     log details via ``options.log``.
     """
     result = GenerationResponse(response=[{"role": "assistant", "content": response_text}])
-    if reasoning_content:
-        result.reasoning_content = reasoning_content
+    if response.reasoning:
+        result.reasoning_content = response.reasoning
     if response.tool_calls:
         result.tool_calls = [tool_call.to_dict() for tool_call in response.tool_calls]
     llm_metadata = _build_llm_metadata(response)
@@ -604,7 +614,7 @@ def _reject_unreadable_tools(tools: Optional[list[dict]]) -> None:
     if not isinstance(tools, list):
         raise InvalidCheckRequestError("tools must be a list of Chat Completions function tools")
     # Entries are reported by position only: their content is the caller's, and can be large.
-    unreadable = [str(index) for index, entry in enumerate(tools) if not _parse_tools_openai([entry])]
+    unreadable = [str(index) for index, entry in enumerate(tools) if not parse_tool_definitions([entry])]
     if not unreadable:
         return
     if len(unreadable) == 1:
@@ -768,28 +778,16 @@ class _GeneratedTurn:
     input_rewrite_pending: bool = False
 
 
-def _compile_only_deps(config: RailsConfig) -> RailDependencies:
-    """Dependencies for the gate's trial compile: declared types and config, no live collaborators.
-
-    Compilation reads ``llms`` for its key names alone — to reject a rail naming a model type
-    the configuration does not declare — and never touches a model, so naming the types is
-    enough. They must be named, though: with an empty mapping the gate would refuse every
-    rail carrying a model binding while ``RailsManager`` accepted it, and a config would be
-    routed to LLMRails for a model it actually has.
-
-    ``config`` is carried for the same reason. The dependency check reads it to tell an
-    in-process backend from a remote one, so withholding it would make the gate refuse a rail
-    over its NIM that ``RailsManager`` then compiles happily.
-
-    ``llm_task_manager`` is required too: some compile-time checks read
-    ``llm_task_manager.output_parsers`` to reject a prompt naming an output parser the config
-    never registers, catching that mistake at load time instead of the first request.
-
-    The key sets match by construction, since ``EngineRegistry`` is built from these same
-    models and registers each one.
-    """
+def _compile_only_deps(config: RailsConfig, llm: Optional[LLMModel] = None) -> RailDependencies:
+    """Trial compile with the same resource selection as live construction."""
+    plan = resolve_model_resources(config.models, main_model=llm)
+    model_keys = {model.type for model in plan.specialized_configs}
+    if plan.main_model is not None or plan.main_config is not None:
+        model_keys.add("main")
+    decision_bindings: dict[str, Any] = dict.fromkeys(model.type for model in plan.decision_configs)
     return RailDependencies(
-        llms={model.type: None for model in config.models},
+        llms={key: None for key in model_keys},
+        decision_models=decision_bindings,
         llm_task_manager=LLMTaskManager(config),
         config=config,
     )
@@ -811,8 +809,8 @@ class IORails(BaseGuardrails):
     @classmethod
     def unsupported_reason(cls, config: RailsConfig, llm: Optional[LLMModel] = None) -> Optional[str]:
         """Return None if IORails can handle (config, llm), else a human-readable reason."""
-        if llm is not None:
-            return "an `llm` argument was provided; IORails does not accept a custom LLM"
+        if llm is not None and not isinstance(llm, LLMModel):
+            return "the supplied `llm` does not implement the LLMModel protocol"
 
         if config.colang_version != "1.0":
             return f"IORails supports Colang 1.0 only; config uses Colang {config.colang_version}"
@@ -828,7 +826,7 @@ class IORails(BaseGuardrails):
             (config.rails.input.flows, SurfaceDirection.INPUT),
             (config.rails.output.flows, SurfaceDirection.OUTPUT),
         )
-        deps = _compile_only_deps(config)
+        deps = _compile_only_deps(config, llm)
         for flows, direction in rail_checks:
             reason = cls._unservable_rails_reason(flows, direction, deps)
             if reason is not None:
@@ -907,16 +905,17 @@ class IORails(BaseGuardrails):
             return f"Requested rail type '{rail_type.value}' has no configured rails."
         return None
 
-    def __init__(self, config: RailsConfig, *, _report_usage: bool = True) -> None:
+    def __init__(self, config: RailsConfig, llm: Optional[LLMModel] = None, *, _report_usage: bool = True) -> None:
         """Build the engine registry and rails manager from the given config."""
         self._admission_limits = AdmissionLimits.from_env()
         self._running = False
         self._owned_components: set[str] = set()
         self._lifecycle_lock = asyncio.Lock()
         self.config = config
+        self._injected_main = llm
 
         # Create the OTEL tracer (if enabled in config).
-        # Pass to EngineRegistry and RailsManager to keep all spans consistent under parent
+        # Pass to shared model instrumentation and RailsManager under the request parent
         self._tracing_enabled = is_tracing_enabled(config.tracing)
         self._tracer = get_tracer() if self._tracing_enabled else None
         self._metrics_enabled = are_metrics_enabled(config.metrics)
@@ -925,8 +924,9 @@ class IORails(BaseGuardrails):
         # The flag itself is resolved from config + env var by the helper.
         self._content_capture_enabled = self._tracing_enabled and is_content_capture_enabled(config.tracing)
 
-        self.engine_registry = EngineRegistry(
+        self.engine_registry = ModelRuntime(
             config.models,
+            main_model=llm,
             tracer=self._tracer,
             metrics_enabled=self._metrics_enabled,
             content_capture_enabled=self._content_capture_enabled,
@@ -948,6 +948,25 @@ class IORails(BaseGuardrails):
             content_capture_enabled=self._content_capture_enabled,
         )
         self._speculative_generation = self._speculative_generation_allowed(config)
+        self._speculative_max_buffered_chunks = config.rails.input.speculative_max_buffered_chunks
+
+        # Streaming speculation supports check-first only: during the speculation
+        # window tokens cannot reach the client, so a configured stream_first is
+        # overridden.  Decided once here rather than per request so the warning is
+        # visible at startup instead of only once traffic arrives.
+        self._speculative_forces_check_first = (
+            self._speculative_generation
+            and self._has_streaming_output_rails
+            and config.rails.output.streaming.stream_first
+        )
+        if self._speculative_forces_check_first:
+            message = (
+                "speculative_generation with stream_first=True is not supported for streaming; "
+                "check-first behavior will be used for speculative streaming requests"
+            )
+            # Both: warnings.warn reaches Python callers, and the log line reaches operators tailing server logs.
+            warnings.warn(message, stacklevel=2)
+            log.warning(message)
 
         # Non-streaming admission queue + worker pool (owned by IORails so
         # all request-path concurrency controls sit under one roof).  The
@@ -1146,7 +1165,7 @@ class IORails(BaseGuardrails):
         async def _run_sync_iorails():
             """Spin up a short-lived IORails engine for one synchronous generate call."""
             # Avoid counting this sync-API bridge as a separate user-created IORails instance.
-            async with IORails(sync_config, _report_usage=False) as iorails_engine:
+            async with IORails(sync_config, llm=self._injected_main, _report_usage=False) as iorails_engine:
                 return await iorails_engine.generate_async(messages=messages, options=options, **kwargs)
 
         return asyncio.run(_run_sync_iorails())
@@ -1238,15 +1257,17 @@ class IORails(BaseGuardrails):
         rail family blocked (``input_rails`` / ``tool_result_rails`` / ``tool_call_rails`` /
         ``output_rails``).
         """
-        return json.dumps(
-            {
-                "error": {
-                    "message": message,
-                    "type": "guardrails_violation",
-                    "param": param,
-                    "code": "content_blocked",
+        return _StreamErrorPayload(
+            json.dumps(
+                {
+                    "error": {
+                        "message": message,
+                        "type": "guardrails_violation",
+                        "param": param,
+                        "code": "content_blocked",
+                    }
                 }
-            }
+            )
         )
 
     async def _do_generate(
@@ -1323,13 +1344,8 @@ class IORails(BaseGuardrails):
             raise RuntimeError("generation returned no response without naming a blocking rail")
         messages = turn.messages
 
-        # Log raw content before reasoning extraction and think-token removal
-        log.debug("[%s] Raw LLM response: %s", req_id, truncate(response.content))
+        log.debug("[%s] Model response: %s", req_id, truncate(response.content))
 
-        # Reasoning extraction prefers LLMResponse `reasoning` field if the provider
-        # supports it, falling back to extracting <think>...</think> tags otherwise.
-        # The fallback mutates response.content to remove reasoning content.
-        reasoning_content = response.reasoning or _extract_and_remove_think_tags(response)
         response_text = response.content
 
         # Main LLM returns function calls to make based on available tools and conversation
@@ -1371,15 +1387,13 @@ class IORails(BaseGuardrails):
 
         if has_generation_options:
             log_obj = _build_generation_log(records, options, time.monotonic() - t_start)
-            return _build_generation_response(response_text, reasoning_content, response, log_obj)
+            return _build_generation_response(response_text, response, log_obj)
 
-        # Bare return path: reasoning is delivered inline as a <think> prefix
-        # (LLMRails legacy shape). The structured path above instead puts it in the
-        # reasoning_content field and keeps the message content clean.
-        if reasoning_content:
-            response_text = f"<think>{reasoning_content}</think>\n" + response_text
-            # The output masks ran on the answer alone, so the text returned holds reasoning none of them saw.
+        # Preserve the legacy <think> prefix for callers requesting a bare message.
+        if response.reasoning:
+            response_text = f"<think>{response.reasoning}</think>\n" + response_text
             if conversation is not None and self.rails_manager.transform_flows[RailDirection.OUTPUT]:
+                # The prefix was added after output masking, so keep this message off the request span.
                 conversation.withhold(RailDirection.OUTPUT)
 
         return _build_assistant_message(response_text, response.tool_calls)
@@ -1550,7 +1564,9 @@ class IORails(BaseGuardrails):
 
             # Rails passed — wait for generation to finish
             timed = await gen_task
-            set_speculative_span_attrs(request_span, first_completed, "none")
+            set_speculative_span_attrs(
+                request_span, first_completed, GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE
+            )
         else:
             # Generation finished first — wait for rails verdict
             timed = gen_task.result()
@@ -1574,7 +1590,9 @@ class IORails(BaseGuardrails):
                     input_rewrite_pending=input_result.rewrite_pending,
                 )
 
-            set_speculative_span_attrs(request_span, first_completed, "none")
+            set_speculative_span_attrs(
+                request_span, first_completed, GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE
+            )
 
         log.debug("[%s] Main LLM response: %s", req_id, truncate(timed.response.content))
         _record_generation(timed)
@@ -1612,7 +1630,7 @@ class IORails(BaseGuardrails):
 
         async def _run_sync_iorails():
             """Spin up a short-lived IORails engine for one synchronous check call."""
-            async with IORails(sync_config, _report_usage=False) as iorails_engine:
+            async with IORails(sync_config, llm=self._injected_main, _report_usage=False) as iorails_engine:
                 return await iorails_engine.check_async(messages, rail_types=rail_types, tools=tools)
 
         return asyncio.run(_run_sync_iorails())
@@ -1820,7 +1838,7 @@ class IORails(BaseGuardrails):
     async def _check_tool_results(self, messages: LLMMessages, req_id: str) -> Optional[RailsResult]:
         """Run the tool-result rails, returning the blocked check result or None to continue."""
         log.info("[%s] Running tool result rails", req_id)
-        result = await self.rails_manager.are_tool_results_safe(messages, model_type=None)
+        result = await self.rails_manager.are_tool_results_safe(messages)
         if result.is_safe:
             return None
         log.info("[%s] Tool results blocked: %s", req_id, display_reason(result))
@@ -1884,12 +1902,15 @@ class IORails(BaseGuardrails):
             StreamingCapacityExceededError: If the streaming concurrency
                 limit is reached (load shedding).
         """
-        if self._speculative_generation:
-            warnings.warn(
-                "speculative_generation is not supported for streaming; falling back to sequential",
-                stacklevel=2,
-            )
         self._validate_streaming_with_output_rails()
+
+        # Speculative streaming (SG2): input rails race the LLM instead of blocking
+        # before it.  Only check-first is supported — during the speculation window
+        # tokens cannot reach the client, so stream_first is overridden to
+        # check-first for speculative requests.  The warning for that override is
+        # issued once at construction (see __init__), not per request.
+        use_speculative = self._speculative_generation
+        force_check_first = self._speculative_forces_check_first
 
         if include_metadata and self._has_streaming_output_rails:
             raise ValueError(
@@ -1917,10 +1938,58 @@ class IORails(BaseGuardrails):
         # Tool calls assembled by the stream: _generation_task rebinds this (via
         # nonlocal) to the engine's finalized list and _wrapped_iterator reads it
         # after the content stream drains. The engine emits the complete list once
-        # (see ModelEngine.stream_call), so a plain rebind is sufficient.
+        # (see the shared model adapter), so a plain rebind is sufficient.
         accumulated_tool_calls: list[ToolCall] = []
 
-        async def _generation_task(request_span):
+        async def _tool_results_pass() -> bool:
+            """Run the tool-result rails; on a block, end the stream with the violation and return False."""
+            req_id = get_request_id()
+            log.info("[%s] Running tool result rails", req_id)
+            tool_result = await self.rails_manager.are_tool_results_safe(messages, enabled=tool_result_enabled)
+            if tool_result.is_safe:
+                return True
+            log.info("[%s] Tool result blocked: %s", req_id, display_reason(tool_result))
+            if self._metrics_enabled:
+                record_request_blocked(RailDirection.INPUT)
+            await streaming_handler.push_chunk(
+                self._guardrails_violation_payload(
+                    f"Blocked by tool result rails: {client_reason(tool_result)}", "tool_result_rails"
+                )
+            )
+            await streaming_handler.push_chunk(END_OF_STREAM)  # type: ignore[arg-type]
+            return False
+
+        async def _end_stream_with_error(request_span, e: Exception) -> None:
+            """Record a failure the stream swallows, then end the stream with its error payload."""
+            # Mark the request span ERROR; record_span_error no-ops when
+            # request_span is None (tracing disabled), so no extra guard
+            # is needed and there's no ambient-context lookup to worry about.
+            record_span_error(request_span, e)
+            # Bump guardrails.requests.errors explicitly: the exception is
+            # about to be swallowed (converted to an error-payload chunk),
+            # so request_metrics's except branch never fires for the
+            # streaming path.
+            if self._metrics_enabled:
+                record_request_error(e)
+            await _end_stream_with_payload(e)
+
+        async def _end_stream_with_payload(e: Exception) -> None:
+            """End the stream with the error payload for ``e``, leaving the recording to the caller."""
+            await streaming_handler.push_chunk(_stream_error_payload(e))
+            await streaming_handler.push_chunk(END_OF_STREAM)  # type: ignore[arg-type]
+
+        async def _speculation_admitted(request_span) -> bool:
+            """Run the tool-result rails ahead of the speculative race, as the non-streaming path does."""
+            try:
+                return await _tool_results_pass()
+            except Exception as e:
+                log.error(
+                    "[%s] Tool result rails failed before speculative generation", get_request_id(), exc_info=True
+                )
+                await _end_stream_with_error(request_span, e)
+                return False
+
+        async def _generation_task(request_span, *, run_input_rails: bool = True, spec_stats: Optional[dict] = None):
             """Background task: input rails → stream LLM chunks → push to handler.
 
             ``request_span`` is the IORails request span (or ``None`` when
@@ -1929,86 +1998,87 @@ class IORails(BaseGuardrails):
             ``trace.get_current_span()`` which could return the host app's
             ambient span and pollute unrelated traces.
 
+            When ``run_input_rails`` is False (speculative streaming), the
+            tool-result and input rails are skipped here — the caller has run
+            the tool-result rails already and runs the input rails in a
+            concurrent task so LLM tokens start flowing immediately.  When
+            ``spec_stats`` is provided, the task records its wall-clock duration
+            into it (``generation_duration_ms``) for speculative telemetry, and
+            leaves a failure there (``generation_error``) for the gate to
+            record once its payload reaches the caller, since a verdict or a
+            refusal may end the stream first.
+
             Inherits the request ID from the caller context via create_task().
             """
             nonlocal accumulated_tool_calls, messages
             req_id = get_request_id()
             t0 = time.monotonic()
             try:
-                # Step 0: Tool-result rails. Client/agent harness executes tool calls and sends
-                # results of execution to Main LLM along with prior conversation history
-                # Symmetric with INPUT rails for dialog use-case
-                log.info("[%s] Running tool result rails", req_id)
-                tool_result = await self.rails_manager.are_tool_results_safe(messages, enabled=tool_result_enabled)
-                if not tool_result.is_safe:
-                    log.info("[%s] Tool result blocked: %s", req_id, display_reason(tool_result))
-                    if self._metrics_enabled:
-                        record_request_blocked(RailDirection.INPUT)
-                    await streaming_handler.push_chunk(
-                        self._guardrails_violation_payload(
-                            f"Blocked by tool result rails: {client_reason(tool_result)}", "tool_result_rails"
-                        )
-                    )
-                    await streaming_handler.push_chunk(END_OF_STREAM)  # type: ignore[arg-type]
-                    return
+                if run_input_rails:
+                    # Step 0: Tool-result rails. Client/agent harness executes tool calls and sends
+                    # results of execution to Main LLM along with prior conversation history
+                    # Symmetric with INPUT rails for dialog use-case
+                    if not await _tool_results_pass():
+                        return
 
-                # Step 1: Input rails (non-streaming)
-                log.info("[%s] Running input rails", req_id)
-                input_result = await self.rails_manager.is_input_safe(messages, enabled=input_enabled)
-                if not input_result.is_safe:
-                    log.info("[%s] Input blocked: %s", req_id, display_reason(input_result))
-                    if self._metrics_enabled:
-                        record_request_blocked(RailDirection.INPUT)
-                    # The request span records ``conversation`` once the stream ends, so a mask applied
-                    # ahead of the block has to reach it before the caller can see the stream close.
-                    messages = _apply_input_rewrite_before_block(messages, input_result)
+                    # Step 1: Input rails (non-streaming)
+                    log.info("[%s] Running input rails", req_id)
+                    input_result = await self.rails_manager.is_input_safe(messages, enabled=input_enabled)
+                    if not input_result.is_safe:
+                        log.info("[%s] Input blocked: %s", req_id, display_reason(input_result))
+                        if self._metrics_enabled:
+                            record_request_blocked(RailDirection.INPUT)
+                        # The request span records ``conversation`` once the stream ends, so a mask applied
+                        # ahead of the block has to reach it before the caller can see the stream close.
+                        messages = _apply_input_rewrite_before_block(messages, input_result)
+                        conversation.messages = messages
+                        conversation.record_masks(RailDirection.INPUT, pending=input_result.rewrite_pending)
+                        await streaming_handler.push_chunk(
+                            self._guardrails_violation_payload(
+                                f"Blocked by input rails: {client_reason(input_result)}", "input_rails"
+                            )
+                        )
+                        await streaming_handler.push_chunk(END_OF_STREAM)  # type: ignore[arg-type]
+                        return
+
+                    # Input rails finish before the first token, so the rewrite reaches the model
+                    # here, and the output rails through ``conversation`` rather than a stale capture.
+                    rewritten = _rewritten_user_message(input_result)
+                    if rewritten is not None:
+                        log.info("[%s] Input rails rewrote the user message", req_id)
+                        messages = rewrite_user_message(messages, rewritten)
                     conversation.messages = messages
                     conversation.record_masks(RailDirection.INPUT, pending=input_result.rewrite_pending)
-                    await streaming_handler.push_chunk(
-                        self._guardrails_violation_payload(
-                            f"Blocked by input rails: {client_reason(input_result)}", "input_rails"
-                        )
-                    )
-                    await streaming_handler.push_chunk(END_OF_STREAM)  # type: ignore[arg-type]
-                    return
-
-                # Input rails finish before the first token, so the rewrite reaches the model
-                # here, and the output rails through ``conversation`` rather than a stale capture.
-                rewritten = _rewritten_user_message(input_result)
-                if rewritten is not None:
-                    log.info("[%s] Input rails rewrote the user message", req_id)
-                    messages = rewrite_user_message(messages, rewritten)
-                conversation.messages = messages
-                conversation.record_masks(RailDirection.INPUT, pending=input_result.rewrite_pending)
-                # The model reads a turn the input mask never decided on, so its response may repeat it.
-                if input_result.rewrite_pending:
-                    conversation.withhold(RailDirection.OUTPUT)
+                    # The model reads a turn the input mask never decided on, so its response may repeat it.
+                    if input_result.rewrite_pending:
+                        conversation.withhold(RailDirection.OUTPUT)
 
                 # Step 2: Stream main LLM content from structured response.
                 # delta_content is forwarded as text chunks; delta_tool_calls are
                 # accumulated and surfaced as a terminal ToolCallChunk after the text
                 # stream ends. Reasoning is dropped for LLMRails compatibility.
                 log.info("[%s] Streaming main LLM", req_id)
-                content_parts: list[str] = []
                 # Usage from the terminal usage-only chunk is folded into the END_OF_STREAM
                 # frame below (not its own frame), matching LLMRails' single terminal frame.
                 pending_usage_metadata: Optional[dict] = None
-                async for chunk in self.engine_registry.stream_model_call("main", messages, **llm_kwargs):
-                    chunk_metadata = _stream_chunk_metadata(chunk)
+
+                async def consume_chunk(chunk: LLMResponseChunk) -> None:
+                    nonlocal pending_usage_metadata
+                    chunk_metadata = stream_chunk_metadata(chunk)
                     if chunk.delta_content:
-                        content_parts.append(chunk.delta_content)
                         await streaming_handler.push_chunk(chunk.delta_content, chunk_metadata)
                     elif chunk.usage is not None:
                         pending_usage_metadata = chunk_metadata
-                    if chunk.delta_tool_calls:
-                        # Engine emits the complete finalized list once (see
-                        # ModelEngine.stream_call), so rebind rather than accumulate.
-                        accumulated_tool_calls = chunk.delta_tool_calls
+
+                response = await self.engine_registry.stream_model_call(
+                    "main", messages, chunk_consumer=consume_chunk, **llm_kwargs
+                )
 
                 # While LLMResponseChunk.delta_reasoning is dropped explicitly,
                 # think-tags embedded in delta_content are not. Give a warning
                 # to reflect this asymmetry (once-per-request).
-                full_content = "".join(content_parts)
+                accumulated_tool_calls = response.tool_calls or []
+                full_content = response.content or ""
                 if "<think>" in full_content or "</think>" in full_content:
                     log.warning(
                         "[%s] Streamed content contains <think> tags; model is leaking "
@@ -2017,7 +2087,7 @@ class IORails(BaseGuardrails):
                         req_id,
                     )
 
-                if accumulated_tool_calls and not content_parts:
+                if accumulated_tool_calls and not full_content:
                     log.info("[%s] Tool-call-only stream: output rails skipped", req_id)
 
                 await streaming_handler.push_chunk(END_OF_STREAM, pending_usage_metadata)  # type: ignore[arg-type]
@@ -2029,21 +2099,15 @@ class IORails(BaseGuardrails):
                     elapsed_ms,
                     exc_info=True,
                 )
-                # Mark the request span ERROR; record_span_error no-ops when
-                # request_span is None (tracing disabled), so no extra guard
-                # is needed and there's no ambient-context lookup to worry about.
-                record_span_error(request_span, e)
-                # Bump guardrails.requests.errors explicitly: the exception is
-                # about to be swallowed (converted to an error-payload chunk),
-                # so request_metrics's except branch never fires for the
-                # streaming path.
-                if self._metrics_enabled:
-                    record_request_error(e)
-                error_payload = build_streaming_error_payload(e)
-                await streaming_handler.push_chunk(error_payload)
-                await streaming_handler.push_chunk(END_OF_STREAM)  # type: ignore[arg-type]
+                if spec_stats is None:
+                    await _end_stream_with_error(request_span, e)
+                else:
+                    spec_stats["generation_error"] = e
+                    await _end_stream_with_payload(e)
             finally:
                 elapsed_ms = (time.monotonic() - t0) * 1000
+                if spec_stats is not None:
+                    spec_stats["generation_duration_ms"] = elapsed_ms
                 log.info("[%s] generation task completed time=%.1fms", req_id, elapsed_ms)
 
         async def _wrapped_iterator():
@@ -2101,22 +2165,69 @@ class IORails(BaseGuardrails):
                             # the consumer, so the terminal tool-call chunk is
                             # suppressed (never surface tool calls after a failure/block).
                             error_emitted = False
+                            # Speculative-streaming state, declared before the try so
+                            # the outer finally can always reference them (defined even
+                            # if the try body raises before assignment).
+                            spec_stats: Optional[dict[str, Any]] = None
+                            input_task: Optional[asyncio.Task] = None
+                            task: Optional[asyncio.Task] = None
+                            gate: Optional[AsyncGenerator[Union[str, dict], None]] = None
                             try:
                                 log.info("[%s] stream_async called", req_id)
                                 log.debug("[%s] stream_async messages=%s", req_id, truncate(messages))
 
-                                task = asyncio.create_task(_generation_task(request_span))
+                                # Speculative streaming (SG2): once the tool-result rails
+                                # pass, run input rails in a concurrent task so the LLM
+                                # starts streaming right away, and skip input rails inside
+                                # the generation task.  spec_stats collects telemetry filled
+                                # by the input task, the generation task, and the gate.
+                                if not use_speculative:
+                                    task = asyncio.create_task(_generation_task(request_span))
+                                elif await _speculation_admitted(request_span):
+                                    spec_stats = {
+                                        "first_completed": None,
+                                        "first_rejector": GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE,
+                                        # Set by the release only, so a request abandoned before the verdict saves nothing.
+                                        "safe": False,
+                                        "output_rails_early_reject": False,
+                                        "cancellation_event": GuardrailsAttributes.SPECULATIVE_CANCELLATION_NONE,
+                                    }
+                                    input_task = asyncio.create_task(
+                                        self._check_speculative_input_safety(
+                                            messages, input_enabled=input_enabled, spec_stats=spec_stats
+                                        )
+                                    )
+                                    task = asyncio.create_task(
+                                        _generation_task(request_span, run_input_rails=False, spec_stats=spec_stats)
+                                    )
                                 try:
-                                    # Determine base iterator: with or without output rails
                                     if self._has_streaming_output_rails:
-                                        base_iterator = self._run_output_rails_in_streaming(
+                                        inner_iterator = self._run_output_rails_in_streaming(
                                             streaming_handler=streaming_handler,
                                             conversation=conversation,
                                             enabled=output_enabled,
                                             include_metadata=include_metadata,
+                                            force_check_first=force_check_first,
                                         )
                                     else:
-                                        base_iterator = streaming_handler
+                                        # SG2 buffer-and-release: with no output rails configured,
+                                        # speculation still runs.  Raw LLM tokens flow straight from
+                                        # the streaming handler; when speculating, the gate below holds
+                                        # them in the bounded release buffer until input rails pass,
+                                        # then flushes.
+                                        inner_iterator = streaming_handler
+
+                                    if input_task is not None and spec_stats is not None and task is not None:
+                                        gate = self._gate_on_input(
+                                            inner_iterator,
+                                            input_task,
+                                            spec_stats,
+                                            generation_task=task,
+                                            include_metadata=include_metadata,
+                                        )
+                                        base_iterator = gate
+                                    else:
+                                        base_iterator = inner_iterator
 
                                     async for chunk in base_iterator:
                                         if chunk is not None:
@@ -2152,6 +2263,8 @@ class IORails(BaseGuardrails):
                                             )
                                             if self._metrics_enabled:
                                                 record_request_blocked(RailDirection.OUTPUT)
+                                            if spec_stats is not None:
+                                                spec_stats["safe"] = False
                                             violation = self._guardrails_violation_payload(
                                                 f"Blocked by tool call rails: {client_reason(tool_call)}",
                                                 "tool_call_rails",
@@ -2168,13 +2281,20 @@ class IORails(BaseGuardrails):
                                                 )
                                             yield ToolCallChunk(accumulated_tool_calls)
                                 finally:
-                                    if not task.done():
-                                        task.cancel()
-                                    with suppress(asyncio.CancelledError):
-                                        await task
+                                    try:
+                                        if gate is not None:
+                                            # Close now rather than at garbage collection, before the span is stamped.
+                                            await gate.aclose()
+                                    finally:
+                                        # Runs even when closing the gate raises, so generation never outlives the stream.
+                                        if task is not None:
+                                            await _cancel_and_drain((task,), req_id)
                             except Exception:
                                 elapsed_ms = (time.monotonic() - t0) * 1000
                                 log.error("[%s] stream_async failed time=%.1fms", req_id, elapsed_ms, exc_info=True)
+                                if spec_stats is not None:
+                                    # A request that ends in an error saved nothing, whatever the input verdict was.
+                                    spec_stats["safe"] = False
                                 raise
                             finally:
                                 elapsed_ms = (time.monotonic() - t0) * 1000
@@ -2193,10 +2313,273 @@ class IORails(BaseGuardrails):
                                         _generation_input_for_capture(conversation),
                                         _generation_output_for_capture(conversation, output_text),
                                     )
+                                # Stamp speculative-generation telemetry on the request
+                                # span.  Runs after teardown so both task durations are
+                                # recorded (the generation task's finally has run once it
+                                # was awaited above).  overlap ≈ min(both durations) since
+                                # both tasks start together; time_saved is the overlap for
+                                # safe requests and 0 for rejected ones.
+                                if use_speculative and spec_stats is not None:
+                                    # The gate turned this error into a chunk, so no exception reached request_metrics.
+                                    stream_error = spec_stats.get("error")
+                                    if stream_error is not None:
+                                        record_span_error(request_span, stream_error)
+                                        if self._metrics_enabled:
+                                            record_request_error(stream_error)
+                                    rails_ms = spec_stats.get("rails_duration_ms")
+                                    gen_ms = spec_stats.get("generation_duration_ms")
+                                    overlap_ms = (
+                                        min(rails_ms, gen_ms) if rails_ms is not None and gen_ms is not None else None
+                                    )
+                                    time_saved_ms = (
+                                        None if overlap_ms is None else (overlap_ms if spec_stats.get("safe") else 0.0)
+                                    )
+                                    set_speculative_span_attrs(
+                                        request_span,
+                                        spec_stats.get("first_completed")
+                                        or GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_GENERATION,
+                                        spec_stats.get(
+                                            "first_rejector", GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE
+                                        ),
+                                        rails_duration_ms=rails_ms,
+                                        generation_duration_ms=gen_ms,
+                                        overlap_ms=overlap_ms,
+                                        time_saved_ms=time_saved_ms,
+                                        cancellation_event=spec_stats.get("cancellation_event"),
+                                        # Only meaningful when output rails are in the
+                                        # pipeline: with none configured, stamping False
+                                        # would assert they did not early-reject when
+                                        # there were none to reject.  Gate at the single
+                                        # read site — the writes are spread across the
+                                        # gate and are easy to miss one of.
+                                        output_rails_early_reject=(
+                                            spec_stats.get("output_rails_early_reject")
+                                            if self._has_streaming_output_rails
+                                            else None
+                                        ),
+                                        output_rails_speculation_chunks=spec_stats.get(
+                                            "output_rails_speculation_chunks"
+                                        ),
+                                        output_rails_wasted_chunks=spec_stats.get("output_rails_wasted_chunks"),
+                                        release_queue_duration_ms=spec_stats.get("release_queue_duration_ms"),
+                                        release_queue_chunk_count=spec_stats.get("release_queue_chunk_count"),
+                                    )
                 finally:
                     self._stream_semaphore.release()
 
         return _wrapped_iterator()
+
+    async def _check_speculative_input_safety(
+        self,
+        messages: LLMMessages,
+        *,
+        input_enabled: Union[bool, list[str]] = True,
+        spec_stats: Optional[dict] = None,
+    ) -> Union[RailResult, _RailFailure]:
+        """Run the input rails for speculative streaming, returning an escaped exception as ``_RailFailure``."""
+        req_id = get_request_id()
+        t0 = time.monotonic()
+        try:
+            return await self.rails_manager.is_input_safe(messages, enabled=input_enabled)
+        except Exception as e:
+            # Not re-raised: stream_async has already sent 200 OK, so a raise would truncate the stream.
+            log.error("[%s] Speculative input rails failed: %s", req_id, e, exc_info=True)
+            return _RailFailure(e)
+        finally:
+            if spec_stats is not None:
+                spec_stats["rails_duration_ms"] = (time.monotonic() - t0) * 1000
+
+    async def _gate_on_input(
+        self,
+        base_iterator: AsyncIterator[Union[str, dict]],
+        input_task: "asyncio.Task",
+        spec_stats: dict,
+        *,
+        generation_task: "asyncio.Task",
+        include_metadata: Optional[bool] = False,
+    ) -> AsyncGenerator[Union[str, dict], None]:
+        """Hold streamed chunks until the input rails decide, then release or drop them (SG2)."""
+        req_id = get_request_id()
+        input_rails = GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_INPUT_RAILS
+        generation = GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_GENERATION
+        output_rails = GuardrailsAttributes.SPECULATIVE_FIRST_COMPLETED_OUTPUT_RAILS
+        no_rejector = GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE
+        no_cancellation = GuardrailsAttributes.SPECULATIVE_CANCELLATION_NONE
+
+        held: list = []
+        hold_start: Optional[float] = None
+        # Kept current as chunks arrive: a caller that stops at the final frame never runs this gate's finally.
+        spec_stats["output_rails_speculation_chunks"] = 0
+
+        def _mark_reject_input(reason, first_completed, cancellation_event):
+            spec_stats["first_completed"] = first_completed
+            spec_stats["first_rejector"] = input_rails
+            spec_stats["cancellation_event"] = cancellation_event
+            spec_stats["output_rails_wasted_chunks"] = len(held)
+            spec_stats["safe"] = False
+            return _frame_for_stream(
+                self._guardrails_violation_payload(f"Blocked by input rails: {reason}", "input_rails"),
+                include_metadata,
+            )
+
+        def _mark_error(exc, first_completed, cancellation_event):
+            """End the stream on an error rather than a rejection; the caller's ``finally`` records it."""
+            spec_stats["error"] = exc
+            spec_stats["first_completed"] = first_completed
+            spec_stats["first_rejector"] = no_rejector
+            spec_stats["cancellation_event"] = cancellation_event
+            spec_stats["output_rails_wasted_chunks"] = len(held)
+            spec_stats["safe"] = False
+            return _frame_for_stream(_stream_error_payload(exc), include_metadata)
+
+        def _mark_release(first_completed):
+            spec_stats["first_completed"] = first_completed
+            spec_stats["safe"] = True
+            spec_stats["release_queue_chunk_count"] = len(held)
+            if hold_start is not None:
+                spec_stats["release_queue_duration_ms"] = (time.monotonic() - hold_start) * 1000
+
+        def _mark_final_chunk(chunk):
+            """Record the output-rail refusal or the generation error that ``chunk`` ends the stream with."""
+            if _is_output_refusal(chunk):
+                spec_stats["first_rejector"] = output_rails
+            else:
+                # Recorded only here, as a generation error queued behind a refusal never reaches the caller.
+                spec_stats["error"] = spec_stats.get("generation_error")
+                spec_stats["first_rejector"] = no_rejector
+            spec_stats["safe"] = False
+
+        def _verdict_frame(first_completed, cancellation_event):
+            """The frame that ends the stream on the input verdict, or None to release the held chunks."""
+            input_result = input_task.result()
+            if isinstance(input_result, _RailFailure):
+                # Logged with its traceback where it was caught.
+                log.info("[%s] Input rails failed (speculative streaming)", req_id)
+                return _mark_error(input_result.exc, first_completed, cancellation_event)
+            if not input_result.is_safe:
+                log.info("[%s] Input blocked (speculative streaming): %s", req_id, display_reason(input_result))
+                if self._metrics_enabled:
+                    record_request_blocked(RailDirection.INPUT)
+                return _mark_reject_input(client_reason(input_result), first_completed, cancellation_event)
+            _mark_release(first_completed)
+            return None
+
+        chunks = aiter(base_iterator)
+        next_chunk: Optional[asyncio.Future] = None
+        stream_ended = False
+        # A generation error read before the input verdict, sent after the held chunks if the input rails pass.
+        generation_error_chunk: Optional[Union[str, dict]] = None
+
+        async def _stop_in_flight(pending_read: Optional[asyncio.Future]) -> None:
+            """Cancel the work still running before a frame that ends the stream, since the caller may stop reading there."""
+            await _cancel_and_drain((pending_read, input_task, generation_task), req_id)
+
+        try:
+            # Race each chunk against the verdict, so held chunks go out as soon as the verdict lands.
+            while not input_task.done():
+                if next_chunk is None:
+                    next_chunk = asyncio.ensure_future(anext(chunks, _END_OF_CHUNKS))
+                await asyncio.wait({next_chunk, input_task}, return_when=asyncio.FIRST_COMPLETED)
+                if not next_chunk.done():
+                    break
+                arrived, next_chunk = next_chunk, None
+                try:
+                    chunk = arrived.result()
+                except Exception:
+                    # Stopped first, since generation keeps filling an unbounded queue while the verdict is pending.
+                    await _cancel_and_drain((generation_task,), req_id)
+                    # Without speculation the input verdict comes before any output rail runs, so it wins here too.
+                    await input_task
+                    frame = _verdict_frame(input_rails, GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION)
+                    if frame is None:
+                        raise
+                    held.clear()
+                    yield frame
+                    return
+                if chunk is _END_OF_CHUNKS:
+                    stream_ended = True
+                    break
+
+                if _is_stream_error_chunk(chunk):
+                    if not _is_output_refusal(chunk):
+                        # Without speculation the input verdict comes before generation starts, so it wins here too.
+                        generation_error_chunk = chunk
+                        stream_ended = True
+                        break
+                    # An output-rail refusal refuses the request whatever the input verdict, so it goes out at once.
+                    _mark_final_chunk(chunk)
+                    spec_stats["first_completed"] = output_rails
+                    spec_stats["output_rails_early_reject"] = True
+                    spec_stats["cancellation_event"] = GuardrailsAttributes.SPECULATIVE_CANCELLATION_INPUT_RAILS
+                    spec_stats["output_rails_wasted_chunks"] = len(held)
+                    held.clear()
+                    log.info("[%s] Speculative stream short-circuit (%s)", req_id, spec_stats["first_rejector"])
+                    await _stop_in_flight(next_chunk)
+                    yield chunk
+                    return
+
+                spec_stats["output_rails_speculation_chunks"] += 1
+                if hold_start is None:
+                    hold_start = time.monotonic()
+                held.append(chunk)
+
+                if not input_task.done() and len(held) >= self._speculative_max_buffered_chunks:
+                    # Aborting rather than waiting for the verdict stops generation, which caps what the request holds.
+                    log.warning("[%s] Speculative release buffer full (%d) before the input verdict", req_id, len(held))
+                    overflow = SpeculationBufferOverflowError(
+                        f"Generation filled rails.input.speculative_max_buffered_chunks ({len(held)}) "
+                        "before the input rails finished"
+                    )
+                    error_chunk = _mark_error(
+                        overflow, generation, GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION
+                    )
+                    held.clear()
+                    await _stop_in_flight(next_chunk)
+                    yield error_chunk
+                    return
+
+            if stream_ended:
+                # Generation finished first, so nothing is cancelled whatever the verdict.
+                await input_task
+                frame = _verdict_frame(generation, no_cancellation)
+            else:
+                frame = _verdict_frame(input_rails, GuardrailsAttributes.SPECULATIVE_CANCELLATION_GENERATION)
+            if frame is not None:
+                held.clear()
+                await _stop_in_flight(next_chunk)
+                yield frame
+                return
+
+            for held_chunk in held:
+                yield held_chunk
+            held.clear()
+            # A refusal or error from here on is the last chunk, and generation stops before it goes out.
+            if generation_error_chunk is not None:
+                _mark_final_chunk(generation_error_chunk)
+                await _stop_in_flight(None)
+                yield generation_error_chunk
+                return
+            if next_chunk is not None:
+                pending, next_chunk = next_chunk, None
+                chunk = await pending
+                if chunk is _END_OF_CHUNKS:
+                    return
+                if _is_stream_error_chunk(chunk):
+                    _mark_final_chunk(chunk)
+                    await _stop_in_flight(None)
+                    yield chunk
+                    return
+                yield chunk
+            if not stream_ended:
+                async for chunk in chunks:
+                    if _is_stream_error_chunk(chunk):
+                        _mark_final_chunk(chunk)
+                        await _stop_in_flight(None)
+                        yield chunk
+                        return
+                    yield chunk
+        finally:
+            await _cancel_and_drain((next_chunk, input_task), req_id)
 
     async def _run_output_rails_in_streaming(
         self,
@@ -2205,6 +2588,7 @@ class IORails(BaseGuardrails):
         *,
         enabled: Union[bool, list[str]] = True,
         include_metadata: Optional[bool] = False,
+        force_check_first: bool = False,
     ) -> AsyncGenerator[Union[str, dict], None]:
         """Buffer streamed chunks and run output rails on each batch.
 
@@ -2218,11 +2602,17 @@ class IORails(BaseGuardrails):
         A rewrite is applied rather than declined, which holds only where it maps onto what is
         still to be sent -- hence the ``RailsConfig`` refusal of ``stream_first`` and a context
         window alongside a rewriting rail.
+
+        ``force_check_first`` overrides the configured ``stream_first`` to
+        check-first behavior.  Speculative streaming (SG2) sets this so that
+        validated chunks are produced (never pre-yielded) — during the
+        speculation window tokens cannot reach the client before the input
+        rails verdict is known.
         """
 
         # Unpack streaming config and get the buffer strategy
         output_streaming_config = self.config.rails.output.streaming
-        stream_first = output_streaming_config.stream_first
+        stream_first = output_streaming_config.stream_first and not force_check_first
         buffer_strategy = get_buffer_strategy(output_streaming_config)
 
         async for chunk_batch in buffer_strategy(streaming_handler):

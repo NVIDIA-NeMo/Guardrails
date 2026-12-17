@@ -13,8 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import re
-
 
 class AttributeDict(dict):
     """Simple utility to allow accessing dict members as attributes."""
@@ -32,21 +30,25 @@ class AttributeDict(dict):
         self[attr] = value
 
 
+# A backslash escapes any next character, as in Python, so `"C:\\"` and `"""say \""""` end where Python ends them.
+STRING_LITERAL_PATTERN = r'("""|\'\'\')((?:\\[\s\S]|(?!\1)[^\\])*?)\1|("|\')((?:\\[\s\S]|(?!\3)[^\\\n])*?)\3'
+
+_STRING_LITERAL_ESCAPES = {
+    **{code: f"\\x{code:02x}" for code in range(0x20)},
+    **{code: f"\\u{code:04x}" for code in range(0xD800, 0xE000)},
+    ord("\n"): "\\n",
+    ord("\t"): "\\t",
+    ord("\r"): "\\r",
+    ord("\\"): "\\\\",
+    ord('"'): '\\"',
+    ord("'"): "\\'",
+    # eval_expression collapses `{{` and rewrites `$name` after splicing; hex escapes keep values out of both.
+    ord("{"): "\\x7b",
+    ord("}"): "\\x7d",
+    ord("$"): "\\x24",
+}
+
+
 def escape_special_string_characters(string: str) -> str:
-    """Escapes all occurrences of special characters."""
-    # Replace " or ' with \\" or \\' if not already escaped
-    string = re.sub(r"(^|[^\\])('|\")", r"\1\\\2", string)
-    # Replace other special characters
-    escaped_characters_map = {
-        "\n": "\\n",
-        "\t": "\\t",
-        "\r": "\\r",
-        "\b": "\\b",
-        "\f": "\\f",
-        "\v": "\\v",
-    }
-
-    for c, s in escaped_characters_map.items():
-        string = str(string).replace(c, s)
-
-    return string
+    """Escape a value so that, spliced into any Colang string literal, it evaluates back to itself."""
+    return string.translate(_STRING_LITERAL_ESCAPES)

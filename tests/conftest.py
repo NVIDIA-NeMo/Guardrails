@@ -41,6 +41,17 @@ _REAL_EMBEDDING_ENV_VARS = (
 )
 
 
+@pytest.fixture
+def httpx_mock(httpx_mock, monkeypatch):
+    """Route model calls through HTTPX when a test explicitly requests its interceptor."""
+    import httpx
+
+    from nemoguardrails.llm.clients.base import BaseClient
+
+    monkeypatch.setattr(BaseClient, "_new_http_client", lambda client: httpx.AsyncClient(timeout=client._timeout))
+    return httpx_mock
+
+
 @pytest.fixture(scope="session", autouse=True)
 def patch_aioresponses_client_response():
     from aioresponses import core

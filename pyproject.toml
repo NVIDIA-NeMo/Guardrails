@@ -20,7 +20,6 @@ classifiers = [
 
 dependencies = [
   "aiohttp (>=3.14.4)",
-  "aiohttp-retry (>=2.9.0)",
   "dataclasses-json (>=0.6.7,<0.7.0)",
   "fastembed (>=0.2.2)",
   "onnxruntime (>=1.17.0)",
@@ -38,6 +37,9 @@ dependencies = [
   "rich (>=13.5.2)",
   "simpleeval (>=0.9.13)",
   "typer (>=0.8)",
+  # aiohttp already depends on yarl. Guardrails declares it explicitly because its
+  # transport imports yarl.URL directly to preserve HTTPX-encoded paths and queries.
+  "yarl (>=1.25.1,<2.0)",
 ]
 
 [project.optional-dependencies]
@@ -61,7 +63,8 @@ server = [
 
 sdd = [
   "presidio-analyzer (>=2.2) ; python_version<'3.13'",
-  "presidio-anonymizer (>=2.2) ; python_version<'3.13'",
+  # 2.2.365 fixes REMOVE_INTERSECTIONS leaving detected text unmasked.
+  "presidio-anonymizer (>=2.2.365) ; python_version<'3.13'",
 ]
 
 gcp = ["google-cloud-language (>=2.14.0)"]
@@ -87,7 +90,7 @@ eval = [
 
 all = [
   "presidio-analyzer (>=2.2) ; python_version<'3.13'",
-  "presidio-anonymizer (>=2.2) ; python_version<'3.13'",
+  "presidio-anonymizer (>=2.2.365) ; python_version<'3.13'",
   "tqdm (>=4.65,<5.0)",
   "streamlit (>=1.37.0,<2.0.0)",
   "tornado (>=6.6)",

@@ -16,7 +16,7 @@
 import asyncio
 import json
 import warnings
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
@@ -27,6 +27,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 
 from nemoguardrails.actions.llm.utils import llm_call
+from nemoguardrails.exceptions import LLMResponseValidationError
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel, instrument_llm_model
 from nemoguardrails.tracing import constants as tracing_constants
@@ -217,6 +218,33 @@ async def test_stream_error_has_no_final_response_telemetry(span_exporter):
     assert attrs["error.type"] == "RuntimeError"
     assert "gen_ai.response.model" not in attrs
     assert "gen_ai.usage.input_tokens" not in attrs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "end", [LLMResponseValidationError("invalid response"), StopAsyncIteration(), asyncio.CancelledError()]
+)
+async def test_stream_cleanup_failure_preserves_primary_error(end):
+    close_error = RuntimeError("close failed")
+
+    class Stream:
+        aclose = AsyncMock(side_effect=close_error)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise end
+
+    stream = Stream()
+    source = RecordingModel()
+    expected = close_error if isinstance(end, StopAsyncIteration) else end
+    with patch.object(source, "stream_async", return_value=stream):
+        with pytest.raises(type(expected)) as caught:
+            await anext(InstrumentedLLMModel(source).stream_async("question"))
+
+    assert caught.value is expected
+    stream.aclose.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

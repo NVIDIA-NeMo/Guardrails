@@ -17,6 +17,7 @@
 
 import logging
 
+import pytest
 from rich.logging import RichHandler
 
 from nemoguardrails.colang.v2_x.runtime.statemachine import (
@@ -718,6 +719,80 @@ def test_generate_value_with_NLD():
             {
                 "type": "StartGenerateValueAction",
                 "instructions": "Generate a random number",
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "nld_source, instructions",
+    [
+        pytest.param(r'..."Say \"hi\" to {$name}"', 'Say "hi" to Bob', id="escaped-double-quotes"),
+        pytest.param(r"""...'It\'s "fine"'""", 'It\'s "fine"', id="escaped-single-quote"),
+        pytest.param(r'..."Keep {{braces}} and C:\\path"', "Keep {braces} and C:\\path", id="braces-and-backslash"),
+        pytest.param('..."""Say "hi", it\'s {$name}"""', 'Say "hi", it\'s Bob', id="triple-quoted"),
+        pytest.param('..."""Say \\""""', 'Say "', id="triple-quoted-ending-in-escaped-quote"),
+        pytest.param(
+            "...'''First \"line\"\n        it's the second for {$name}'''",
+            'First "line"\n        it\'s the second for Bob',
+            id="multi-line",
+        ),
+    ],
+)
+def test_generate_value_with_NLD_keeps_author_escapes(nld_source, instructions):
+    """NLD instruction literals reach GenerateValueAction with the text the author's literal denotes."""
+
+    content = f"""
+    flow main
+      $name = "Bob"
+      $test = {nld_source}
+      send StartUtteranceBotAction(script="{{$test}}")
+    """
+
+    config = _init_state(content)
+    state = run_to_completion(config, start_main_flow_event)
+    assert is_data_in_events(
+        state.outgoing_events,
+        [
+            {
+                "type": "StartGenerateValueAction",
+                "instructions": instructions,
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "literal, value",
+    [
+        pytest.param(
+            "'''Syntax example: ...\"Pick a\\\n number\"'''",
+            'Syntax example: ..."Pick a number"',
+            id="triple-quoted-with-line-continuation",
+        ),
+        pytest.param(
+            "'''Syntax example: ...\"Pick a number\"'''", 'Syntax example: ..."Pick a number"', id="triple-quoted"
+        ),
+        pytest.param("\"Loading... 'please wait'\"", "Loading... 'please wait'", id="double-quoted"),
+    ],
+)
+def test_ellipsis_inside_string_literal_is_not_an_NLD_instruction(literal, value):
+    """An assignment whose `...` is inside a string literal assigns the literal's value instead of generating one."""
+
+    content = f"""
+    flow main
+      $test = {literal}
+      send StartUtteranceBotAction(script=$test)
+    """
+
+    config = _init_state(content)
+    state = run_to_completion(config, start_main_flow_event)
+    assert is_data_in_events(
+        state.outgoing_events,
+        [
+            {
+                "type": "StartUtteranceBotAction",
+                "script": value,
             }
         ],
     )

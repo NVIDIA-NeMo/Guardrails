@@ -33,7 +33,6 @@ from nemoguardrails.guardrails.compiled_rail import (
     unservable_reason,
 )
 from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
-from nemoguardrails.guardrails.model_engine import ModelEngine
 from nemoguardrails.manifests import (
     RailDirection,
     all_rail_manifests,
@@ -301,6 +300,22 @@ POLICYAI_OUTPUT = RailSpec(
     flow="policyai moderation on output",
     direction="output",
     action="call_policyai_api",
+)
+
+DECISION_MODEL_INPUT = RailSpec(
+    name="decision_model_input",
+    flow="decision model check input $rule=jailbreak $model=decider",
+    model_type="decider",
+    direction="input",
+    action="decision_model_check",
+)
+
+DECISION_MODEL_OUTPUT = RailSpec(
+    name="decision_model_output",
+    flow="decision model check output $rule=jailbreak $model=decider",
+    model_type="decider",
+    direction="output",
+    action="decision_model_check",
 )
 
 REGEX_INPUT = RailSpec(
@@ -791,6 +806,34 @@ ZSCALER_AIGUARD_OUTPUT = RailSpec(
     flow="zscaler aiguard moderation on output",
     direction="output",
     action="call_zscaler_aiguard_api",
+)
+
+HIDDENLAYER_INPUT = RailSpec(
+    name="hiddenlayer_input",
+    flow="hiddenlayer check input",
+    direction="input",
+    action="hiddenlayer_evaluate",
+)
+
+HIDDENLAYER_OUTPUT = RailSpec(
+    name="hiddenlayer_output",
+    flow="hiddenlayer check output",
+    direction="output",
+    action="hiddenlayer_evaluate",
+)
+
+HIDDENLAYER_TOOL_CALL = RailSpec(
+    name="hiddenlayer_tool_call",
+    flow="hiddenlayer check tool call",
+    direction="tool_call",
+    action="hiddenlayer_evaluate_tool_call",
+)
+
+HIDDENLAYER_TOOL_RESULT = RailSpec(
+    name="hiddenlayer_tool_result",
+    flow="hiddenlayer check tool result",
+    direction="tool_result",
+    action="hiddenlayer_evaluate_tool_result",
 )
 
 ACTIVEFENCE_INPUT = RailSpec(
@@ -1307,7 +1350,33 @@ def _policyai_outcome(metadata: dict[str, Any]) -> RailOutcome:
     return RailOutcome.allow(reason=reason, metadata=metadata)
 
 
+def _decision_model_outcome(source: str, *, blocked: bool) -> RailOutcome:
+    metadata = {"source": source, "rule": "jailbreak", "score": 0.9 if blocked else 0.1, "threshold": 0.5}
+    if blocked:
+        return RailOutcome.block(reason="Decision model flagged: jailbreak", metadata=metadata)
+    return RailOutcome.allow(metadata=metadata)
+
+
 FIXTURES = [
+    *[
+        _case(
+            f"embedding_topic_{direction}_{decision.value}",
+            RailSpec(
+                name=f"embedding_topic_{direction}",
+                flow=f"embedding topic check {direction} $policy=default",
+                direction=direction,
+                action="embedding_topic_check",
+            ),
+            outcome,
+            observable,
+            decision,
+        )
+        for direction in ("input", "output")
+        for outcome, observable, decision in (
+            (RailOutcome.allow(), ObservableOutcome.ALLOW, FlowDecision.ALLOW),
+            (RailOutcome.block(), ObservableOutcome.REFUSAL, FlowDecision.BLOCK),
+        )
+    ],
     _case(
         "self_check_output_allows_outcome_allow",
         SELF_CHECK_OUTPUT,
@@ -1532,6 +1601,50 @@ FIXTURES = [
         "policyai_output_blocks_outcome_block_exception",
         POLICYAI_OUTPUT,
         _policyai_outcome(POLICYAI_UNSAFE_OUTCOME_KWARGS),
+        ObservableOutcome.EXCEPTION,
+        FlowDecision.BLOCK,
+        enable_rails_exceptions=True,
+    ),
+    _case(
+        "decision_model_input_allows_outcome_allow",
+        DECISION_MODEL_INPUT,
+        _decision_model_outcome("input", blocked=False),
+        ObservableOutcome.ALLOW,
+        FlowDecision.ALLOW,
+    ),
+    _case(
+        "decision_model_input_blocks_outcome_block",
+        DECISION_MODEL_INPUT,
+        _decision_model_outcome("input", blocked=True),
+        ObservableOutcome.REFUSAL,
+        FlowDecision.BLOCK,
+    ),
+    _case(
+        "decision_model_input_blocks_outcome_block_exception",
+        DECISION_MODEL_INPUT,
+        _decision_model_outcome("input", blocked=True),
+        ObservableOutcome.EXCEPTION,
+        FlowDecision.BLOCK,
+        enable_rails_exceptions=True,
+    ),
+    _case(
+        "decision_model_output_allows_outcome_allow",
+        DECISION_MODEL_OUTPUT,
+        _decision_model_outcome("output", blocked=False),
+        ObservableOutcome.ALLOW,
+        FlowDecision.ALLOW,
+    ),
+    _case(
+        "decision_model_output_blocks_outcome_block",
+        DECISION_MODEL_OUTPUT,
+        _decision_model_outcome("output", blocked=True),
+        ObservableOutcome.REFUSAL,
+        FlowDecision.BLOCK,
+    ),
+    _case(
+        "decision_model_output_blocks_outcome_block_exception",
+        DECISION_MODEL_OUTPUT,
+        _decision_model_outcome("output", blocked=True),
         ObservableOutcome.EXCEPTION,
         FlowDecision.BLOCK,
         enable_rails_exceptions=True,
@@ -2315,6 +2428,25 @@ FIXTURES = [
         block_observable=ObservableOutcome.ANSWER_UNKNOWN,
         include_exception_case=True,
     ),
+    *_rail_outcome_cases(
+        HIDDENLAYER_INPUT,
+        allow_return=RailOutcome.allow(metadata={"action": "NONE"}),
+        block_return=RailOutcome.block(metadata={"action": "BLOCK"}),
+        include_exception_case=True,
+    ),
+    *_output_var_transform_cases(
+        HIDDENLAYER_INPUT,
+        output_var="user_message",
+        original_value=USER_INPUT,
+        transformed_value="hiddenlayer redacted input",
+    ),
+    *_rail_outcome_cases(
+        HIDDENLAYER_OUTPUT,
+        allow_return=RailOutcome.allow(metadata={"action": "NONE"}),
+        block_return=RailOutcome.block(metadata={"action": "BLOCK"}),
+        include_exception_case=True,
+    ),
+    *_output_transform_cases(HIDDENLAYER_OUTPUT),
     _case(
         "activefence_input_allows_at_simple_threshold",
         ACTIVEFENCE_INPUT,
@@ -2634,9 +2766,19 @@ FIXTURES = [
 ]
 
 
+_DECIDER_MODEL = {
+    "type": "decider",
+    "engine": "system_one",
+    "model": "placeholder",
+    "parameters": {"base_url": "https://decision-model.example"},
+}
+
+
 def _build_config(spec: RailSpec, *, enable_rails_exceptions: bool) -> dict[str, Any]:
     models = []
-    if spec.model_type:
+    if spec.model_type == "decider":
+        models.append(_DECIDER_MODEL)
+    elif spec.model_type:
         models.append({"type": spec.model_type, "engine": "openai", "model": "placeholder"})
 
     if spec.direction == "tool_call":
@@ -2940,12 +3082,12 @@ _SURFACE_DIRECTIONS = {
 }
 
 # IORails always has a main model, and compiles a rail whose manifest names a model type only
-# when the config declares it. Supplying the four types the enabled tier binds keeps this table
+# when the config declares it. Supplying the types the enabled tier binds keeps this table
 # about the flow gate; _reject_unconfigured_models is covered in test_compiled_rail.py.
 _IORAILS_MODELS = [
     {"type": model_type, "engine": "openai", "model": "placeholder"}
     for model_type in ("main", "content_safety", "topic_control", "llama_guard")
-]
+] + [_DECIDER_MODEL]
 
 
 def _iorails_config(spec: RailSpec, *, enable_rails_exceptions: bool) -> dict[str, Any]:
@@ -3038,6 +3180,16 @@ IORAILS_ONLY_FIXTURES = [
         allow_return=RailOutcome.allow(metadata={"source": "tool_result"}),
         block_return=RailOutcome.block(metadata={"source": "tool_result", "matched_expressions": ["true"]}),
     ),
+    *_rail_outcome_cases(
+        HIDDENLAYER_TOOL_CALL,
+        allow_return=RailOutcome.allow(metadata={"action": "NONE"}),
+        block_return=RailOutcome.block(metadata={"action": "BLOCK"}),
+    ),
+    *_rail_outcome_cases(
+        HIDDENLAYER_TOOL_RESULT,
+        allow_return=RailOutcome.allow(metadata={"action": "NONE"}),
+        block_return=RailOutcome.block(metadata={"action": "BLOCK"}),
+    ),
 ]
 
 IORAILS_FIXTURES = [case for case in FIXTURES if _is_iorails_enabled(case.spec)] + IORAILS_ONLY_FIXTURES
@@ -3079,24 +3231,24 @@ async def _run_flow_iorails(case: FlowEquivalenceCase) -> "_IORailsRun":
     ):
         iorails = IORails(RailsConfig.from_content(config=config))
         async with iorails:
-            for engine in iorails.engine_registry._engines.values():
-                if isinstance(engine, ModelEngine):
-                    if case.spec.direction == "tool_call":
-                        engine.chat_completion = AsyncMock(
-                            return_value=LLMResponse(
-                                content="",
-                                tool_calls=[
-                                    ToolCall(
-                                        id=PROBE_TOOL_CALL_ID,
-                                        type="function",
-                                        function=ToolCallFunction(name=PROBE_TOOL_NAME, arguments={}),
-                                    )
-                                ],
-                            )
+            for instrumented in iorails.engine_registry.llms.values():
+                engine = instrumented.wrapped_model
+                if case.spec.direction == "tool_call":
+                    engine.generate_async = AsyncMock(
+                        return_value=LLMResponse(
+                            content="",
+                            tool_calls=[
+                                ToolCall(
+                                    id=PROBE_TOOL_CALL_ID,
+                                    type="function",
+                                    function=ToolCallFunction(name=PROBE_TOOL_NAME, arguments={}),
+                                )
+                            ],
                         )
-                    else:
-                        engine.chat_completion = AsyncMock(return_value=LLMResponse(content=NORMAL_OUTPUT))
-            main_engine = iorails.engine_registry._engines["main"]
+                    )
+                else:
+                    engine.generate_async = AsyncMock(return_value=LLMResponse(content=NORMAL_OUTPUT))
+            main_engine = iorails.engine_registry.llms["main"].wrapped_model
             if case.spec.direction == "tool_result":
                 messages = [
                     {"role": "user", "content": USER_INPUT},
@@ -3140,12 +3292,12 @@ class _IORailsRun:
 
 def _user_message_given_to(engine: Any) -> str:
     """The user text the main model read, or the request's own when it was never called."""
-    call = engine.chat_completion.call_args
+    call = engine.generate_async.call_args
     if call is None:
         return USER_INPUT
     messages = call.args[0]
-    user_turns = [message for message in messages if message.get("role") == "user"]
-    return user_turns[-1]["content"] if user_turns else USER_INPUT
+    user_turns = [message for message in messages if message.role.value == "user"]
+    return user_turns[-1].content if user_turns else USER_INPUT
 
 
 def _iorails_decision(run: _IORailsRun) -> FlowDecision:
@@ -3163,13 +3315,19 @@ def _iorails_decision(run: _IORailsRun) -> FlowDecision:
 
 
 def test_every_enabled_surface_has_an_iorails_case():
-    """The enabled tier and the surfaces this table drives through IORails match exactly."""
+    """The enabled tier matches the flow-gate and real public-check case inventories."""
+    from tests.test_embedding_topic_detector import TOOL_SURFACES
+
     enabled = {
         (direction.value, name)
         for (direction, name) in default_rail_catalog().surfaces()
         if direction is not RailDirection.RETRIEVAL and unservable_reason(name, direction) is None
     }
     covered = {(case.spec.direction, normalize_configured_surface_name(case.spec.flow)) for case in IORAILS_FIXTURES}
+    # These parameterized cases exercise real actions through check_async without stubbing verdicts.
+    covered.update(
+        (direction.value, normalize_configured_surface_name(flow)) for direction, flow in TOOL_SURFACES.items()
+    )
 
     assert enabled == covered, (
         f"enabled surfaces without an IORails case: {sorted(enabled - covered)}; "
@@ -3198,7 +3356,7 @@ def test_enable_rails_exceptions_is_honoured_only_by_llmrails():
     """A blocked rail raises an exception turn on LLMRails and returns the refusal on IORails."""
     # The flag is implemented entirely in each rail's Colang flow, which branches on
     # $config.enable_rails_exceptions to `create event <Rail>Exception`. IORails runs no Colang
-    # runtime, so it has nothing to raise and no per-rail event name to raise it under; 36 of
+    # runtime, so it has nothing to raise and no per-rail event name to raise it under; 38 of
     # the enabled cases carry the flag and diverge this way. The decision agrees on both engines
     # -- only the shape of the block differs -- so this is pinned here rather than left to the
     # table above, where a decision-level assertion would pass without recording it.

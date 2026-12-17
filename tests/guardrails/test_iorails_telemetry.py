@@ -29,7 +29,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 
-from nemoguardrails.exceptions import StreamingCapacityExceededError
+from nemoguardrails.exceptions import LLMConnectionError, LLMServerError, StreamingCapacityExceededError
 from nemoguardrails.guardrails import telemetry
 from nemoguardrails.guardrails.guardrails_types import REQUEST_ID_HEX_CHARS, RailResult, get_request_id
 from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails
@@ -381,21 +381,21 @@ UNSAFE_INPUT_JSON = json.dumps({"User Safety": "unsafe", "Safety Categories": "S
 
 
 def _stub_deep_pipeline(iorails, main_llm_response="Hello", input_safe=True):
-    """Mock ModelEngine.chat_completion so the whole chain runs, spans and all, without HTTP."""
-    from nemoguardrails.guardrails.model_engine import ModelEngine
+    """Mock OpenAIChatModel.generate_async so the whole chain runs, spans and all, without HTTP."""
+    from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 
     input_json = SAFE_INPUT_JSON if input_safe else UNSAFE_INPUT_JSON
-    for name, engine in iorails.engine_registry._engines.items():
-        if isinstance(engine, ModelEngine):
+    for name, engine in iorails.engine_registry.llms.items():
+        if isinstance(engine, InstrumentedLLMModel):
             if name == "main":
-                engine.chat_completion = AsyncMock(return_value=LLMResponse(content=main_llm_response))
+                engine.wrapped_model.generate_async = AsyncMock(return_value=LLMResponse(content=main_llm_response))
             elif name == "content_safety":
                 # Content safety output parser needs Response Safety field
-                engine.chat_completion = AsyncMock(
+                engine.wrapped_model.generate_async = AsyncMock(
                     return_value=LLMResponse(content=SAFE_OUTPUT_JSON if input_safe else input_json)
                 )
             else:
-                engine.chat_completion = AsyncMock(return_value=LLMResponse(content=input_json))
+                engine.wrapped_model.generate_async = AsyncMock(return_value=LLMResponse(content=input_json))
 
 
 class TestSpanHierarchy:
@@ -506,15 +506,15 @@ class TestSpanHierarchy:
     @pytest.mark.asyncio
     async def test_action_span_records_engine_error(self, iorails_tracing, exporter):
         """When the engine raises, the action span must record it (not swallow it)."""
-        from nemoguardrails.guardrails.model_engine import ModelEngine
+        from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 
         # CompiledRail catches and converts to a blocking outcome, but the action span
         # must still reflect the error.
-        for name, engine in iorails_tracing.engine_registry._engines.items():
-            if isinstance(engine, ModelEngine) and name == "content_safety":
-                engine.chat_completion = AsyncMock(side_effect=RuntimeError("LLM down"))
-            elif isinstance(engine, ModelEngine):
-                engine.chat_completion = AsyncMock(return_value=LLMResponse(content=SAFE_INPUT_JSON))
+        for name, engine in iorails_tracing.engine_registry.llms.items():
+            if isinstance(engine, InstrumentedLLMModel) and name == "content_safety":
+                engine.wrapped_model.generate_async = AsyncMock(side_effect=RuntimeError("LLM down"))
+            elif isinstance(engine, InstrumentedLLMModel):
+                engine.wrapped_model.generate_async = AsyncMock(return_value=LLMResponse(content=SAFE_INPUT_JSON))
 
         result = await iorails_tracing.generate_async(messages=[{"role": "user", "content": "hi"}])
         # The rail broke rather than fired, so the caller is told so; the span still carries the error.
@@ -664,7 +664,7 @@ class TestSpanHierarchy:
         """Regression: with a working TracerProvider wired to an exporter but
         ``config.tracing.enabled=False``, no child spans must leak through.
 
-        Previously ``EngineRegistry``/``RailsManager``/``RailAction`` called
+        Previously the legacy registry, manager, and action layers called
         ``get_tracer()`` directly, which would return a real tracer whenever
         the host app had a global provider — producing orphaned rail/action/LLM
         spans with no parent ``guardrails.request`` span.  Threading the tracer
@@ -722,20 +722,20 @@ def _make_output_streaming_tracing_config(*, stream_first=True):
     return base
 
 
-async def _mock_chunks_stream(model_type, messages, **kwargs):
+async def _mock_chunks_stream(messages, **kwargs):
     """stream_model_call-level mock yielding three LLMResponseChunk objects."""
     for text in ["Hello", " ", "world"]:
         yield LLMResponseChunk(delta_content=text)
 
 
 async def _engine_default_stream(messages, **kwargs):
-    """ModelEngine.stream_chat_completion-level mock for the main LLM."""
+    """OpenAIChatModel.stream_async-level mock for the main LLM."""
     for text in ["Hello", " from", " the", " stream"]:
         yield LLMResponseChunk(delta_content=text)
 
 
 async def _engine_failing_stream(messages, **kwargs):
-    """ModelEngine.stream_chat_completion-level mock that raises mid-stream."""
+    """OpenAIChatModel.stream_async-level mock that raises mid-stream."""
     yield LLMResponseChunk(delta_content="Hello")
     raise RuntimeError("stream broke")
 
@@ -747,22 +747,22 @@ def _stub_deep_streaming_pipeline(iorails, main_stream=None, input_safe=True):
     the main engine uses ``stream_chat_completion`` so the LLM span in
     ``stream_model_call`` sees the real wrapper code.
     """
-    from nemoguardrails.guardrails.model_engine import ModelEngine
+    from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 
     if main_stream is None:
         main_stream = _engine_default_stream
 
     input_json = SAFE_INPUT_JSON if input_safe else UNSAFE_INPUT_JSON
-    for name, engine in iorails.engine_registry._engines.items():
-        if isinstance(engine, ModelEngine):
+    for name, engine in iorails.engine_registry.llms.items():
+        if isinstance(engine, InstrumentedLLMModel):
             if name == "main":
-                engine.stream_chat_completion = main_stream
+                engine.wrapped_model.stream_async = main_stream
             elif name == "content_safety":
-                engine.chat_completion = AsyncMock(
+                engine.wrapped_model.generate_async = AsyncMock(
                     return_value=LLMResponse(content=SAFE_OUTPUT_JSON if input_safe else input_json)
                 )
             else:
-                engine.chat_completion = AsyncMock(return_value=LLMResponse(content=input_json))
+                engine.wrapped_model.generate_async = AsyncMock(return_value=LLMResponse(content=input_json))
 
 
 @pytest_asyncio.fixture
@@ -803,7 +803,7 @@ class TestStreamAsyncSpanHierarchy:
     async def test_creates_request_span(self, iorails_streaming_input_only_tracing, exporter):
         iorails = iorails_streaming_input_only_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         chunks = [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
         assert chunks == ["Hello", " ", "world"]
@@ -871,7 +871,7 @@ class TestStreamAsyncSpanHierarchy:
 
         request_span = next(s for s in spans if s.name == "guardrails.request")
         assert request_span.status.status_code == StatusCode.ERROR
-        assert request_span.attributes["error.type"] == "RuntimeError"
+        assert request_span.attributes["error.type"] == "LLMCallException"
 
         main_llm_span = next(
             s
@@ -927,7 +927,7 @@ class TestStreamAsyncSpanHierarchy:
         """With tracing off, streaming produces zero spans but still works."""
         iorails = iorails_streaming_no_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         chunks = [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
         assert chunks == ["Hello", " ", "world"]
@@ -1298,7 +1298,7 @@ class TestStreamAsyncRequestMetrics:
         no errors, stream.active back to 0, no rejections."""
         iorails = iorails_streaming_input_only_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         chunks = [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
         assert chunks == ["Hello", " ", "world"]
@@ -1322,7 +1322,7 @@ class TestStreamAsyncRequestMetrics:
         """
         iorails = iorails_streaming_input_only_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         saturate_stream_semaphore(iorails)
         with pytest.raises(StreamingCapacityExceededError, match="Streaming concurrency limit of 256 reached"):
@@ -1350,7 +1350,7 @@ class TestStreamAsyncRequestMetrics:
         """
         iorails = iorails_streaming_input_only_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         saturate_stream_semaphore(iorails)
         with pytest.raises(StreamingCapacityExceededError, match="Streaming concurrency limit of 256 reached"):
@@ -1371,7 +1371,7 @@ class TestStreamAsyncRequestMetrics:
         """
         iorails = iorails_streaming_input_only_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         iterator = iorails.stream_async([{"role": "user", "content": "hi"}]).__aiter__()
 
@@ -1421,7 +1421,7 @@ class TestStreamAsyncRequestMetrics:
         """
         iorails = iorails_streaming_no_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         saturate_stream_semaphore(iorails)
         with pytest.raises(StreamingCapacityExceededError):
@@ -1448,7 +1448,7 @@ class TestStreamAsyncRequestMetrics:
         points = collect_metric_points(metric_reader)
         assert points["guardrails.requests"][0].value == 1
         assert points["guardrails.requests.errors"][0].value == 1
-        assert points["guardrails.requests.errors"][0].attributes["error.type"] == "RuntimeError"
+        assert points["guardrails.requests.errors"][0].attributes["error.type"] == "LLMCallException"
         assert points["guardrails.request.duration"][0].value == 1
 
     @pytest.mark.asyncio
@@ -1783,7 +1783,7 @@ class TestRequestsActiveAggregate:
         """
         iorails = iorails_streaming_input_only_tracing
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-        iorails.engine_registry.stream_model_call = _mock_chunks_stream
+        iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
         iterator = iorails.stream_async([{"role": "user", "content": "hi"}]).__aiter__()
 
@@ -1825,7 +1825,7 @@ class TestRequestsActiveAggregate:
             async with iorails:
                 iorails._do_generate = _gated_generate(nonstream_gate)
                 iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
-                iorails.engine_registry.stream_model_call = _mock_chunks_stream
+                iorails.engine_registry.llms["main"].wrapped_model.stream_async = _mock_chunks_stream
 
                 # Launch one executing + one queued non-streaming request.
                 nonstream_tasks = [
@@ -1864,14 +1864,14 @@ class TestRequestsActiveAggregate:
 
 def _stub_deep_pipeline_with_usage(iorails):
     """Like ``_stub_deep_pipeline`` but attaches ``UsageInfo`` to every
-    ``LLMResponse`` so the LLM-call metrics emitted by ``EngineRegistry.model_call``
+    ``LLMResponse`` so the LLM-call metrics emitted by ``ModelRuntime.model_call``
     have something to record.
 
     The token counts are arbitrary and chosen to be distinct per model so
     tests asserting "metric fired for this model" can also check the
     recorded sum is the expected value (catching a label-shuffle bug).
     """
-    from nemoguardrails.guardrails.model_engine import ModelEngine
+    from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
 
     # (model_name → (input_tokens, output_tokens, response_content))
     per_model = {
@@ -1880,10 +1880,10 @@ def _stub_deep_pipeline_with_usage(iorails):
         "topic_control": (30, 5, SAFE_INPUT_JSON),
     }
 
-    for name, engine in iorails.engine_registry._engines.items():
-        if isinstance(engine, ModelEngine):
+    for name, engine in iorails.engine_registry.llms.items():
+        if isinstance(engine, InstrumentedLLMModel):
             input_tokens, output_tokens, content = per_model.get(name, (10, 10, SAFE_INPUT_JSON))
-            engine.chat_completion = AsyncMock(
+            engine.wrapped_model.generate_async = AsyncMock(
                 return_value=LLMResponse(
                     content=content,
                     usage=UsageInfo(
@@ -1897,11 +1897,11 @@ def _stub_deep_pipeline_with_usage(iorails):
 
 class TestGenerateAsyncLLMMetrics:
     """End-to-end coverage for the OTEL GenAI client metrics emitted from
-    ``EngineRegistry.model_call`` during a real ``IORails.generate_async``
+    ``ModelRuntime.model_call`` during a real ``IORails.generate_async``
     invocation.
 
-    Mocks at the ModelEngine layer (not the EngineRegistry layer) so the
-    full RailsManager → RailAction → EngineRegistry → metric-emission
+    Mocks at the shared model layer (not the ModelRuntime layer) so the
+    full RailsManager → RailAction → ModelRuntime → metric-emission
     chain executes.  A safe end-to-end call drives multiple LLM calls
     (input rails: content_safety + topic_control; main generation;
     output rails: content_safety) — token + duration metrics fire for
@@ -1913,7 +1913,7 @@ class TestGenerateAsyncLLMMetrics:
         """Safe end-to-end → token usage and duration metrics emit for
         every distinct model the rails invoke.  Verifies the
         ``metrics_enabled=True`` flag plumbs from IORails through
-        EngineRegistry to the per-call emission helpers.
+        ModelRuntime to the per-call emission helpers.
         """
         _stub_deep_pipeline_with_usage(iorails_tracing)
 
@@ -2154,7 +2154,7 @@ class TestContentCaptureLegacyFormat:
         iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.allow())
         # Mock at the engine level (not engine_registry.model_call) so the real
         # model_call wrapper runs, creating the LLM CLIENT span + capturing content.
-        iorails.engine_registry._engines["main"].chat_completion = AsyncMock(
+        iorails.engine_registry.llms["main"].wrapped_model.generate_async = AsyncMock(
             return_value=LLMResponse(content="raw model answer")
         )
         iorails.rails_manager.is_output_safe = AsyncMock(return_value=RailResult.block(reason="unsafe response"))
@@ -2448,3 +2448,139 @@ class TestStreamingContentCaptureJsonFormat:
         span = _main_llm_span(exporter.get_finished_spans())
         outputs = json.loads(span.attributes[GenAIAttributes.GEN_AI_OUTPUT_MESSAGES])
         assert outputs[0]["parts"][0]["content"] == delivered
+
+
+def _make_speculative_streaming_tracing_config():
+    """Input-only streaming + tracing + metrics, with speculation enabled."""
+    cfg = copy.deepcopy(_INPUT_ONLY_STREAMING_TRACING_CONFIG)
+    cfg["rails"]["input"] = {**cfg["rails"]["input"], "speculative_generation": True}
+    return cfg
+
+
+@pytest_asyncio.fixture
+async def iorails_speculative_streaming_tracing(tracer_from_provider):
+    """Speculative streaming (input rails only) + tracing + metrics enabled."""
+    with patch.object(telemetry, "_tracer", tracer_from_provider):
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
+            config = RailsConfig.from_content(config=_make_speculative_streaming_tracing_config())
+            iorails = IORails(config)
+        async with iorails:
+            yield iorails
+
+
+@pytest_asyncio.fixture
+async def iorails_speculative_streaming_small_buffer_tracing(tracer_from_provider):
+    """Speculative streaming with a 2-chunk release buffer + tracing + metrics enabled."""
+    cfg = _make_speculative_streaming_tracing_config()
+    cfg["rails"]["input"]["speculative_max_buffered_chunks"] = 2
+    with patch.object(telemetry, "_tracer", tracer_from_provider):
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "test-key"}):
+            iorails = IORails(RailsConfig.from_content(config=cfg))
+        async with iorails:
+            yield iorails
+
+
+class TestSpeculativeStreamingRailErrorTelemetry:
+    """Speculative streaming counts rail failures as it does without speculation."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
+    async def test_rail_exception_emits_errors_counter_not_blocked(
+        self, iorails_speculative_streaming_tracing, metric_reader, failing_rail
+    ):
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        setattr(iorails.rails_manager, failing_rail, AsyncMock(side_effect=RuntimeError("rail down")))
+
+        chunks = [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+        assert any(json.loads(c)["error"]["type"] == "generation_error" for c in chunks if c.startswith('{"error"'))
+
+        points = collect_metric_points(metric_reader)
+        assert points["guardrails.requests.errors"][0].value == 1
+        assert points["guardrails.requests.errors"][0].attributes["error.type"] == "RuntimeError"
+        # The finding itself: a rail outage must never be counted as a block.
+        assert "guardrails.requests.blocked" not in points
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_rail", ["is_input_safe", "are_tool_results_safe"])
+    async def test_rail_exception_marks_request_span_error(
+        self, iorails_speculative_streaming_tracing, exporter, failing_rail
+    ):
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        setattr(iorails.rails_manager, failing_rail, AsyncMock(side_effect=RuntimeError("rail down")))
+
+        [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        span = _request_span(exporter.get_finished_spans())
+        assert span.status.status_code == StatusCode.ERROR
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "make_exc, counted, not_counted",
+        [
+            (
+                lambda: LLMConnectionError(0, "Connection refused"),
+                "guardrails.requests.blocked",
+                "guardrails.requests.errors",
+            ),
+            (
+                lambda: LLMServerError(503, "upstream down"),
+                "guardrails.requests.errors",
+                "guardrails.requests.blocked",
+            ),
+        ],
+        ids=["fails-closed", "http-status"],
+    )
+    async def test_rail_model_failure_counts_as_without_speculation(
+        self, iorails_speculative_streaming_tracing, metric_reader, make_exc, counted, not_counted
+    ):
+        """A rail that fails closed counts as a block, and an HTTP error status from its model counts as an error."""
+        from nemoguardrails.llm.models.instrumented import InstrumentedLLMModel
+
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        for name, engine in iorails.engine_registry.llms.items():
+            if isinstance(engine, InstrumentedLLMModel) and name != "main":
+                engine.wrapped_model.generate_async = AsyncMock(side_effect=make_exc())
+
+        [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        points = collect_metric_points(metric_reader)
+        assert points[counted][0].value == 1
+        assert not_counted not in points
+
+    @pytest.mark.asyncio
+    async def test_buffer_overflow_counts_as_an_error(
+        self, iorails_speculative_streaming_small_buffer_tracing, metric_reader
+    ):
+        """A release-buffer overflow counts as an error of its own type, not a block."""
+        iorails = iorails_speculative_streaming_small_buffer_tracing
+        _stub_deep_streaming_pipeline(iorails)
+
+        async def _input_never_decides(messages, *, enabled=True):
+            await asyncio.Event().wait()
+
+        iorails.rails_manager.is_input_safe = _input_never_decides
+
+        async def _drain():
+            return [c async for c in iorails.stream_async([{"role": "user", "content": "hi"}])]
+
+        await asyncio.wait_for(_drain(), timeout=3.0)
+
+        points = collect_metric_points(metric_reader)
+        assert points["guardrails.requests.errors"][0].attributes["error.type"] == "SpeculationBufferOverflowError"
+        assert "guardrails.requests.blocked" not in points
+
+    @pytest.mark.asyncio
+    async def test_rail_block_still_counts_as_blocked(self, iorails_speculative_streaming_tracing, metric_reader):
+        """The complement: a genuine refusal keeps the blocked counter."""
+        iorails = iorails_speculative_streaming_tracing
+        _stub_deep_streaming_pipeline(iorails)
+        iorails.rails_manager.is_input_safe = AsyncMock(return_value=RailResult.block(reason="unsafe"))
+
+        [c async for c in iorails.stream_async([{"role": "user", "content": "bad"}])]
+
+        points = collect_metric_points(metric_reader)
+        assert points["guardrails.requests.blocked"][0].value == 1
+        assert "guardrails.requests.errors" not in points

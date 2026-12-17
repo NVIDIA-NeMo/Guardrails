@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 import time
 import warnings
 from collections.abc import AsyncIterator, Mapping
@@ -34,6 +35,8 @@ from nemoguardrails.tracing.constants import (
     record_token_usage,
 )
 from nemoguardrails.types import ChatMessage, LLMModel, LLMResponse, LLMResponseChunk, UsageInfo
+
+log = logging.getLogger(__name__)
 
 
 class InstrumentedLLMModel:
@@ -97,6 +100,11 @@ class InstrumentedLLMModel:
     def wrapped_model(self) -> LLMModel:
         """Return the underlying model for direct access or re-instrumentation."""
         return self._model
+
+    @property
+    def default_parameters(self) -> Mapping[str, Any]:
+        """Optional generation defaults used by tool admission and instrumentation."""
+        return getattr(self._model, "default_parameters", {})
 
     def _request_params(self, stop: Optional[list[str]], kwargs: dict[str, Any]) -> dict[str, Any]:
         params = {**self._default_request_params, **kwargs}
@@ -176,6 +184,7 @@ class InstrumentedLLMModel:
                 if self._metrics_enabled
                 else nullcontext()
             )
+            interrupted = False
             try:
                 with duration:
                     started_at = time.monotonic() if self._metrics_enabled else 0.0
@@ -209,10 +218,18 @@ class InstrumentedLLMModel:
                         if self._content_capture_enabled and chunk.delta_content:
                             content_parts.append(chunk.delta_content)
                         yield chunk
+            except BaseException:
+                interrupted = True
+                raise
             finally:
                 close = getattr(stream, "aclose", None)
                 if close is not None:
-                    await close()
+                    try:
+                        await close()
+                    except Exception as exc:
+                        if not interrupted:
+                            raise
+                        log.warning("Closing an interrupted model stream failed (%s)", type(exc).__name__)
             set_llm_response_attributes(
                 span,
                 model=captured_model,

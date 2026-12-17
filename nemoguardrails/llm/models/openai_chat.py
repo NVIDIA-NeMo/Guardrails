@@ -14,9 +14,12 @@
 # limitations under the License.
 
 import json
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any, AsyncIterator, Dict, List, Optional, Union
 
 from nemoguardrails.exceptions import LLMClientError, LLMResponseValidationError
+from nemoguardrails.llm._openai_tools import _tool_call_to_openai_dict
 from nemoguardrails.llm.clients.base import HTTPResponse
 from nemoguardrails.llm.clients.openai_compatible import OpenAICompatibleClient
 from nemoguardrails.llm.openai_reasoning import apply_openai_reasoning_overrides, is_openai_reasoning_model
@@ -75,6 +78,11 @@ class OpenAIChatModel:
     def provider_url(self) -> Optional[str]:
         return self._client.provider_url
 
+    @property
+    def default_parameters(self) -> Mapping[str, Any]:
+        """Read-only view of generation defaults used when validating offered tools."""
+        return MappingProxyType(self._default_kwargs)
+
     def _enrich(self, exc: LLMClientError) -> LLMClientError:
         exc.provider_name = self._provider_name
         exc.model_name = self._model
@@ -96,11 +104,8 @@ class OpenAIChatModel:
         for msg in prompt:
             d = msg.to_dict()
             d.pop("provider_metadata", None)
-            if "tool_calls" in d:
-                for tc in d["tool_calls"]:
-                    func = tc.get("function", {})
-                    if isinstance(func.get("arguments"), dict):
-                        func["arguments"] = json.dumps(func["arguments"])
+            if msg.tool_calls is not None:
+                d["tool_calls"] = [_tool_call_to_openai_dict(tc) for tc in msg.tool_calls]
             result.append(d)
         return result
 
@@ -130,6 +135,9 @@ class OpenAIChatModel:
         params = self._prepare_params(stop, kwargs)
 
         tool_call_acc: Dict[int, Dict[str, Any]] = {}
+        last_model = None
+        last_request_id = None
+        provider_metadata: Dict[str, Any] = {}
 
         gen = self._client.stream_chat_completion(self._model, messages, **params)
         try:
@@ -175,12 +183,26 @@ class OpenAIChatModel:
                 if chunk is None:
                     continue
 
+                last_model = chunk.model or last_model
+                last_request_id = chunk.request_id or last_request_id
+                provider_metadata.update(chunk.provider_metadata or {})
                 chunk.tool_call_deltas = tool_call_deltas or None
-                if chunk.finish_reason in ("tool_calls", "stop") and tool_call_acc:
+                if chunk.finish_reason and tool_call_acc:
                     chunk.delta_tool_calls = self._finalize_tool_calls(tool_call_acc)
                     tool_call_acc.clear()
 
                 yield chunk
+
+            # A provider may omit the finish frame. Validate accumulated arguments
+            # at EOF too, so incomplete calls cannot silently evade tool rails.
+            if tool_call_acc:
+                yield LLMResponseChunk(
+                    model=last_model,
+                    finish_reason="tool_calls",
+                    request_id=last_request_id,
+                    delta_tool_calls=self._finalize_tool_calls(tool_call_acc),
+                    provider_metadata=provider_metadata or None,
+                )
         except LLMClientError as exc:
             raise self._enrich(exc)
         finally:
@@ -339,11 +361,15 @@ class OpenAIChatModel:
     @staticmethod
     def _parse_tool_call(tc: Dict[str, Any]) -> ToolCall:
         func = tc.get("function", {})
+        tool_type = tc.get("type", "function")
+        name = func.get("name", "")
+        if tool_type == "function" and (not isinstance(name, str) or not name.strip()):
+            raise LLMResponseValidationError("Tool call must include a function name")
         return ToolCall(
             id=tc.get("id", ""),
-            type=tc.get("type", "function"),
+            type=tool_type,
             function=ToolCallFunction(
-                name=func.get("name", ""),
+                name=name,
                 arguments=OpenAIChatModel._parse_tool_arguments(func.get("arguments", "")),
             ),
         )

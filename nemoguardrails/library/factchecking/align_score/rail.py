@@ -32,10 +32,6 @@ ALIGNSCORE_CHECK_FACTS = ActionRef(
     name="alignscore_check_facts",
     target="nemoguardrails.library.factchecking.align_score.actions:alignscore_check_facts",
 )
-ALIGNSCORE_REQUEST = ActionRef(
-    name="alignscore request",
-    target="nemoguardrails.library.factchecking.align_score.request:alignscore_request",
-)
 
 RAIL = RailManifest(
     name="factchecking.align_score",
@@ -49,7 +45,7 @@ RAIL = RailManifest(
     ),
     spec=RailSpec(
         flows=RailFlows(flow_names=("alignscore check facts",)),
-        actions=RailActions(refs=(ALIGNSCORE_CHECK_FACTS, ALIGNSCORE_REQUEST)),
+        actions=RailActions(refs=(ALIGNSCORE_CHECK_FACTS,)),
         surfaces=(
             RailSurface(
                 name="alignscore check facts",
