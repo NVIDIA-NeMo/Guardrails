@@ -47,9 +47,9 @@ The `IORAILS_MAX_QUEUE`, `IORAILS_MAX_WORKERS`, and `IORAILS_MAX_STREAMS` enviro
 
 | Metric | Instrument | Unit | Description |
 | --- | --- | --- | --- |
-| `guardrails.nonstream.queued` | ObservableGauge | `1` | Requests buffered in the admission queue, not yet picked up by a worker. |
+| `guardrails.nonstream.queued` | ObservableGauge | `1` | Requests buffered in the admission queue, not yet picked up by a worker. A request counts here until a worker takes it, even when a worker is idle, so during a burst the gauge can briefly exceed `IORAILS_MAX_QUEUE`, up to `IORAILS_MAX_WORKERS` plus `IORAILS_MAX_QUEUE`, even when `IORAILS_MAX_QUEUE` is `0`. |
 | `guardrails.nonstream.active` | ObservableGauge | `1` | Requests currently executing on a worker. |
-| `guardrails.nonstream.rejections` | Counter | `1` | Submissions rejected with `NonStreamingWorkQueueFullError` because the admission queue exceeded its depth limit. |
+| `guardrails.nonstream.rejections` | Counter | `1` | Submissions rejected with `NonStreamingWorkQueueFullError` because every worker was busy and the queue was full. |
 
 `queued` and `active` are read live at collection time, so dashboards always show the current state.
 After `IORails.stop()` is called, both gauges return no observations rather than stale values.

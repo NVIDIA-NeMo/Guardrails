@@ -158,9 +158,11 @@ def _limit_from_env(env_var: str, default: int, *, minimum: int) -> int:
     try:
         value = int(raw_value)
     except ValueError:
-        raise ConfigurationError(f"{env_var} must be an integer of at least {minimum}, got {raw_value!r}") from None
-    if value < minimum:
-        raise ConfigurationError(f"{env_var} must be an integer of at least {minimum}, got {raw_value!r}")
+        value = None
+    if value is None or value < minimum:
+        # The server can echo the error to clients, so only the log carries the raw value.
+        log.error("%s is set to %r, which is not an integer of at least %d", env_var, raw_value, minimum)
+        raise ConfigurationError(f"{env_var} must be an integer of at least {minimum}")
     return value
 
 

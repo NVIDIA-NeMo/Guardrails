@@ -33,6 +33,9 @@ import pytest
 from nemoguardrails.guardrails.async_work_queue import AsyncWorkQueue
 from tests.guardrails.async_helpers import wait_for_queue_state
 
+# Bounds a rejection test that would otherwise hang if the request were admitted and waited on its gate.
+REJECTION_TIMEOUT = 5
+
 
 class TestBasicFunctionality:
     """Tests for basic AsyncWorkQueue functionality."""
@@ -215,7 +218,7 @@ class TestQueueFull:
             tasks = [asyncio.create_task(queue.submit(gated_task, i)) for i in range(6)]
             try:
                 with pytest.raises(asyncio.QueueFull):
-                    await tasks[5]
+                    await asyncio.wait_for(tasks[5], REJECTION_TIMEOUT)
                 assert [task.done() for task in tasks[:5]] == [False] * 5
             finally:
                 release.set()
@@ -237,7 +240,7 @@ class TestQueueFull:
                 tasks = [asyncio.create_task(queue.submit(gated_task, release, i)) for i in range(4)]
                 try:
                     with pytest.raises(asyncio.QueueFull):
-                        await tasks[3]
+                        await asyncio.wait_for(tasks[3], REJECTION_TIMEOUT)
                 finally:
                     release.set()
                 assert await asyncio.gather(*tasks[:3]) == [0, 1, 2]
@@ -259,7 +262,7 @@ class TestQueueFull:
             rejected = asyncio.create_task(queue.submit(gated_task, first_release, 3))
             try:
                 with pytest.raises(asyncio.QueueFull):
-                    await rejected
+                    await asyncio.wait_for(rejected, REJECTION_TIMEOUT)
                 waiting.cancel()
             finally:
                 first_release.set()
@@ -271,7 +274,7 @@ class TestQueueFull:
             tasks = [asyncio.create_task(queue.submit(gated_task, second_release, i)) for i in range(3)]
             try:
                 with pytest.raises(asyncio.QueueFull):
-                    await tasks[2]
+                    await asyncio.wait_for(tasks[2], REJECTION_TIMEOUT)
             finally:
                 second_release.set()
             assert await asyncio.gather(*tasks[:2]) == [0, 1]
@@ -809,23 +812,23 @@ class TestQueueStatusMethods:
             # Queue should not be full initially
             assert not queue.is_queue_full()
 
-            # Submit first task (picked up by worker)
-            task1 = asyncio.create_task(queue.submit(blocking_task, 1))
-            await asyncio.sleep(0.05)
+            try:
+                # Submit first task (picked up by worker)
+                task1 = asyncio.create_task(queue.submit(blocking_task, 1))
+                await wait_for_queue_state(queue, busy=1, pending=0)
 
-            # Queue still not full (1 executing, 0 queued)
-            assert not queue.is_queue_full()
+                # Queue still not full (1 executing, 0 queued)
+                assert not queue.is_queue_full()
 
-            # Submit tasks to fill the queue
-            task2 = asyncio.create_task(queue.submit(blocking_task, 2))
-            task3 = asyncio.create_task(queue.submit(blocking_task, 3))
-            await asyncio.sleep(0.05)
+                # Submit tasks to fill the queue
+                task2 = asyncio.create_task(queue.submit(blocking_task, 2))
+                task3 = asyncio.create_task(queue.submit(blocking_task, 3))
+                await wait_for_queue_state(queue, busy=1, pending=2)
 
-            # Queue should be full now (max_queue_size=2, 2 items queued)
-            assert queue.is_queue_full()
-
-            # Complete tasks
-            can_finish.set()
+                # Queue should be full now (max_queue_size=2, 2 items queued)
+                assert queue.is_queue_full()
+            finally:
+                can_finish.set()
             await asyncio.gather(task1, task2, task3)
 
             # Queue should not be full anymore

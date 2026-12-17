@@ -149,21 +149,21 @@ class AsyncWorkQueue(Generic[T]):
             try:
                 item: WorkItem[T] = await self._queue.get()
 
-                if item.future.cancelled():
-                    self._queue.task_done()
-                    self._slots.release()
-                    continue
-
                 try:
+                    if item.future.cancelled():
+                        continue
+
                     self._busy_count += 1  # No race condition since it's not await'ed
-                    result = await item.func(*item.args, **item.kwargs)
-                    if not item.future.cancelled():
-                        item.future.set_result(result)
-                except Exception as e:
-                    if not item.future.cancelled():
-                        item.future.set_exception(e)
+                    try:
+                        result = await item.func(*item.args, **item.kwargs)
+                        if not item.future.cancelled():
+                            item.future.set_result(result)
+                    except Exception as e:
+                        if not item.future.cancelled():
+                            item.future.set_exception(e)
+                    finally:
+                        self._busy_count -= 1  # No race condition since it's not await'ed
                 finally:
-                    self._busy_count -= 1  # No race condition since it's not await'ed
                     self._queue.task_done()
                     self._slots.release()
 

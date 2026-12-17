@@ -270,7 +270,8 @@ NEMO_GUARDRAILS_IORAILS_ENGINE=1 nemoguardrails server --config ./config
 
 The limits apply to each `IORails` instance, not to the server as a whole.
 The server creates one instance for each configuration and requested model, so a server that serves two configurations can run twice as many requests at once.
-Each server process, such as each pod, has its own instances.
+Each server process, such as each pod or each worker of `uvicorn --workers N`, has its own instances and its own limits.
+An instance creates all its workers when it starts, at roughly 1 KB of memory each, so the total grows with `IORAILS_MAX_WORKERS` times the configurations and models served times the number of processes.
 
 An instance starts when the first request for its configuration arrives, and logs the limits it uses:
 
@@ -281,10 +282,13 @@ An instance starts when the first request for its configuration arrives, and log
 `IORAILS_MAX_QUEUE` must be an integer of `0` or more, and the other two must be integers of `1` or more.
 A variable set to an empty value, or only to whitespace, logs a warning and keeps the default.
 Any other value outside that range, such as `abc`, `-1`, or `0` for the workers or streams, stops the configuration from loading.
-Every request that uses the configuration then fails, and each one logs an error that names the variable and its value, followed by a traceback:
+Every request that uses the configuration then fails.
+The error response names the variable but not its value.
+The server logs the value, followed by an error and a traceback:
 
 ```text
-ERROR:nemoguardrails.server.api:IORAILS_MAX_WORKERS must be an integer of at least 1, got '0'
+2026-12-16 15:45:47 ERROR: IORAILS_MAX_WORKERS is set to '0', which is not an integer of at least 1
+ERROR:nemoguardrails.server.api:IORAILS_MAX_WORKERS must be an integer of at least 1
 ```
 
 The health check still passes, because it does not load configurations.
