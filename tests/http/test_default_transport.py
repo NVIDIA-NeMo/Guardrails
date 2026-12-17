@@ -17,6 +17,7 @@ import asyncio
 import gzip
 from functools import partial
 
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -25,7 +26,8 @@ from nemoguardrails.http import HTTPConnectionError, HTTPTimeoutError, _aiohttp,
 
 
 @pytest.mark.asyncio
-async def test_default_transport_preserves_request_and_response_on_the_wire(monkeypatch):
+@pytest.mark.parametrize("injected", [False, True])
+async def test_default_transport_preserves_request_and_response_on_the_wire(monkeypatch, injected):
     monkeypatch.setenv("NO_PROXY", "*")
     seen = []
 
@@ -37,8 +39,8 @@ async def test_default_transport_preserves_request_and_response_on_the_wire(monk
 
     app = web.Application()
     app.router.add_post("/{tail:.*}", handle)
-    async with TestServer(app) as server:
-        client = create_http_client()
+    async with TestServer(app) as server, httpx.AsyncClient(trust_env=False) as reference:
+        client = create_http_client(httpx_client=reference if injected else None)
         try:
             for _ in range(2):
                 response = await client.request(
@@ -48,6 +50,7 @@ async def test_default_transport_preserves_request_and_response_on_the_wire(monk
                 assert response.extensions["http_version"] == "HTTP/1.1"
         finally:
             await client.close()
+        assert not reference.is_closed
     target = "/check%2Fname?mode=one&mode=two"
     assert seen == [(target, b'{"ok":true}', None), (target, b'{"ok":true}', "check=ok")]
 
