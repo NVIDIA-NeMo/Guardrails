@@ -1,0 +1,13 @@
+flowchart LR
+    App["Application or agent harness<br/>Enforces verdicts"]
+    LLM["LLM"]
+    Tools["Tools"]
+    Checks["NeMo Guardrails<br/>Python SDK, Checks API, or hooks"]
+    Services["Guardrail models / services (optional)"]
+    App <-->|"Model requests and responses"| LLM
+    App <-->|"Tool calls and results"| Tools
+    App -->|"Content to check"| Checks
+    Checks -->|"Verdict"| App
+    Checks -.->|"Selected content"| Services
+    Services -.->|"Check result"| Checks
+    style Checks fill:#f1f8e6,stroke:#76b900,stroke-width:2px
