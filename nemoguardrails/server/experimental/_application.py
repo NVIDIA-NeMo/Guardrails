@@ -45,7 +45,7 @@ _UNSET_CONFIG_RESOLUTION_TIMEOUT = object()
 
 @asynccontextmanager
 async def _lifespan(application: FastAPI):
-    """Publish only ready runtimes and retain unfinished Rails cleanup."""
+    """Publish only ready runtimes and retain unfinished shutdown work."""
 
     pending = getattr(application.state, "proxy_cleanup_runtime", None)
     if pending is not None:
