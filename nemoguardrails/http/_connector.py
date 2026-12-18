@@ -22,6 +22,9 @@ from aiohttp.client_proto import ResponseHandler
 from aiohttp.tracing import Trace
 
 
+# aiohttp >=3.14.4 reserves a slot in _acquired before _create_connection
+# and keeps (protocol, release time) pairs in per-origin _conns queues.
+# The warm-origin and disconnect tests run with locked and upgraded dependencies.
 class BoundedTCPConnector(aiohttp.TCPConnector):
     """Include idle sockets in the connection budget, including across origins."""
 

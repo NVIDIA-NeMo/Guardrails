@@ -149,12 +149,11 @@ async def test_redirect_uses_environment_proxy_and_bypasses_local_origin(monkeyp
 @pytest.mark.asyncio
 async def test_transport_does_not_retry_a_disconnected_request(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "*")
-    calls = 0
+    connections = []
 
     async def handle(request):
-        nonlocal calls
-        calls += 1
-        if calls > 1:
+        connections.append(request.transport)
+        if len(connections) > 1:
             request.transport.close()
         return web.Response()
 
@@ -167,7 +166,8 @@ async def test_transport_does_not_retry_a_disconnected_request(monkeypatch):
             assert (await client.request("GET", url)).status_code == 200
             with pytest.raises(HTTPConnectionError):
                 await client.request("GET", url)
-            assert calls == 2
+            assert len(connections) == 2
+            assert connections[0] is connections[1]
         finally:
             await client.close()
 
