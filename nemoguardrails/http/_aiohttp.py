@@ -21,8 +21,10 @@ import aiohttp
 import httpx
 from yarl import URL
 
-from nemoguardrails.http._connector import MAX_RESPONSE_FIELD_SIZE, BoundedTCPConnector
+from nemoguardrails.http._connector import BoundedTCPConnector
 from nemoguardrails.http.transport import HttpxHTTPClient
+
+_MAX_RESPONSE_FIELD_SIZE = 16 * 1024
 
 
 class _BufferedRequest(aiohttp.ClientRequest):
@@ -43,7 +45,7 @@ class _AiohttpTransport(httpx.AsyncBaseTransport):
         if self._session is None:
             self._session = aiohttp.ClientSession(
                 request_class=_BufferedRequest,
-                max_field_size=MAX_RESPONSE_FIELD_SIZE,
+                max_field_size=_MAX_RESPONSE_FIELD_SIZE,
                 connector=BoundedTCPConnector(ssl_context=self._context),
                 cookie_jar=aiohttp.DummyCookieJar(),
                 timeout=aiohttp.ClientTimeout(total=None),
@@ -89,7 +91,7 @@ class _AiohttpTransport(httpx.AsyncBaseTransport):
                 version = response.version
                 return httpx.Response(
                     response.status,
-                    headers=response.raw_headers or list(response.headers.items()),
+                    headers=response.raw_headers or httpx.Headers(list(response.headers.items()), encoding="utf-8"),
                     stream=httpx.ByteStream(await response.read()),
                     extensions={"http_version": f"HTTP/{version.major}.{version.minor}".encode("ascii")}
                     if version
@@ -120,7 +122,9 @@ class AiohttpHTTPClient(HttpxHTTPClient):
         # A custom default transport disables HTTPX's automatic environment mounts.
         # Keep proxied requests on HTTPX, including SOCKS, and route bypasses directly.
         mounts = {
-            pattern: httpx.AsyncHTTPTransport(proxy=proxy, verify=context, limits=limits) if proxy else None
+            pattern: httpx.AsyncHTTPTransport(proxy=httpx.Proxy(proxy), verify=context, limits=limits)
+            if proxy
+            else None
             for pattern, proxy in get_environment_proxies().items()
         }
         return httpx.AsyncClient(

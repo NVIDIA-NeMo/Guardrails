@@ -21,8 +21,6 @@ import aiohttp
 from aiohttp.client_proto import ResponseHandler
 from aiohttp.tracing import Trace
 
-MAX_RESPONSE_FIELD_SIZE = 16 * 1024
-
 
 class BoundedTCPConnector(aiohttp.TCPConnector):
     """Include idle sockets in the connection budget, including across origins."""

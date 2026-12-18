@@ -52,7 +52,8 @@ async def test_default_transport_preserves_request_and_response_on_the_wire(monk
             await client.close()
         assert not reference.is_closed
     target = "/check%2Fname?mode=one&mode=two"
-    assert seen == [(target, b'{"ok":true}', None), (target, b'{"ok":true}', "check=ok")]
+    body = httpx.Request("POST", "https://example.test", json={"ok": True}).content
+    assert seen == [(target, body, None), (target, body, "check=ok")]
 
 
 @pytest.mark.asyncio
