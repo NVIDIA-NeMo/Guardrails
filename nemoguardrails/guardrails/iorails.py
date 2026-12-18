@@ -28,8 +28,10 @@ import warnings
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional, Union
+from threading import RLock
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
+from nemoguardrails.actions.actions import registered_action_name
 from nemoguardrails.actions.rail_outcome import TransformTarget
 from nemoguardrails.base_guardrails import BaseGuardrails
 from nemoguardrails.exceptions import (
@@ -44,8 +46,6 @@ from nemoguardrails.guardrails.async_work_queue import AsyncWorkQueue
 from nemoguardrails.guardrails.compiled_rail import (
     RailCompilationError,
     RailDependencies,
-    compile_rail,
-    unservable_reason,
 )
 from nemoguardrails.guardrails.guardrails_types import (
     LLMMessage,
@@ -63,7 +63,7 @@ from nemoguardrails.guardrails.guardrails_types import (
     truncate,
 )
 from nemoguardrails.guardrails.model_runtime import ModelRuntime
-from nemoguardrails.guardrails.rails_manager import RailsManager
+from nemoguardrails.guardrails.rails_manager import RailBindings, RailPlans, RailsManager, prepare_rail_plans
 from nemoguardrails.guardrails.telemetry import (
     are_metrics_enabled,
     get_tracer,
@@ -90,7 +90,8 @@ from nemoguardrails.logging.explain import LLMCallInfo
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
 from nemoguardrails.patch_asyncio import check_sync_call_from_async_loop
 from nemoguardrails.rails.llm.buffer import get_buffer_strategy
-from nemoguardrails.rails.llm.config import RailsConfig, _get_flow_name
+from nemoguardrails.rails.llm.config import IORAILS_GLOBAL_TOOL_FLOWS, RailsConfig, _get_flow_name
+from nemoguardrails.rails.llm.config_hooks import initialize_config_modules, load_config_modules
 from nemoguardrails.rails.llm.options import (
     TOOL_RAIL_TYPES,
     ActivatedRail,
@@ -302,18 +303,19 @@ def _call_info(record: RailCallRecord) -> LLMCallInfo:
     )
 
 
-def _activated_rail(record: RailCallRecord) -> ActivatedRail:
-    """Map a ``RailCallRecord`` to an ``ActivatedRail`` with one synthetic ``ExecutedAction``.
+def _record_calls(record: RailCallRecord) -> list[LLMCallInfo]:
+    if record.llm_calls:
+        return list(record.llm_calls)
+    return [_call_info(record)] if _record_has_llm_call(record) else []
 
-    IORails runs one model-backed check per rail (not a Colang action chain), so each rail
-    gets a single ``ExecutedAction`` carrying the rail's structured verdict as
-    ``return_value`` and its (at most one) LLM call.
-    """
+
+def _activated_rail(record: RailCallRecord) -> ActivatedRail:
+    """Report the action and its instrumented calls under the configured rail."""
     action = ExecutedAction(
         action_name=record.action_name or record.flow,
         action_params={},
         return_value=record.return_value,
-        llm_calls=[_call_info(record)] if _record_has_llm_call(record) else [],
+        llm_calls=_record_calls(record),
         started_at=record.started_at,
         finished_at=record.finished_at,
         duration=record.duration,
@@ -330,7 +332,7 @@ def _activated_rail(record: RailCallRecord) -> ActivatedRail:
 
 
 def _build_generation_stats(
-    records: list[RailCallRecord], call_records: list[RailCallRecord], total_duration: Optional[float]
+    records: list[RailCallRecord], call_records: list[LLMCallInfo], total_duration: Optional[float]
 ) -> GenerationStats:
     """Aggregate per-phase durations and token totals across every recorded call."""
 
@@ -345,9 +347,9 @@ def _build_generation_stats(
         total_duration=total_duration,
         llm_calls_duration=sum((r.duration or 0.0) for r in call_records) or None,
         llm_calls_count=len(call_records),
-        llm_calls_total_prompt_tokens=sum(r.usage.input_tokens for r in call_records if r.usage),
-        llm_calls_total_completion_tokens=sum(r.usage.output_tokens for r in call_records if r.usage),
-        llm_calls_total_tokens=sum(r.usage.total_tokens for r in call_records if r.usage),
+        llm_calls_total_prompt_tokens=sum(r.prompt_tokens or 0 for r in call_records),
+        llm_calls_total_completion_tokens=sum(r.completion_tokens or 0 for r in call_records),
+        llm_calls_total_tokens=sum(r.total_tokens or 0 for r in call_records),
     )
 
 
@@ -365,13 +367,13 @@ def _build_generation_log(
     if not log_options or not (log_options.activated_rails or log_options.llm_calls):
         return None
 
-    call_records = [record for record in records if _record_has_llm_call(record)]
+    call_records = [call for record in records for call in _record_calls(record)]
     generation_log = GenerationLog()
     generation_log.stats = _build_generation_stats(records, call_records, total_duration)
     if log_options.activated_rails:
         generation_log.activated_rails = [_activated_rail(record) for record in records]
     if log_options.llm_calls:
-        generation_log.llm_calls = [_call_info(record) for record in call_records]
+        generation_log.llm_calls = call_records
     return generation_log
 
 
@@ -746,19 +748,20 @@ class _GeneratedTurn:
     input_rewrite_pending: bool = False
 
 
-def _compile_only_deps(config: RailsConfig, llm: Optional[LLMModel] = None) -> RailDependencies:
-    """Trial compile with the same resource selection as live construction."""
+def _prepare_rails(config: RailsConfig, llm: Optional[LLMModel]) -> RailPlans:
+    """Prepare the selected flows without constructing models or importing their actions."""
     plan = resolve_model_resources(config.models, main_model=llm)
     model_keys = {model.type for model in plan.specialized_configs}
     if plan.main_model is not None or plan.main_config is not None:
         model_keys.add("main")
     decision_bindings: dict[str, Any] = dict.fromkeys(model.type for model in plan.decision_configs)
-    return RailDependencies(
+    deps = RailDependencies(
         llms={key: None for key in model_keys},
         decision_models=decision_bindings,
         llm_task_manager=LLMTaskManager(config),
         config=config,
     )
+    return prepare_rail_plans(deps)
 
 
 class IORails(BaseGuardrails):
@@ -771,12 +774,21 @@ class IORails(BaseGuardrails):
     # tool-call validator and tool_result only the tool-result validator. The
     # supported sets double as the direction check so a misdirected flow falls
     # back to LLMRails rather than raising in RailsManager at construction.
-    SUPPORTED_TOOL_CALL_FLOWS = frozenset({"tool call validation"})
-    SUPPORTED_TOOL_RESULT_FLOWS = frozenset({"tool result validation"})
+    SUPPORTED_TOOL_CALL_FLOWS = IORAILS_GLOBAL_TOOL_FLOWS[SurfaceDirection.TOOL_CALL]
+    SUPPORTED_TOOL_RESULT_FLOWS = IORAILS_GLOBAL_TOOL_FLOWS[SurfaceDirection.TOOL_RESULT]
 
     @classmethod
     def unsupported_reason(cls, config: RailsConfig, llm: Optional[LLMModel] = None) -> Optional[str]:
-        """Return None if IORails can handle (config, llm), else a human-readable reason."""
+        """Return a planning incompatibility, or None if IORails can plan these rails.
+
+        Register application actions and parameters, then await startup() to verify binding.
+        """
+        selection = cls._prepare_config(config, llm)
+        return selection if isinstance(selection, str) else None
+
+    @classmethod
+    def _prepare_config(cls, config: RailsConfig, llm: Optional[LLMModel]) -> Union[RailPlans, str]:
+        """Return the selected rail plans or the reason this config needs another engine."""
         if llm is not None and not isinstance(llm, LLMModel):
             return "the supplied `llm` does not implement the LLMModel protocol"
 
@@ -787,19 +799,6 @@ class IORails(BaseGuardrails):
         if unsupported_rails:
             return f"config has rails outside the IORails-supported set: {unsupported_rails}"
 
-        # Each rail family accepts only its own direction-specific flows, so an unknown
-        # or misdirected flow routes the config to LLMRails. The supported sets double
-        # as the direction check (tool_call allows only the call validator, etc.).
-        rail_checks = (
-            (config.rails.input.flows, SurfaceDirection.INPUT),
-            (config.rails.output.flows, SurfaceDirection.OUTPUT),
-        )
-        deps = _compile_only_deps(config, llm)
-        for flows, direction in rail_checks:
-            reason = cls._unservable_rails_reason(flows, direction, deps)
-            if reason is not None:
-                return reason
-
         tool_checks = (
             ("tool call", config.rails.tool_call.flows, cls.SUPPORTED_TOOL_CALL_FLOWS),
             ("tool result", config.rails.tool_result.flows, cls.SUPPORTED_TOOL_RESULT_FLOWS),
@@ -808,58 +807,14 @@ class IORails(BaseGuardrails):
             reason = _unsupported_flows_reason(flows, supported, label)
             if reason is not None:
                 return reason
-
-        # Per-tool flows are manifest surfaces, like input/output, so check them the same
-        # way rather than let a bad one raise in RailsManager at construction.
-        per_tool_checks = (
-            (config.rails.tool_call.per_tool, SurfaceDirection.TOOL_CALL),
-            (config.rails.tool_result.per_tool, SurfaceDirection.TOOL_RESULT),
-        )
-        for per_tool, direction in per_tool_checks:
-            flows = [flow for tool_flows in per_tool.values() for flow in tool_flows]
-            reason = cls._unservable_rails_reason(flows, direction, deps)
+            reason = _duplicate_flows_reason(flows, label)
             if reason is not None:
                 return reason
 
-        # A duplicate tool flow raises RuntimeError in RailsManager at construction;
-        # surface it here as a fallback reason so the config routes to LLMRails
-        # cleanly instead of failing IORails init (matching how unsupported flows
-        # are handled).
-        for label, tool_flows in (
-            ("tool call", config.rails.tool_call.flows),
-            ("tool result", config.rails.tool_result.flows),
-        ):
-            reason = _duplicate_flows_reason(tool_flows, label)
-            if reason is not None:
-                return reason
-
-        return None
-
-    @classmethod
-    def _unservable_rails_reason(
-        cls, flows: list[str], direction: SurfaceDirection, deps: RailDependencies
-    ) -> Optional[str]:
-        """Return why a configured input/output flow cannot run here, or None when all can.
-
-        Scope is decided by the manifest rather than by a list held here: a surface this engine
-        cannot run is one whose declared contract it cannot satisfy, which is what
-        ``unservable_reason`` reports. Nothing enumerates the runnable rails, so adding one to
-        the catalog needs no change in this engine.
-        """
-        # Surface-level refusals come first because they need no action import, so a config
-        # naming an optional integration is not made to pay for one just to be refused.
-        for flow in flows:
-            reason = unservable_reason(flow, direction)
-            if reason is not None:
-                return reason
-
-        # Only now, for a flow this engine will actually run, is the action worth importing.
-        for flow in flows:
-            try:
-                compile_rail(flow, direction, deps)
-            except RailCompilationError as exc:
-                return str(exc)
-        return None
+        try:
+            return _prepare_rails(config, llm)
+        except RailCompilationError as exc:
+            return str(exc)
 
     @classmethod
     def can_handle(cls, config: RailsConfig, llm: Optional[LLMModel] = None) -> bool:
@@ -873,13 +828,30 @@ class IORails(BaseGuardrails):
             return f"Requested rail type '{rail_type.value}' has no configured rails."
         return None
 
-    def __init__(self, config: RailsConfig, llm: Optional[LLMModel] = None, *, _report_usage: bool = True) -> None:
+    def __init__(
+        self,
+        config: RailsConfig,
+        llm: Optional[LLMModel] = None,
+        *,
+        _report_usage: bool = True,
+        _plans: Optional[RailPlans] = None,
+        _registrations: Optional[tuple[dict[str, Callable], dict[str, Any]]] = None,
+    ) -> None:
         """Build the engine registry and rails manager from the given config."""
         self._running = False
         self._owned_components: set[str] = set()
         self._lifecycle_lock = asyncio.Lock()
         self.config = config
         self._injected_main = llm
+        plans = _plans if _plans is not None else _prepare_rails(config, llm)
+        self._actions: dict[str, Callable] = {}
+        self._action_params: dict[str, Any] = {}
+        self._registration_lock = RLock()
+        self._bindings_ready = False
+        if _registrations is not None:
+            self._actions, self._action_params = _registrations
+        else:
+            initialize_config_modules(load_config_modules(config.iorails_hook_files()), self)
 
         # Create the OTEL tracer (if enabled in config).
         # Pass to shared model instrumentation and RailsManager under the request parent
@@ -909,6 +881,7 @@ class IORails(BaseGuardrails):
             tool_result_parallel=config.rails.tool_result.parallel or False,
             tool_call_flows=config.rails.tool_call.flows,
             tool_result_flows=config.rails.tool_result.flows,
+            plans=plans,
             per_tool_call_flows=config.rails.tool_call.per_tool,
             per_tool_result_flows=config.rails.tool_result.per_tool,
             tracer=self._tracer,
@@ -957,6 +930,25 @@ class IORails(BaseGuardrails):
             from nemoguardrails.telemetry import RailsEngineEnum, report_usage
 
             report_usage(config, deployment_type="library", rails_engine=RailsEngineEnum.IORAILS.value)
+
+    def register_action(self, action: Callable, name: Optional[str] = None) -> "IORails":
+        """Register an instance-local action referenced by a manifest."""
+        key = registered_action_name(action, name)
+        with self._registration_lock:
+            actions = {**self._actions, key: action}
+            if self._bindings_ready:
+                self.rails_manager.bind_actions(actions, self._action_params, action=key)
+            self._actions = actions
+        return self
+
+    def register_action_param(self, name: str, value: Any) -> "IORails":
+        """Provide a named argument for application rail actions."""
+        with self._registration_lock:
+            params = {**self._action_params, name: value}
+            if self._bindings_ready:
+                self.rails_manager.bind_actions(self._actions, params, parameter=name)
+            self._action_params = params
+        return self
 
     def _masks_awaiting(self, messages: LLMMessages, directions: tuple[RailDirection, ...]) -> set[RailDirection]:
         """Which of *directions* have configured masks yet to decide on text *messages* carry."""
@@ -1015,6 +1007,7 @@ class IORails(BaseGuardrails):
         if self._owned_components:
             await self._stop()
 
+        self._bind_registered_actions()
         self._owned_components.add("registry")
         try:
             await self.engine_registry.start()
@@ -1099,6 +1092,29 @@ class IORails(BaseGuardrails):
             return [{"role": "user", "content": prompt}]
         raise ValueError("Neither prompt nor messages provided for generation")
 
+    def _bind_registered_actions(self) -> tuple[dict[str, Callable], dict[str, Any]]:
+        with self._registration_lock:
+            if not self._bindings_ready:
+                self.rails_manager.bind_actions(self._actions, self._action_params)
+                self._bindings_ready = True
+            return self._actions, self._action_params
+
+    def _sync_engine(self) -> "IORails":
+        updates = {
+            name: settings.model_copy(update={"enabled": False})
+            for name, settings in (("tracing", self.config.tracing), ("metrics", self.config.metrics))
+            if settings is not None
+        }
+        config = self.config.model_copy(update=updates)
+        registrations = self._bind_registered_actions()
+        return IORails(
+            config,
+            llm=self._injected_main,
+            _report_usage=False,
+            _registrations=registrations,
+            _plans=self.rails_manager.plans,
+        )
+
     def generate(
         self,
         prompt: Optional[str] = None,
@@ -1115,17 +1131,10 @@ class IORails(BaseGuardrails):
         """
         messages = self._convert_to_messages(prompt, messages)
 
-        # Disable tracing and metrics for synchronous generation calls
-        sync_config = self.config.model_copy(deep=True)
-        if sync_config.tracing is not None:
-            sync_config.tracing.enabled = False
-        if sync_config.metrics is not None:
-            sync_config.metrics.enabled = False
-
         async def _run_sync_iorails():
             """Spin up a short-lived IORails engine for one synchronous generate call."""
             # Avoid counting this sync-API bridge as a separate user-created IORails instance.
-            async with IORails(sync_config, llm=self._injected_main, _report_usage=False) as iorails_engine:
+            async with self._sync_engine() as iorails_engine:
                 return await iorails_engine.generate_async(messages=messages, options=options, **kwargs)
 
         return asyncio.run(_run_sync_iorails())
@@ -1159,7 +1168,9 @@ class IORails(BaseGuardrails):
         metrics_ctx = request_metrics() if self._metrics_enabled else nullcontext()
         with metrics_ctx:
             try:
-                return await self._generate_async_queue.submit(self._run_generate, messages, options=options, **kwargs)
+                return await self._generate_async_queue.submit(
+                    self._run_generate, self.rails_manager.bindings, messages, options=options, **kwargs
+                )
             except asyncio.QueueFull as e:
                 if self._metrics_enabled:
                     record_nonstream_rejected()
@@ -1169,6 +1180,8 @@ class IORails(BaseGuardrails):
 
     async def _run_generate(
         self,
+        bindings: RailBindings,
+        /,
         messages: LLMMessages,
         options: Optional[Union[dict, GenerationOptions]] = None,
         **kwargs,
@@ -1184,7 +1197,7 @@ class IORails(BaseGuardrails):
         conversation = _TurnConversation(
             messages=messages, masks_pending=self._masks_awaiting(messages, (RailDirection.INPUT,))
         )
-        with traced_request(tracer) as (request_span, req_id):
+        with self.rails_manager.use_bindings(bindings), traced_request(tracer) as (request_span, req_id):
             t0 = time.monotonic()
             try:
                 result = await self._do_generate(
@@ -1582,15 +1595,9 @@ class IORails(BaseGuardrails):
                 "You are using the sync `check` inside async code. You should replace with `await check_async(...)`."
             )
 
-        sync_config = self.config.model_copy(deep=True)
-        if sync_config.tracing is not None:
-            sync_config.tracing.enabled = False
-        if sync_config.metrics is not None:
-            sync_config.metrics.enabled = False
-
         async def _run_sync_iorails():
             """Spin up a short-lived IORails engine for one synchronous check call."""
-            async with IORails(sync_config, llm=self._injected_main, _report_usage=False) as iorails_engine:
+            async with self._sync_engine() as iorails_engine:
                 return await iorails_engine.check_async(messages, rail_types=rail_types, tools=tools)
 
         return asyncio.run(_run_sync_iorails())
@@ -1637,7 +1644,9 @@ class IORails(BaseGuardrails):
         metrics_ctx = request_metrics() if self._metrics_enabled else nullcontext()
         with metrics_ctx:
             try:
-                return await self._generate_async_queue.submit(self._run_check, messages, rail_types, tools)
+                return await self._generate_async_queue.submit(
+                    self._run_check, self.rails_manager.bindings, messages, rail_types, tools
+                )
             except asyncio.QueueFull as e:
                 if self._metrics_enabled:
                     record_nonstream_rejected()
@@ -1646,7 +1655,11 @@ class IORails(BaseGuardrails):
                 raise NonStreamingWorkQueueFullError(*e.args) from e
 
     async def _run_check(
-        self, messages: LLMMessages, rail_types: Optional[list[RailType]], tools: Optional[list[dict]]
+        self,
+        bindings: RailBindings,
+        messages: LLMMessages,
+        rail_types: Optional[list[RailType]],
+        tools: Optional[list[dict]],
     ) -> RailsResult:
         """Queue-worker entry for ``check_async``: wrap the rails in a request span."""
         tracer = self._tracer if self._tracing_enabled else None
@@ -1654,7 +1667,7 @@ class IORails(BaseGuardrails):
             messages=messages,
             masks_pending=self._masks_awaiting(messages, (RailDirection.INPUT, RailDirection.OUTPUT)),
         )
-        with traced_request(tracer) as (request_span, req_id):
+        with self.rails_manager.use_bindings(bindings), traced_request(tracer) as (request_span, req_id):
             t0 = time.monotonic()
             try:
                 result = await self._do_check(messages, rail_types, req_id, tools=tools, conversation=conversation)
@@ -2136,35 +2149,38 @@ class IORails(BaseGuardrails):
                                 log.info("[%s] stream_async called", req_id)
                                 log.debug("[%s] stream_async messages=%s", req_id, truncate(messages))
 
+                                bindings = self.rails_manager.bindings
                                 # Speculative streaming (SG2): once the tool-result rails
                                 # pass, run input rails in a concurrent task so the LLM
                                 # starts streaming right away, and skip input rails inside
                                 # the generation task.  spec_stats collects telemetry filled
                                 # by the input task, the generation task, and the gate.
-                                if not use_speculative:
-                                    task = asyncio.create_task(_generation_task(request_span))
-                                elif await _speculation_admitted(request_span):
-                                    spec_stats = {
-                                        "first_completed": None,
-                                        "first_rejector": GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE,
-                                        # Set by the release only, so a request abandoned before the verdict saves nothing.
-                                        "safe": False,
-                                        "output_rails_early_reject": False,
-                                        "cancellation_event": GuardrailsAttributes.SPECULATIVE_CANCELLATION_NONE,
-                                    }
-                                    input_task = asyncio.create_task(
-                                        self._check_speculative_input_safety(
-                                            messages, input_enabled=input_enabled, spec_stats=spec_stats
+                                with self.rails_manager.use_bindings(bindings):
+                                    if not use_speculative:
+                                        task = asyncio.create_task(_generation_task(request_span))
+                                    elif await _speculation_admitted(request_span):
+                                        spec_stats = {
+                                            "first_completed": None,
+                                            "first_rejector": GuardrailsAttributes.SPECULATIVE_FIRST_REJECTOR_NONE,
+                                            # Set by the release only, so a request abandoned before the verdict saves nothing.
+                                            "safe": False,
+                                            "output_rails_early_reject": False,
+                                            "cancellation_event": GuardrailsAttributes.SPECULATIVE_CANCELLATION_NONE,
+                                        }
+                                        input_task = asyncio.create_task(
+                                            self._check_speculative_input_safety(
+                                                messages, input_enabled=input_enabled, spec_stats=spec_stats
+                                            )
                                         )
-                                    )
-                                    task = asyncio.create_task(
-                                        _generation_task(request_span, run_input_rails=False, spec_stats=spec_stats)
-                                    )
+                                        task = asyncio.create_task(
+                                            _generation_task(request_span, run_input_rails=False, spec_stats=spec_stats)
+                                        )
                                 try:
                                     if self._has_streaming_output_rails:
                                         inner_iterator = self._run_output_rails_in_streaming(
                                             streaming_handler=streaming_handler,
                                             conversation=conversation,
+                                            bindings=bindings,
                                             enabled=output_enabled,
                                             include_metadata=include_metadata,
                                             force_check_first=force_check_first,
@@ -2212,9 +2228,10 @@ class IORails(BaseGuardrails):
                                     # never receives a tool call following a failure.
                                     if accumulated_tool_calls and not error_emitted:
                                         # ToolCallRail checks tool calls from the main LLM (OUTPUT)
-                                        tool_call = await self.rails_manager.are_tool_calls_safe(
-                                            accumulated_tool_calls, llm_kwargs, enabled=tool_call_enabled
-                                        )
+                                        with self.rails_manager.use_bindings(bindings):
+                                            tool_call = await self.rails_manager.are_tool_calls_safe(
+                                                accumulated_tool_calls, llm_kwargs, enabled=tool_call_enabled
+                                            )
                                         if not tool_call.is_safe:
                                             log.info(
                                                 "[%s] Streamed tool call blocked: %s",
@@ -2546,6 +2563,7 @@ class IORails(BaseGuardrails):
         streaming_handler: AsyncIterator[Union[str, dict]],
         conversation: "_TurnConversation",
         *,
+        bindings: Optional[RailBindings] = None,
         enabled: Union[bool, list[str]] = True,
         include_metadata: Optional[bool] = False,
         force_check_first: bool = False,
@@ -2573,6 +2591,8 @@ class IORails(BaseGuardrails):
         # Unpack streaming config and get the buffer strategy
         output_streaming_config = self.config.rails.output.streaming
         stream_first = output_streaming_config.stream_first and not force_check_first
+        if bindings is None:
+            bindings = self.rails_manager.bindings
         buffer_strategy = get_buffer_strategy(output_streaming_config)
 
         async for chunk_batch in buffer_strategy(streaming_handler):
@@ -2600,9 +2620,10 @@ class IORails(BaseGuardrails):
                 continue
 
             log.info("[%s] Running output rails", req_id)
-            output_result = await self.rails_manager.is_output_safe(
-                conversation.messages, bot_response_chunk, enabled=enabled
-            )
+            with self.rails_manager.use_bindings(bindings):
+                output_result = await self.rails_manager.is_output_safe(
+                    conversation.messages, bot_response_chunk, enabled=enabled
+                )
             if not output_result.is_safe:
                 log.info("[%s] Output blocked: %s", req_id, display_reason(output_result))
                 if self._metrics_enabled:

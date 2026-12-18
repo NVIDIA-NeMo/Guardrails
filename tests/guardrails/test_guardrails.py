@@ -21,6 +21,7 @@ class correctly delegates method calls with properly formatted parameters.
 
 import json
 import logging
+import pickle
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -31,7 +32,6 @@ from nemoguardrails.guardrails.compiled_rail import RailCompilationError, _is_in
 from nemoguardrails.guardrails.iorails import (
     REFUSAL_MESSAGE,
     IORails,
-    _compile_only_deps,
     _duplicate_flows_reason,
     _unsupported_flows_reason,
 )
@@ -343,7 +343,7 @@ class TestGuardrailsRouting:
 class TestGuardrailsInit:
     """Tests for Guardrails.__init__ method."""
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_init_without_llm(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test initialization without providing an LLM."""
         mock_llmrails_instance = MagicMock()
@@ -359,7 +359,7 @@ class TestGuardrailsInit:
         assert guardrails.verbose is False
         assert guardrails.rails_engine == mock_llmrails_instance
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_init_with_llm(self, mock_llmrails_class, _nemoguards_rails_config, mock_llm, pristine_package_logger):
         """Test initialization with a custom LLM."""
         mock_llmrails_instance = MagicMock()
@@ -374,20 +374,15 @@ class TestGuardrailsInit:
         assert guardrails.verbose is True
         assert guardrails.rails_engine == mock_llmrails_instance
 
-    @patch.object(IORails, "__init__", return_value=None)
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
-    def test_init_with_supported_llm_uses_iorails(
-        self, mock_llmrails_class, mock_iorails_init, _content_safety_rails_config
-    ):
+    def test_init_with_supported_llm_uses_iorails(self, _content_safety_rails_config):
         """A protocol model overrides main without forcing a legacy runtime."""
         llm = FakeLLMModel(responses=[])
         rails = Guardrails(config=_content_safety_rails_config, llm=llm, use_iorails=True)
         assert isinstance(rails.rails_engine, IORails)
-        mock_llmrails_class.assert_not_called()
-        mock_iorails_init.assert_called_once_with(_content_safety_rails_config, llm=llm)
+        assert rails.llm is llm
 
     @patch.object(IORails, "__init__", return_value=None)
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_init_with_llm_use_iorails_false_uses_llmrails(
         self, mock_llmrails_class, mock_iorails_init, _content_safety_rails_config, mock_llm
     ):
@@ -397,12 +392,10 @@ class TestGuardrailsInit:
         mock_llmrails_class.assert_called_once_with(_content_safety_rails_config, mock_llm, False)
         mock_iorails_init.assert_not_called()
 
-    @patch.object(IORails, "__init__", return_value=None)
-    def test_init_without_llm_uses_iorails(self, mock_iorails_init, _content_safety_rails_config):
+    def test_init_without_llm_uses_iorails(self, _content_safety_rails_config):
         """Omitting `llm` (the default) selects IORails on an IORails-compatible config."""
         guardrails = Guardrails(config=_content_safety_rails_config, use_iorails=True)
         assert isinstance(guardrails.rails_engine, IORails)
-        mock_iorails_init.assert_called_once_with(_content_safety_rails_config, llm=None)
 
 
 class TestConstructionLoggingSideEffects:
@@ -471,10 +464,10 @@ class TestIORailsUnsupportedReason:
         # Unreachable today: a config omitting a required $model= is rejected by RailsConfig
         # first. It guards the moment the enabled tier widens.
 
-        def refuse(flow, direction, deps):
+        def refuse(flow, direction, deps, catalog=None):
             raise RailCompilationError(f"{flow!r} cannot compile")
 
-        monkeypatch.setattr("nemoguardrails.guardrails.iorails.compile_rail", refuse)
+        monkeypatch.setattr("nemoguardrails.guardrails.rails_manager.prepare_rail", refuse)
 
         reason = IORails.unsupported_reason(_content_safety_rails_config, llm=None)
 
@@ -696,7 +689,7 @@ class TestRequireIORails:
             Guardrails(config=config, use_iorails=True, require_iorails=True)
 
     @patch("nemoguardrails.guardrails.guardrails.log")
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_with_nonprotocol_llm_no_require_warns(
         self, mock_llmrails_class, mock_log, _content_safety_rails_config, nonprotocol_llm
     ):
@@ -714,7 +707,7 @@ class TestRequireIORails:
         mock_llmrails_class.assert_called_once_with(_content_safety_rails_config, nonprotocol_llm, False)
 
     @patch("nemoguardrails.guardrails.guardrails.log")
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_unsupported_config_no_require_warns(self, mock_llmrails_class, mock_log):
         """require_iorails=False + unsupported config => warn naming the bad flow, fall back to LLMRails."""
         config = _make_iorails_config(
@@ -728,7 +721,7 @@ class TestRequireIORails:
         assert _LLMRAILS_ONLY_INPUT_FLOW in warning_message
 
     @patch("nemoguardrails.guardrails.guardrails.log")
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_use_iorails_false_overrides_require_iorails(
         self, mock_llmrails_class, mock_log, _content_safety_rails_config
     ):
@@ -747,7 +740,7 @@ class TestGenerateAsync:
     """Tests for the asynchronous generate_async method."""
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_generate_async_with_string_prompt(self, mock_llmrails_class, _nemoguards_rails_config):
         """generate_async passes a string prompt through to the engine unchanged (facade is a passthrough)."""
         mock_llmrails_instance = MagicMock()
@@ -763,7 +756,7 @@ class TestGenerateAsync:
             assert result == "Async response"
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_generate_async_with_messages(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test generate_async method with a list of messages using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -782,7 +775,7 @@ class TestGenerateAsync:
             assert result == "Async conversation response"
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_generate_async_with_kwargs(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test generate_async method with additional kwargs using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -802,7 +795,7 @@ class TestStreamAsync:
     """Tests for the asynchronous stream_async method."""
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_stream_async_with_string_prompt(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test stream_async method with a string prompt using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -827,7 +820,7 @@ class TestStreamAsync:
         assert chunks == ["chunk1", "chunk2", "chunk3"]
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_stream_async_with_messages(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test stream_async method with a list of messages using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -855,7 +848,7 @@ class TestStreamAsync:
         assert chunks == ["Response ", "to ", "conversation"]
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_stream_async_with_kwargs(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test stream_async method with additional kwargs using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -876,7 +869,7 @@ class TestStreamAsync:
         mock_llmrails_instance.stream_async.assert_called_once_with(messages=expected_messages, temperature=0.8)
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_stream_async_dict_chunks(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test stream_async when it yields dict chunks using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -903,7 +896,7 @@ class TestStreamAsync:
         assert chunks == return_chunks
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_stream_async_empty_stream(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test stream_async when stream is empty using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -924,7 +917,7 @@ class TestStreamAsync:
         assert chunks == []
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_stream_async_single_chunk(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test stream_async with a single chunk using context manager."""
         mock_llmrails_instance = MagicMock()
@@ -943,7 +936,7 @@ class TestStreamAsync:
         assert chunks == ["single chunk"]
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_stream_async_neither_prompt_nor_messages_raises_error(
         self, mock_llmrails_class, _nemoguards_rails_config
     ):
@@ -961,7 +954,7 @@ class TestIntegration:
     """Integration tests verifying end-to-end behavior."""
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_multiple_calls_same_instance(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test that the same Guardrails instance can be used for multiple calls with context manager."""
         mock_llmrails_instance = MagicMock()
@@ -978,7 +971,7 @@ class TestIntegration:
             assert result3 == "Response 3"
             assert mock_llmrails_instance.generate_async.await_count == 3
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_with_custom_llm_initialization(self, mock_llmrails_class, _nemoguards_rails_config, mock_llm):
         """Test that custom LLM is properly passed through to LLMRails."""
         mock_llmrails_instance = MagicMock()
@@ -989,7 +982,7 @@ class TestIntegration:
         # Verify the custom LLM was passed to LLMRails
         mock_llmrails_class.assert_called_once_with(_nemoguards_rails_config, mock_llm, False)
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_generate_with_additional_parameters(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test that additional parameters can be passed through kwargs."""
         mock_llmrails_instance = MagicMock()
@@ -1020,7 +1013,7 @@ class TestIntegration:
 class TestUtilityMethods:
     """Tests for utility methods: explain() and update_llm()."""
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_explain_delegates_to_llmrails(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test that explain() delegates to llmrails.explain()."""
         mock_llmrails_instance = MagicMock()
@@ -1032,7 +1025,7 @@ class TestUtilityMethods:
         # Verify the delegation happened
         mock_llmrails_instance.explain.assert_called_once_with()
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_update_llm_delegates_new_llm(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test that update_llm() delegates the new LLM to LLMRails."""
         mock_llmrails_instance = MagicMock()
@@ -1045,7 +1038,7 @@ class TestUtilityMethods:
 
         mock_llmrails_instance.update_llm.assert_called_once_with(new_llm)
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_update_llm_with_initial_llm(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test update_llm() when Guardrails was initialized with an LLM."""
         mock_llmrails_instance = MagicMock()
@@ -1065,7 +1058,7 @@ class TestUtilityMethods:
         # Verify update_llm was called on underlying LLMRails
         mock_llmrails_instance.update_llm.assert_called_once_with(new_llm)
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_update_llm_called_multiple_times(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test that update_llm() can be called multiple times."""
         mock_llmrails_instance = MagicMock()
@@ -1088,7 +1081,7 @@ class TestUtilityMethods:
         mock_llmrails_instance.update_llm.assert_any_call(llm2)
         mock_llmrails_instance.update_llm.assert_any_call(llm3)
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_explain_after_generation(self, mock_llmrails_class, _nemoguards_rails_config):
         """Test explain() works after a generation call."""
         mock_llmrails_instance = MagicMock()
@@ -1120,7 +1113,7 @@ class TestGuardrailsAttributes:
     attribute on Guardrails and is available under both engines.
     """
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_llm_property_delegates_to_llmrails(self, mock_llmrails_class, _nemoguards_rails_config):
         """guardrails.llm returns the underlying LLMRails.llm."""
         sentinel_llm = MagicMock()
@@ -1131,7 +1124,7 @@ class TestGuardrailsAttributes:
         guardrails = Guardrails(config=_nemoguards_rails_config, use_iorails=False)
         assert guardrails.llm is sentinel_llm
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_runtime_property_delegates_to_llmrails(self, mock_llmrails_class, _nemoguards_rails_config):
         """guardrails.runtime returns the underlying LLMRails.runtime."""
         sentinel_runtime = MagicMock()
@@ -1142,7 +1135,7 @@ class TestGuardrailsAttributes:
         guardrails = Guardrails(config=_nemoguards_rails_config, use_iorails=False)
         assert guardrails.runtime is sentinel_runtime
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_llm_property_reflects_update_llm(self, mock_llmrails_class, _nemoguards_rails_config):
         """After update_llm() swaps the LLM on LLMRails, guardrails.llm reads through
         to the new value (no caching on the facade)."""
@@ -1160,7 +1153,7 @@ class TestGuardrailsAttributes:
         guardrails.update_llm(new_llm)
         assert guardrails.llm is new_llm
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_config_attribute_on_llmrails(self, mock_llmrails_class, _nemoguards_rails_config):
         """guardrails.config is the same RailsConfig instance passed in."""
         mock_llmrails_class.return_value = MagicMock()
@@ -1510,7 +1503,7 @@ class TestLLMRailsOnlyMethods:
     Under IORails, each must raise NotImplementedError.
     """
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_generate_events_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.generate_events.return_value = [{"type": "BotMessage"}]
@@ -1524,7 +1517,7 @@ class TestLLMRailsOnlyMethods:
         assert result == [{"type": "BotMessage"}]
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_generate_events_async_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.generate_events_async = AsyncMock(return_value=[{"type": "BotMessage"}])
@@ -1537,7 +1530,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.generate_events_async.assert_called_once_with(events)
         assert result == [{"type": "BotMessage"}]
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_process_events_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.process_events.return_value = ([{"type": "BotMessage"}], {})
@@ -1551,7 +1544,7 @@ class TestLLMRailsOnlyMethods:
         assert result == ([{"type": "BotMessage"}], {})
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_process_events_async_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.process_events_async = AsyncMock(return_value=([{"type": "BotMessage"}], {}))
@@ -1564,7 +1557,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.process_events_async.assert_called_once_with(events, {"foo": "bar"}, True)
         assert result == ([{"type": "BotMessage"}], {})
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_check_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         from nemoguardrails.rails.llm.options import RailsResult, RailStatus, RailType
 
@@ -1581,7 +1574,7 @@ class TestLLMRailsOnlyMethods:
         assert result is sentinel
 
     @pytest.mark.asyncio
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     async def test_check_async_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         from nemoguardrails.rails.llm.options import RailsResult, RailStatus, RailType
 
@@ -1597,7 +1590,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.check_async.assert_called_once_with(messages, rail_types=[RailType.OUTPUT], tools=None)
         assert result is sentinel
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_register_action_delegates_and_returns_self(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.register_action.return_value = mock_llmrails_instance
@@ -1613,7 +1606,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.register_action.assert_called_once_with(my_action, "my_action")
         assert result is guardrails  # Returns Guardrails facade for chaining
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_register_action_param_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.register_action_param.return_value = mock_llmrails_instance
@@ -1625,7 +1618,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.register_action_param.assert_called_once_with("my_param", 42)
         assert result is guardrails
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_register_filter_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.register_filter.return_value = mock_llmrails_instance
@@ -1641,7 +1634,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.register_filter.assert_called_once_with(my_filter, "my_filter")
         assert result is guardrails
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_register_output_parser_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.register_output_parser.return_value = mock_llmrails_instance
@@ -1657,7 +1650,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.register_output_parser.assert_called_once_with(my_parser, "my_parser")
         assert result is guardrails
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_register_prompt_context_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         mock_llmrails_instance = MagicMock()
         mock_llmrails_instance.register_prompt_context.return_value = mock_llmrails_instance
@@ -1669,7 +1662,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.register_prompt_context.assert_called_once_with("user_name", "alice")
         assert result is guardrails
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_register_embedding_search_provider_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         from nemoguardrails.embeddings.index import EmbeddingsIndex
 
@@ -1687,7 +1680,7 @@ class TestLLMRailsOnlyMethods:
         mock_llmrails_instance.register_embedding_search_provider.assert_called_once_with("fake", FakeIndex)
         assert result is guardrails
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_register_embedding_provider_delegates(self, mock_llmrails_class, _nemoguards_rails_config):
         from nemoguardrails.embeddings.providers.base import EmbeddingModel
 
@@ -1719,8 +1712,6 @@ class TestLLMRailsOnlyMethods:
             ("generate_events_async", ([],), True),
             ("process_events", ([],), False),
             ("process_events_async", ([],), True),
-            ("register_action", (lambda: None,), False),
-            ("register_action_param", ("p", 1), False),
             ("register_filter", (lambda x: x,), False),
             ("register_output_parser", (lambda x: x, "p"), False),
             ("register_prompt_context", ("n", "v"), False),
@@ -1748,14 +1739,14 @@ class TestLLMRailsOnlyMethods:
 class TestGuardrailsPickle:
     """Tests for __getstate__ / __setstate__ pickle support on Guardrails."""
 
-    @patch("nemoguardrails.guardrails.guardrails.LLMRails")
+    @patch("nemoguardrails.rails.llm.llmrails.LLMRails")
     def test_getstate_preserves_config_and_use_iorails(self, mock_llmrails_class, _nemoguards_rails_config):
         """__getstate__ preserves config, verbose, and use_iorails so the rebuilt
         instance lands on the same engine after a pickle round-trip."""
         mock_llmrails_class.return_value = MagicMock()
         guardrails = Guardrails(config=_nemoguards_rails_config, use_iorails=False)
         state = guardrails.__getstate__()
-        assert state == {"config": _nemoguards_rails_config, "verbose": False, "use_iorails": False}
+        assert state == {"config_snapshot": _nemoguards_rails_config, "verbose": False, "use_iorails": False}
 
     @patch.object(LLMRails, "__init__", return_value=None)
     def test_setstate_preserves_llmrails_on_iorails_compatible_config(
@@ -1772,7 +1763,7 @@ class TestGuardrailsPickle:
         guardrails = Guardrails.__new__(Guardrails)
         guardrails.__setstate__({"config": _nemoguards_rails_config, "use_iorails": False})
 
-        assert guardrails.config is _nemoguards_rails_config
+        assert guardrails.config == _nemoguards_rails_config
         assert isinstance(guardrails.rails_engine, LLMRails)
         mock_llmrails_init.assert_called_once_with(_nemoguards_rails_config, None, False)
 
@@ -1788,20 +1779,38 @@ class TestGuardrailsPickle:
         assert guardrails.use_iorails_engine is True
         assert isinstance(guardrails.rails_engine, IORails)
 
-    @patch.object(IORails, "__init__", return_value=None)
-    def test_setstate_rebuilds_from_in_memory_config_iorails(self, mock_iorails_init, _nemoguards_rails_config):
-        """__setstate__ uses the pickled config directly when config_path is unset
+    def test_setstate_rebuilds_from_in_memory_config_iorails(self, _nemoguards_rails_config):
+        """__setstate__ restores the pickled configuration when config_path is unset
         (in-memory configs from RailsConfig.from_content). NEMOGUARDS_CONFIG is
         IORails-compatible and __setstate__ uses the default use_iorails=True, so
         the rebuilt wrapper lands on IORails."""
         guardrails = Guardrails.__new__(Guardrails)
         guardrails.__setstate__({"config": _nemoguards_rails_config})
 
-        assert guardrails.config is _nemoguards_rails_config
+        assert guardrails.config == _nemoguards_rails_config
         assert guardrails.verbose is False
         # __init__ runs and routes to IORails for this config
         assert isinstance(guardrails.rails_engine, IORails)
-        mock_iorails_init.assert_called_once_with(_nemoguards_rails_config, llm=None)
+
+    def test_restores_an_in_memory_pickle_from_before_local_manifests(self):
+        config = RailsConfig.from_content(
+            config={
+                "rails": {
+                    "input": {"flows": ["regex check input"]},
+                    "config": {"regex_detection": {"input": {"patterns": ["private"]}}},
+                }
+            }
+        )
+        # This was the Pydantic state before RailsConfig had private manifest attributes.
+        legacy_state = config.__getstate__()
+        legacy_state["__pydantic_private__"] = None
+        legacy_config = RailsConfig.__new__(RailsConfig)
+        legacy_config.__setstate__(legacy_state)
+        app = Guardrails.__new__(Guardrails)
+        app.__setstate__({"config": legacy_config})
+
+        for restored in (app, pickle.loads(pickle.dumps(app))):
+            assert restored.check([{"role": "user", "content": "private"}]).status == RailStatus.BLOCKED
 
     @patch.object(LLMRails, "__init__", return_value=None)
     def test_setstate_rebuilds_from_in_memory_config_llmrails(self, mock_llmrails_init):
@@ -1818,7 +1827,7 @@ class TestGuardrailsPickle:
         guardrails = Guardrails.__new__(Guardrails)
         guardrails.__setstate__({"config": llmrails_only_config})
 
-        assert guardrails.config is llmrails_only_config
+        assert guardrails.config == llmrails_only_config
         assert guardrails.verbose is False
         # A transform rail cannot be compiled by IORails, so the wrapper falls back to LLMRails
         assert isinstance(guardrails.rails_engine, LLMRails)
@@ -2281,8 +2290,9 @@ class TestScopeGateCharacterization:
     @staticmethod
     def _gate_reason(flow: str, direction: SurfaceDirection):
         """Why the whole selection gate rejects a flow, compilation included."""
-        deps = _compile_only_deps(_make_iorails_config(rails=_IORAILS_BASE_RAILS))
-        return IORails._unservable_rails_reason([flow], direction, deps)
+        config = _make_iorails_config(rails={})
+        getattr(config.rails, direction.value).flows = [flow]
+        return IORails.unsupported_reason(config)
 
     def test_the_admitted_surfaces_are_exactly_the_pinned_set(self):
         """Every catalog surface in scope is one of the 68 named here, and vice versa."""

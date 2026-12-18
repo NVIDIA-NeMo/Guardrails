@@ -17,15 +17,24 @@
 
 import asyncio
 import logging
+import time
 import warnings
-from collections.abc import Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Coroutine, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal, Optional, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, TypeVar, Union
 
 from nemoguardrails.actions.rail_outcome import RailOutcome, TransformTarget
 from nemoguardrails.guardrails.actions.tool_call_action import ToolCallRailAction
 from nemoguardrails.guardrails.actions.tool_result_action import ToolResultRailAction
-from nemoguardrails.guardrails.compiled_rail import CompiledRail, RailDependencies, compile_rail
+from nemoguardrails.guardrails.compiled_rail import (
+    CompiledRail,
+    RailDependencies,
+    RailExecution,
+    RailPlan,
+    prepare_rail,
+)
 from nemoguardrails.guardrails.guardrails_types import (
     RailCallRecord,
     RailDirection,
@@ -94,10 +103,46 @@ _REWRITABLE_TARGET = {
     RailDirection.OUTPUT: TransformTarget.BOT_MESSAGE,
 }
 
+RailPlans = dict[tuple[SurfaceDirection, str], RailPlan]
+RailBindings = Mapping[tuple[SurfaceDirection, str], CompiledRail]
+
+
+def _configured_flows(
+    input_flows: list[str],
+    output_flows: list[str],
+    per_tool_call: Mapping[str, list[str]],
+    per_tool_result: Mapping[str, list[str]],
+) -> dict[SurfaceDirection, list[str]]:
+    def per_tool_flows(routes: Mapping[str, list[str]]) -> list[str]:
+        return list(dict.fromkeys(flow for flows in routes.values() for flow in flows))
+
+    return {
+        SurfaceDirection.INPUT: input_flows,
+        SurfaceDirection.OUTPUT: output_flows,
+        SurfaceDirection.TOOL_CALL: per_tool_flows(per_tool_call),
+        SurfaceDirection.TOOL_RESULT: per_tool_flows(per_tool_result),
+    }
+
+
+def prepare_rail_plans(
+    deps: RailDependencies, configured: Optional[Mapping[SurfaceDirection, list[str]]] = None
+) -> RailPlans:
+    if configured is None:
+        rails = deps.config.rails
+        configured = _configured_flows(
+            rails.input.flows, rails.output.flows, rails.tool_call.per_tool, rails.tool_result.per_tool
+        )
+    local_manifests = deps.config.local_rail_manifests
+    return {
+        (direction, flow): prepare_rail(flow, direction, deps, local_manifests.catalog if local_manifests else None)
+        for direction, flows in configured.items()
+        for flow in dict.fromkeys(flows)
+    }
+
 
 def _rewriting_flows(
-    rails: Mapping[tuple[RailDirection, str], CompiledRail],
-    direction: RailDirection,
+    rails: Mapping[tuple[SurfaceDirection, str], Union[CompiledRail, RailPlan]],
+    direction: SurfaceDirection,
     flows: Sequence[str],
 ) -> tuple[str, ...]:
     """The configured flows whose surface declares they may rewrite the text they check."""
@@ -285,12 +330,12 @@ def _blocked_after_rewrites(
 
 
 def _model_free_record(
-    flow: str, rail_type: str, result: RailResult, tool_name: Optional[str] = None
+    flow: str, rail_type: str, result: RailResult, tool_name: Optional[str] = None, action_name: Optional[str] = None
 ) -> RailCallRecord:
     """Build the per-rail GenerationLog record for a rail that reached no model."""
     base_name = _get_flow_name(flow) or flow
     model = _get_flow_model(flow)
-    action_name = base_name.replace(" ", "_")
+    action_name = action_name or base_name.replace(" ", "_")
     return RailCallRecord(
         flow=flow,
         rail_type=rail_type,
@@ -330,15 +375,16 @@ def _rail_call_record(
     result: RailResult,
     calls: Sequence["LLMCallInfo"] = (),
     tool_name: Optional[str] = None,
+    action_name: Optional[str] = None,
 ) -> RailCallRecord:
     """Build the per-rail GenerationLog record from a rail's result and the calls it made."""
-    record = _model_free_record(flow, rail_type, result, tool_name)
+    record = _model_free_record(flow, rail_type, result, tool_name, action_name)
     if not calls:
         return record
-    if len(calls) > 1:
-        # RailCallRecord holds one call. No in-scope rail makes two, so say so rather than drop silently.
-        log.warning("[%s] rail %s made %d model calls; recording only the last", get_request_id(), flow, len(calls))
-    return _merge_llm_call_info(record, calls[-1])
+    summary = _merge_llm_call_info(record, calls[-1])
+    if len(calls) == 1 and action_name is None:
+        return summary
+    return replace(summary, llm_calls=tuple(calls))
 
 
 class RailsManager:
@@ -361,8 +407,9 @@ class RailsManager:
         per_tool_result_flows: Optional[dict[str, list[str]]] = None,
         tracer: Optional["Tracer"] = None,
         content_capture_enabled: bool = False,
+        plans: Optional[RailPlans] = None,
     ) -> None:
-        """Compile a manifest-driven rail for each configured input and output flow."""
+        """Use the engine's prepared plans, or compile flows for a standalone manager."""
         # Both telemetry settings are no-ops without a tracer: the span helpers do nothing, and
         # content capture writes the rail's input and block reason onto spans that do not exist.
         self.engine_registry = engine_registry
@@ -387,17 +434,21 @@ class RailsManager:
         # Keyed by direction as well as flow: compilation is direction-specific, so a surface
         # the catalog offers in both directions and a config lists in both would otherwise
         # collide on one key and run whichever compiled last.
-        self._rails: dict[tuple[RailDirection, str], CompiledRail] = {}
-        configured = ((RailDirection.INPUT, self.input_flows), (RailDirection.OUTPUT, self.output_flows))
-        for direction, flows in configured:
-            for flow in flows:
-                self._rails[(direction, flow)] = compile_rail(flow, _SURFACE_DIRECTIONS[direction], deps)
+        self.bindings: RailBindings = {}
+        self._request_bindings: ContextVar[RailBindings] = ContextVar("rail_bindings")
+        configured = _configured_flows(
+            self.input_flows, self.output_flows, self.per_tool_call_flows, self.per_tool_result_flows
+        )
+        self.plans = plans if plans is not None else prepare_rail_plans(deps, configured)
+        if plans is None:
+            self.bindings = {key: plan.bind(deps) for key, plan in self.plans.items() if not plan.from_local_manifest}
 
         # Which rails may rewrite decides whether this config can run its rails concurrently at
         # all, which is settled once, here. The order they run in is not: it follows from the
         # configured flows, which stay the single source of truth for what runs.
         self.transform_flows: dict[RailDirection, tuple[str, ...]] = {
-            direction: _rewriting_flows(self._rails, direction, flows) for direction, flows in configured
+            direction: _rewriting_flows(self.plans, surface, configured[surface])
+            for direction, surface in _SURFACE_DIRECTIONS.items()
         }
         if any(self.transform_flows.values()):
             self._disable_parallel_execution()
@@ -407,35 +458,18 @@ class RailsManager:
         self._tool_call_actions = self._build_tool_actions(self.tool_call_flows, ToolCallRailAction)
         self._tool_result_actions = self._build_tool_actions(self.tool_result_flows, ToolResultRailAction)
 
-        self._per_tool_rails: dict[tuple[SurfaceDirection, str], CompiledRail] = {}
-        per_tool_configured = (
-            (SurfaceDirection.TOOL_CALL, self.per_tool_call_flows),
-            (SurfaceDirection.TOOL_RESULT, self.per_tool_result_flows),
-        )
-        for direction, per_tool in per_tool_configured:
-            unique_flows = {flow for flows in per_tool.values() for flow in flows}
-            for flow in unique_flows:
-                self._per_tool_rails[(direction, flow)] = compile_rail(flow, direction, deps)
-
         # No tool rail rewrites today; this mirrors the input/output rewrite check above so a
         # future rewriting tool rail is caught the same way instead of corrupted by concurrency.
         self.per_tool_transform_flows: dict[SurfaceDirection, tuple[str, ...]] = {
-            direction: tuple(
-                flow
-                for flow in {flow for flows in per_tool.values() for flow in flows}
-                if self._per_tool_rails[(direction, flow)].transform_target is not None
-            )
-            for direction, per_tool in per_tool_configured
+            direction: _rewriting_flows(self.plans, direction, configured[direction])
+            for direction in (SurfaceDirection.TOOL_CALL, SurfaceDirection.TOOL_RESULT)
         }
         if any(self.per_tool_transform_flows.values()):
             self._disable_tool_parallel_execution()
 
         self._http_client = create_http_client()
-        runtime_deps = replace(deps, http_client=self._http_client)
-        self._rails = {key: rail.with_runtime_dependencies(runtime_deps) for key, rail in self._rails.items()}
-        self._per_tool_rails = {
-            key: rail.with_runtime_dependencies(runtime_deps) for key, rail in self._per_tool_rails.items()
-        }
+        self._deps = replace(deps, http_client=self._http_client)
+        self.bindings = {key: rail.with_runtime_dependencies(self._deps) for key, rail in self.bindings.items()}
 
         log.info(
             "RailsManager initialized: input_flows=%s, output_flows=%s, tool_call_flows=%s, "
@@ -452,6 +486,38 @@ class RailsManager:
             self.tool_call_parallel,
             self.tool_result_parallel,
         )
+
+    @property
+    def _rails(self) -> RailBindings:
+        """Use the admitted request's bindings, or the latest bindings outside a request."""
+        return self._request_bindings.get(self.bindings)
+
+    @contextmanager
+    def use_bindings(self, bindings: RailBindings) -> Iterator[None]:
+        token = self._request_bindings.set(bindings)
+        try:
+            yield
+        finally:
+            self._request_bindings.reset(token)
+
+    def bind_actions(
+        self,
+        actions: Mapping[str, Callable],
+        params: Mapping[str, Any],
+        *,
+        action: Optional[str] = None,
+        parameter: Optional[str] = None,
+    ) -> None:
+        """Bind at startup or replace affected bindings together after a registration."""
+        updates = {}
+        for key, plan in self.plans.items():
+            if action is not None and plan.surface.action.name != action:
+                continue
+            if parameter is not None and not self.bindings[key].accepts_registered_param(parameter, params):
+                continue
+            updates[key] = plan.bind(self._deps, actions=actions, action_params=params)
+        if updates:
+            self.bindings = {**self.bindings, **updates}
 
     def _disable_parallel_execution(self) -> None:
         """Turn both directions sequential, because concurrent rails cannot carry a rewrite."""
@@ -813,12 +879,12 @@ class RailsManager:
     ) -> list[str]:
         """The flows this request runs, in the order it runs them: rewriting rails first."""
         active = self._enabled_flows(configured, enabled)
-        return _transforms_first(_rewriting_flows(self._rails, direction, active), active)
+        return _transforms_first(_rewriting_flows(self._rails, _SURFACE_DIRECTIONS[direction], active), active)
 
     def _configured_masks(self, direction: RailDirection) -> set[str]:
         """Every configured flow of *direction* free to rewrite its text, whether or not this request runs it."""
         configured = self.input_flows if direction is RailDirection.INPUT else self.output_flows
-        return set(_rewriting_flows(self._rails, direction, configured))
+        return set(_rewriting_flows(self._rails, _SURFACE_DIRECTIONS[direction], configured))
 
     def _nothing_ran(self, direction: RailDirection) -> RailResult:
         """The verdict when a request runs none of *direction*'s rails: allowed, with any configured mask unrun."""
@@ -857,6 +923,33 @@ class RailsManager:
             return matching_calls[0]
         return None
 
+    async def _execute_manifest_rail(
+        self,
+        direction: SurfaceDirection,
+        flow: str,
+        run: Awaitable[RailExecution],
+        *,
+        tool_name: Optional[str] = None,
+    ) -> RailResult:
+        """Run one compiled action and record the configured rail, action name and model calls."""
+        started_at = time.time()
+        execution = await run
+        result = _rail_result(execution.outcome)
+        if not result.is_safe:
+            result = replace(result, triggered_rail=_get_flow_name(flow) or flow)
+        record = _rail_call_record(
+            flow,
+            direction.value,
+            result,
+            execution.llm_calls,
+            tool_name=tool_name,
+            action_name=execution.action_name,
+        )
+        if execution.action_name is not None:
+            finished_at = time.time()
+            record = replace(record, started_at=started_at, finished_at=finished_at, duration=finished_at - started_at)
+        return replace(result, records=(record,))
+
     async def _run_rail(
         self,
         flow: str,
@@ -866,12 +959,9 @@ class RailsManager:
     ) -> RailResult:
         """Dispatch a single rail flow to its compiled rail and record what it did."""
         with rail_span(self._tracer, flow, direction) as span:
-            rail_execution = await self._rails[(direction, flow)].execute(messages, bot_response)
-            result = _rail_result(rail_execution.outcome)
-            if not result.is_safe:
-                result = replace(result, triggered_rail=_get_flow_name(flow) or flow)
-            records = (_rail_call_record(flow, direction.value.lower(), result, rail_execution.llm_calls),)
-            result = replace(result, records=records)
+            surface_direction = _SURFACE_DIRECTIONS[direction]
+            rail = self._rails[(surface_direction, flow)]
+            result = await self._execute_manifest_rail(surface_direction, flow, rail.execute(messages, bot_response))
             mark_rail_stop(span, result.is_safe)
             # CompiledRail converts an action error into a blocking outcome, so this branch is
             # reached on failures too and the redacted error text becomes the block reason.
@@ -959,17 +1049,16 @@ class RailsManager:
         """Dispatch one per-tool rail, passing the resolved ToolCall/ToolResult/Tool through."""
         tool_name = tool_call.function.name or tool_call.type
         rail_direction = RailDirection.OUTPUT if direction == SurfaceDirection.TOOL_CALL else RailDirection.INPUT
-        rail_type = "tool_call" if direction == SurfaceDirection.TOOL_CALL else "tool_result"
         with rail_span(self._tracer, flow, rail_direction) as span:
-            rail_execution = await self._per_tool_rails[(direction, flow)].execute(
-                [], tool_call=tool_call, tool_result=tool_result, tool_definition=tool_definition
+            rail = self._rails[(direction, flow)]
+            result = await self._execute_manifest_rail(
+                direction,
+                flow,
+                rail.execute([], tool_call=tool_call, tool_result=tool_result, tool_definition=tool_definition),
+                tool_name=tool_name,
             )
-            result = _rail_result(rail_execution.outcome)
             if not result.is_safe:
-                result = replace(result, triggered_rail=_get_flow_name(flow) or flow)
                 result = replace(result, tool_violations=(_per_tool_violation(result, direction, tool_call, index),))
-            record = _rail_call_record(flow, rail_type, result, rail_execution.llm_calls, tool_name=tool_name)
-            result = replace(result, records=(record,))
             mark_rail_stop(span, result.is_safe)
             if self._content_capture_enabled:
                 content: dict[str, Any] = {"tool_name": tool_name, "tool_call": tool_call.to_dict()}
