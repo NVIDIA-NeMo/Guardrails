@@ -16,6 +16,7 @@
 """Worker-owned HTTP/1.1 streaming transport for provider forwarding."""
 
 import asyncio
+import contextvars
 import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -93,11 +94,13 @@ class _ResponseStream(httpx.AsyncByteStream):
         close: Callable[[], Awaitable[None]],
         abort: Callable[[], Awaitable[None]],
         release: Callable[[], None],
+        on_abort_failure: Callable[["_ResponseStream"], None] | None = None,
     ):
         self._body = body
         self._close = close
         self._abort = abort
         self._release = release
+        self._on_abort_failure = on_abort_failure
         self._closed = False
         self._lock = asyncio.Lock()
 
@@ -122,7 +125,12 @@ class _ResponseStream(httpx.AsyncByteStream):
                 if self._close is self._abort:
                     raise
                 self._close = self._abort
-                await self._abort()
+                try:
+                    await self._abort()
+                except BaseException:
+                    if self._on_abort_failure is not None:
+                        self._on_abort_failure(self)
+                    raise
                 self._finish_close()
                 raise
             self._finish_close()
@@ -143,6 +151,8 @@ class GatewayHTTPTransport(httpx.AsyncBaseTransport):
         self._session: aiohttp.ClientSession | None = None
         self._connector: _GatewayConnector | None = None
         self._raw: set[httpx.AsyncHTTPTransport] = set()
+        self._closing = False
+        self._cleanup: set[asyncio.Task[None]] = set()
 
     def _session_for_request(self) -> aiohttp.ClientSession:
         if self._session is None:
@@ -271,10 +281,36 @@ class GatewayHTTPTransport(httpx.AsyncBaseTransport):
             self._raw.discard(raw)
             self._slots.release()
 
-        response.stream = _ResponseStream(stream.__aiter__(), close, raw.aclose, release)
+        response.stream = _ResponseStream(stream.__aiter__(), close, raw.aclose, release, self._retry_abort)
         return response
 
+    def _retry_abort(self, stream: _ResponseStream) -> None:
+        # The caller can disappear after bounded cleanup. Keep its slot reserved
+        # until the same serialized close succeeds, even if nobody else calls it.
+        async def retry() -> None:
+            delay = 0.1
+            while True:
+                await asyncio.sleep(delay)
+                try:
+                    async with asyncio.timeout(5):
+                        await stream.aclose()
+                    return
+                except Exception:
+                    delay = min(5, delay * 2)
+
+        if self._closing:
+            return
+        task = asyncio.create_task(retry(), context=contextvars.Context())
+        self._cleanup.add(task)
+        task.add_done_callback(self._cleanup.discard)
+
     async def aclose(self) -> None:
+        self._closing = True
+        if self._cleanup:
+            tasks = tuple(self._cleanup)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         try:
             if self._session is not None:
                 await self._session.close()

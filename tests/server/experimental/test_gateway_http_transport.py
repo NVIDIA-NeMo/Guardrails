@@ -527,3 +527,58 @@ async def test_gateway_evicts_idle_socket_when_other_transport_needs_capacity(mo
             assert peers[-1] == peers[-2]
         finally:
             await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_gateway_recovers_abandoned_fallback_after_abort_failure(monkeypatch, shutdown):
+    from nemoguardrails.server.experimental import _aiohttp_transport
+    from nemoguardrails.server.experimental._httpx_response import _HttpxResponseBody
+
+    monkeypatch.setattr(_aiohttp_transport, "_CONNECTIONS", 1)
+    send = httpx.AsyncHTTPTransport.handle_async_request
+    close_transport = httpx.AsyncHTTPTransport.aclose
+    recovered = asyncio.Event()
+
+    async def fail_abort_until_recovery(transport):
+        if not recovered.is_set():
+            raise OSError("abort failed")
+        await close_transport(transport)
+
+    async def fail_close(*args):
+        raise OSError("close failed")
+
+    async def interrupt_stream(transport, request):
+        response = await send(transport, request)
+        monkeypatch.setattr(response.stream, "aclose", fail_close)
+        return response
+
+    async def reply(request):
+        return web.Response(body=b"ok")
+
+    app = web.Application()
+    app.router.add_get("/", reply)
+    async with TestServer(app) as upstream:
+        runtime = ServerRuntime.create((), None)
+        client = runtime.http_client
+        url = str(upstream.make_url("/"))
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", interrupt_stream)
+                patch.setattr(httpx.AsyncHTTPTransport, "aclose", fail_abort_until_recovery)
+                request = client.build_request("GET", url, headers=[(b"X-Value", b"\xff")])
+                response = await client.send(request, stream=True)
+                await _HttpxResponseBody(response).aclose()
+                del response
+                with pytest.raises(httpx.PoolTimeout):
+                    await client.get(url, timeout=httpx.Timeout(2, pool=0.05))
+            if shutdown:
+                assert runtime._owned_transport is not None
+                (retry,) = runtime._owned_transport._cleanup
+                await runtime.close()
+                assert retry.done()
+                return
+            recovered.set()
+            assert (await client.get(url, timeout=2)).content == b"ok"
+        finally:
+            await runtime.close()
