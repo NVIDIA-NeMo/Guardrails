@@ -32,7 +32,7 @@ async def responses_proxy(
     checker,
     dispatches,
     *,
-    unknown_fields="forbid",
+    unknown_fields,
     http_transport=None,
     endpoint=RESPONSES_ENDPOINT,
     base_url="https://api.openai.com/v1",
