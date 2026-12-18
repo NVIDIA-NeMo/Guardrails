@@ -81,7 +81,7 @@ import warnings
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from nemoguardrails.logging.explain import LLMCallInfo
 
@@ -107,6 +107,10 @@ class RailsResult(BaseModel):
     status: RailStatus = Field(description="Status of the rails check: passed, modified, or blocked.")
     content: str = Field(description="The content after rails processing.")
     rail: Optional[str] = Field(default=None, description="Name of the rail that blocked the content.")
+    failed: bool = Field(
+        default=False,
+        description=("Whether the engine reported a rail execution failure. Such failures retain BLOCKED status."),
+    )
     reason: Optional[str] = Field(
         default=None,
         description="Why the rail blocked the content, when the engine reports it (IORails).",
@@ -542,6 +546,9 @@ class GenerationLog(BaseModel):
 
 
 class GenerationResponse(BaseModel):
+    # check_async needs the current turn's action status even when event logging is disabled.
+    _action_failed: bool = PrivateAttr(default=False)
+
     # TODO: add typing for the list of messages
     response: Union[str, List[dict]] = Field(description="The list of the generated messages.")
     llm_output: Optional[dict] = Field(default=None, description="Contains any additional output coming from the LLM.")
