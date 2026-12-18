@@ -1194,12 +1194,14 @@ def test_imported_action_in_configuration_directory(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stream_keeps_its_output_action_bindings(tmp_path):
+@pytest.mark.parametrize("speculative_generation", [False, True])
+async def test_stream_keeps_its_output_action_bindings(tmp_path, speculative_generation):
     manifest(tmp_path, direction="output", target="bot_message")
     write_config(
         tmp_path,
         extra={
             "rails": {
+                "input": {"speculative_generation": speculative_generation},
                 "output": {
                     "flows": ["case lookup"],
                     "streaming": {
@@ -1208,7 +1210,7 @@ async def test_stream_keeps_its_output_action_bindings(tmp_path):
                         "context_size": 0,
                         "chunk_size": 1,
                     },
-                }
+                },
             },
         },
     )
