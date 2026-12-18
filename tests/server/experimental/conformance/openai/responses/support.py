@@ -20,10 +20,10 @@ import httpx
 import pytest
 import yaml
 
-from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
-from nemoguardrails.server.experimental.provider.sse import iter_sse_events
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
+from guardrails_gateway.provider.sse import iter_sse_events
+from guardrails_gateway.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_with_rehydrated_bodies
 from tests.server.experimental.checkers import StaticChecker
 from tests.server.experimental.responses_proxy import responses_proxy

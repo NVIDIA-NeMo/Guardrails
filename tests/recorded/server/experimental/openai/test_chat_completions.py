@@ -32,18 +32,18 @@ import pytest
 import yaml
 from fastapi import FastAPI
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental._provider_transport import ProviderTransport
-from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway._provider_transport import ProviderTransport
+from guardrails_gateway.provider.integration import UpstreamSettings
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
+from guardrails_gateway.providers.openai.integration import create_openai_chat_router
 from tests.recorded.assertions import assert_request_payload
 from tests.recorded.cassette import cassette_request_jsons
 from tests.recorded.snapshots import snapshot

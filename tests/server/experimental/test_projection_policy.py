@@ -19,8 +19,8 @@ from typing import Annotated, ClassVar, Literal
 import pytest
 from pydantic import ConfigDict, Field, ValidationError
 
-from nemoguardrails.server.experimental.provider.payload import GuardedContentModel
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway.provider.payload import GuardedContentModel
+from guardrails_gateway.provider.projection_policy import (
     EXTENSION,
     ObjectPolicy,
     PolicyModel,
@@ -32,7 +32,7 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
     policy_json_schema,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from guardrails_gateway.provider.types import UnknownContentFieldPolicy
 
 
 def test_changed_python_policy_changes_coverage_and_export():
@@ -221,7 +221,7 @@ def test_replacement_policy_requires_subject():
 
 def test_text_binding_derivation_does_not_generate_schemas(monkeypatch):
     """Unrelated unions and schema-export availability cannot change a text path."""
-    import nemoguardrails.server.experimental.provider.projection_policy as policies
+    import guardrails_gateway.provider.projection_policy as policies
 
     class Request(PolicyModel):
         text: Annotated[str, guarded("user", min_length=2)]
@@ -369,7 +369,7 @@ def test_policy_models_reject_aliases_and_unpolicied_nested_models():
 
 
 def test_model_graph_visits_shared_models_once_and_rejects_name_collisions():
-    from nemoguardrails.server.experimental.provider.projection_policy import model_graph
+    from guardrails_gateway.provider.projection_policy import model_graph
 
     class Part(PolicyModel):
         text: Annotated[str, guarded("user")]
@@ -425,7 +425,7 @@ def test_extraction_requires_a_named_string_subject(annotation):
 @pytest.mark.parametrize("policy", list(UnknownContentFieldPolicy))
 @pytest.mark.parametrize("member", ["key", "Straße", "Key", "STRASSE", "Content", "future", "Content\n"])
 def test_explicit_export_member_rules_match_runtime(member, policy, export_policy_validator):
-    from nemoguardrails.server.experimental.provider.payload import GuardedContentModel, GuardedPayloadModel
+    from guardrails_gateway.provider.payload import GuardedContentModel, GuardedPayloadModel
 
     class Message(PolicyModel, GuardedContentModel):
         policy: ClassVar[ObjectPolicy] = ObjectPolicy(opaque=("key", "Straße"), unknown_fields="configurable")

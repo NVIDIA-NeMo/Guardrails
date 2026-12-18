@@ -13,7 +13,7 @@ selected LiteLLM endpoints through the router and HTTP dispatcher.
   covering inspected text, byte preservation, unsupported content, provider
   errors, and buffered/streaming behavior.
 - `dialects/test_litellm.py`: synthetic cases based on the
-  [reviewed LiteLLM source](../../../../../../nemoguardrails/server/experimental/providers/openai/dialects/litellm/README.md).
+  [reviewed LiteLLM source](../../../../../../gateway/src/guardrails_gateway/providers/openai/dialects/litellm/README.md).
   These check explicit selection, closed extension bags, empty-only content
   fields, and usage-only streaming events. Buffered extension permissions do
   not automatically apply to streaming events.

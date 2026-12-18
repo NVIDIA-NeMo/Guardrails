@@ -15,8 +15,8 @@
 
 """Check the declared upstream inventory without treating open schemas as coverage."""
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
 from tests.server.experimental.conformance.openai.litellm.support import OPENAPI, response_validator
 
 

@@ -18,7 +18,7 @@ import asyncio
 import pytest
 from openai._streaming import SSEDecoder
 
-from nemoguardrails.server.experimental.provider.sse import (
+from guardrails_gateway.provider.sse import (
     AmbiguousServerSentEvent,
     ServerSentEvent,
     ServerSentEventTooLarge,

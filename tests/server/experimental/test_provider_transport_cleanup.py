@@ -20,10 +20,10 @@ import httpx
 import pytest
 from starlette.requests import Request
 
-from nemoguardrails.server.experimental import _stream_cleanup
-from nemoguardrails.server.experimental._provider_transport import ProviderTransport
-from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
-from nemoguardrails.server.experimental.routers.passthrough import _passthrough_response
+from guardrails_gateway import _stream_cleanup
+from guardrails_gateway._provider_transport import ProviderTransport
+from guardrails_gateway.provider.integration import UpstreamSettings
+from guardrails_gateway.routers.passthrough import _passthrough_response
 from tests.server.experimental.test_httpx_response_cleanup import CheckpointStream
 
 

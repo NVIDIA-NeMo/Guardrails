@@ -21,25 +21,25 @@ from typing import Annotated
 import pytest
 from pydantic import BaseModel, create_model
 
-from nemoguardrails.server.experimental.provider import projection_policy
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway.provider import projection_policy
+from guardrails_gateway.provider.projection_policy import (
     PolicyModel,
     constrained,
     field_coverage,
     guarded,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.stream import (
+from guardrails_gateway.provider.stream import (
     StreamCapabilityProfile,
     StreamEventRole,
     StreamProjectionContract,
 )
-from nemoguardrails.server.experimental.provider.stream_classifier import (
+from guardrails_gateway.provider.stream_classifier import (
     StreamClassifierDefinition,
     StreamEventRule,
     build_stream_classifier,
 )
-from nemoguardrails.server.experimental.provider.stream_policy import stream_shape_coverage, stream_text_path
+from guardrails_gateway.provider.stream_policy import stream_shape_coverage, stream_text_path
 
 
 class TextDelta(PolicyModel):
@@ -207,7 +207,7 @@ def test_stream_path_rejects_union_containers_and_recursion():
 @pytest.mark.parametrize("mutation", ["path", "role", "coverage", "inventory"])
 def test_typed_classifier_rejects_policy_drift(mutation):
     """Binding mistakes must not downgrade guarded content to metadata."""
-    from nemoguardrails.server.experimental.provider import stream_policy
+    from guardrails_gateway.provider import stream_policy
 
     event = StreamEventRule(
         "text",
@@ -242,8 +242,8 @@ def test_typed_classifier_rejects_policy_drift(mutation):
 
 def test_typed_classifier_preserves_nullable_missing_text_and_checks_actual_text():
     """Validated bindings retain explicit missing-text behavior."""
-    from nemoguardrails.server.experimental.provider import stream_policy
-    from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
+    from guardrails_gateway.provider import stream_policy
+    from guardrails_gateway.provider.sse import ServerSentEvent
 
     event = StreamEventRule(
         "text",
@@ -290,7 +290,7 @@ def policy_definition(event, **changes):
 
 
 def test_typed_classifier_requires_policy_models():
-    from nemoguardrails.server.experimental.provider import stream_policy
+    from guardrails_gateway.provider import stream_policy
 
     class Untyped(BaseModel):
         kind: str
@@ -301,7 +301,7 @@ def test_typed_classifier_requires_policy_models():
 
 
 def test_typed_text_events_require_one_assistant_subject():
-    from nemoguardrails.server.experimental.provider import stream_policy
+    from guardrails_gateway.provider import stream_policy
 
     class UserText(PolicyModel):
         text: Annotated[str, guarded("user")]
@@ -315,7 +315,7 @@ def test_typed_text_events_require_one_assistant_subject():
 
 @pytest.mark.parametrize("sentinels", [((b" [DONE]", "done"),), ((b"[DONE]", "done"), (b"[DONE]", "done"))])
 def test_typed_classifier_requires_canonical_unique_sentinels(sentinels):
-    from nemoguardrails.server.experimental.provider import stream_policy
+    from guardrails_gateway.provider import stream_policy
 
     event = StreamEventRule(
         "text",

@@ -21,25 +21,25 @@ import pytest
 from fastapi import FastAPI
 from pydantic import model_validator
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentBlocked,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental._guarded_stream import StreamProcessingFailed
-from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
-from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
-from nemoguardrails.server.experimental.provider.stream import StreamBinding
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import (
+from guardrails_gateway._guarded_stream import StreamProcessingFailed
+from guardrails_gateway._http_kernel import BufferedHttpResponse
+from guardrails_gateway._streaming_http import StreamingHttpResponse
+from guardrails_gateway.provider.stream import StreamBinding
+from guardrails_gateway.providers.openai.chat_completions.endpoint import (
     CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_classifier import STREAM_CLASSIFIER
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_hooks import ChatCompletionsStreamHooks
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_projection import (
+from guardrails_gateway.providers.openai.chat_completions.stream_classifier import STREAM_CLASSIFIER
+from guardrails_gateway.providers.openai.chat_completions.stream_hooks import ChatCompletionsStreamHooks
+from guardrails_gateway.providers.openai.chat_completions.stream_projection import (
     ChatCompletionsStreamPayloadProjection,
 )
-from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
+from guardrails_gateway.providers.openai.errors import OPENAI_ERROR_MAPPING
+from guardrails_gateway.providers.openai.integration import create_openai_chat_router
 from tests.server.experimental.chat_fixtures import request_body, stream_event
 from tests.server.experimental.checkers import StaticChecker
 
@@ -86,7 +86,7 @@ def make_client(checker, stream_dispatch=None, buffered_dispatch=None, max_respo
 @pytest.mark.parametrize("failure", ["missing_dispatch", "event", "media_type", "encoding"])
 async def test_stream_errors_honor_endpoint_codes(failure, monkeypatch):
     """Endpoint codes survive failures before and after streaming headers."""
-    from nemoguardrails.server.experimental.providers.openai import integration
+    from guardrails_gateway.providers.openai import integration
 
     endpoint = replace(
         CHAT_COMPLETIONS_ENDPOINT,
@@ -120,7 +120,7 @@ async def post_stream(client, body=None, **kwargs):
 
 @pytest.mark.asyncio
 async def test_transforming_projection_never_checks_different_text_then_relays_original(monkeypatch):
-    from nemoguardrails.server.experimental.providers.openai import integration
+    from guardrails_gateway.providers.openai import integration
 
     class TransformingPayload(ChatCompletionsStreamPayloadProjection):
         @model_validator(mode="before")

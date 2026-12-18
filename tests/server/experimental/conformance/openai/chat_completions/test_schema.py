@@ -23,9 +23,9 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import field_coverage, model_graph
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import field_coverage, model_graph
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
 from tests.server.experimental.conformance.openai.chat_completions.fixtures.extract_source import (
     extract_chat_source,
     structural_fields,

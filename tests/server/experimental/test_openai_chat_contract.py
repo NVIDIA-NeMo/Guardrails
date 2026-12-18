@@ -26,29 +26,29 @@ import yaml
 from jsonschema import Draft202012Validator
 from pydantic import Field
 
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway.provider.projection_policy import (
     CONTRACT_VERSION,
     PolicyModel,
     constrained,
     export_payload_schema,
     guarded,
 )
-from nemoguardrails.server.experimental.providers.openai import source as openai_pin
-from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
+from guardrails_gateway.providers.openai import source as openai_pin
+from guardrails_gateway.providers.openai.chat_completions.request_binding import (
     PAYLOAD_CONTRACT as REQUEST_CONTRACT,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.request_projection import (
+from guardrails_gateway.providers.openai.chat_completions.request_projection import (
     ChatCompletionsGuardedRequestProjection,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.response_binding import (
+from guardrails_gateway.providers.openai.chat_completions.response_binding import (
     PAYLOAD_CONTRACT as RESPONSE_CONTRACT,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.response_projection import (
+from guardrails_gateway.providers.openai.chat_completions.response_projection import (
     ChatCompletionsGuardedResponseProjection,
 )
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
-SOURCE_PATH = REPOSITORY_ROOT / "nemoguardrails/server/experimental/contracts/openai/source.yaml"
+SOURCE_PATH = REPOSITORY_ROOT / "gateway/src/guardrails_gateway/contracts/openai/source.yaml"
 
 
 @pytest.fixture(scope="module")
@@ -105,7 +105,7 @@ def test_python_pin_matches_source_metadata(openai_source: dict[str, str]) -> No
 
 
 GUARD_CONTRACT_SCHEMA = (
-    Path(__file__).parents[3] / "nemoguardrails/server/experimental/contracts/guard-contract.schema.json"
+    Path(__file__).parents[3] / "gateway/src/guardrails_gateway/contracts/guard-contract.schema.json"
 )
 
 

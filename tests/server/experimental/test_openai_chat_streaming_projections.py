@@ -23,42 +23,42 @@ import yaml
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental._content_checker import ContentAllowed, StreamBufferingPolicy
-from nemoguardrails.server.experimental._guarded_stream import guard_provider_stream
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway._content_checker import ContentAllowed, StreamBufferingPolicy
+from guardrails_gateway._guarded_stream import guard_provider_stream
+from guardrails_gateway.provider.projection_policy import (
     EXTENSION,
     export_payload_schema,
     field_coverage,
     field_policy,
     model_graph,
 )
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
-from nemoguardrails.server.experimental.provider.stream import (
+from guardrails_gateway.provider.sse import ServerSentEvent
+from guardrails_gateway.provider.stream import (
     ClassifiedStreamAdapter,
     StreamBinding,
     StreamEventRole,
     UnsupportedProviderStream,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownContentFieldPolicy
-from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
+from guardrails_gateway.provider.types import GuardedMessage, UnknownContentFieldPolicy
+from guardrails_gateway.providers.openai.chat_completions.request_binding import (
     PAYLOAD_CONTRACT,
     REQUEST_CONSTRAINED_FIELDS,
     REQUEST_GUARDED_FIELDS,
     REQUEST_OPAQUE_FIELDS,
     STREAM_SELECTOR_FIELD,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_classifier import (
+from guardrails_gateway.providers.openai.chat_completions.stream_classifier import (
     STREAM_CLASSIFIER,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_hooks import (
+from guardrails_gateway.providers.openai.chat_completions.stream_hooks import (
     ChatCompletionsStreamHooks,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_projection import (
+from guardrails_gateway.providers.openai.chat_completions.stream_projection import (
     ChatCompletionsStreamDeltaProjection,
     ChatCompletionsStreamErrorProjection,
     ChatCompletionsStreamPayloadProjection,
 )
-from nemoguardrails.server.experimental.providers.openai.errors import render_openai_error
+from guardrails_gateway.providers.openai.errors import render_openai_error
 
 
 def event(payload):
@@ -210,10 +210,10 @@ def test_stream_hooks_frame_provider_native_error_and_terminal_events():
 @pytest.mark.parametrize(
     "module",
     [
-        "nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding",
-        "nemoguardrails.server.experimental.providers.openai.chat_completions.stream_projection",
-        "nemoguardrails.server.experimental.providers.openai.chat_completions.stream_classifier",
-        "nemoguardrails.server.experimental.providers.openai.chat_completions.stream_hooks",
+        "guardrails_gateway.providers.openai.chat_completions.request_binding",
+        "guardrails_gateway.providers.openai.chat_completions.stream_projection",
+        "guardrails_gateway.providers.openai.chat_completions.stream_classifier",
+        "guardrails_gateway.providers.openai.chat_completions.stream_hooks",
     ],
 )
 def test_stream_modules_import_in_a_fresh_interpreter(module):
@@ -229,7 +229,7 @@ def test_stream_modules_import_in_a_fresh_interpreter(module):
 
 def test_stream_declarations_preserve_transport_shapes_and_provenance():
     """Check the staged stream declarations without a second authored policy."""
-    contracts = Path(__file__).parents[3] / "nemoguardrails/server/experimental/contracts/openai"
+    contracts = Path(__file__).parents[3] / "gateway/src/guardrails_gateway/contracts/openai"
     source = yaml.safe_load((contracts / "source.yaml").read_text(encoding="utf-8"))
     assert STREAM_CLASSIFIER.require_event_type is False
     assert STREAM_CLASSIFIER.non_data_shape == "keepalive"

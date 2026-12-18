@@ -19,29 +19,29 @@ import json
 import anyio
 import pytest
 
-from nemoguardrails.server.experimental import _stream_cleanup
-from nemoguardrails.server.experimental._buffered_kernel import (
+from guardrails_gateway import _stream_cleanup
+from guardrails_gateway._buffered_kernel import (
     OperationBlocked,
     OperationCheckFailed,
     OperationModificationUnsupported,
     OperationProjectionFailed,
 )
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental._guarded_stream import (
+from guardrails_gateway._guarded_stream import (
     StreamProcessingFailed,
     StreamUpstreamFailed,
     UnsupportedStreamInspection,
     guard_provider_stream,
     validate_streaming_policy,
 )
-from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
-from nemoguardrails.server.experimental._json_payload import parse_json_object
-from nemoguardrails.server.experimental.provider.stream import (
+from guardrails_gateway._http_kernel import BufferedHttpResponse
+from guardrails_gateway._json_payload import parse_json_object
+from guardrails_gateway.provider.stream import (
     ClassifiedStreamAdapter,
     GuardedStreamEvent,
     StreamCapabilityProfile,
@@ -50,7 +50,7 @@ from nemoguardrails.server.experimental.provider.stream import (
     StreamShapeCoverage,
     UnsupportedProviderStream,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from guardrails_gateway.provider.types import GuardedMessage
 
 _CONTRACT = StreamProjectionContract(
     projection_id="test.stream",
@@ -625,7 +625,7 @@ class FailingEndHooks(Hooks):
 )
 async def test_stream_failures_are_logged_by_type_only(caplog, source, checker, hooks, expected):
     """Failure messages and tracebacks can carry private text, so only types reach the log."""
-    caplog.set_level("DEBUG", logger="nemoguardrails.server.experimental._guarded_stream")
+    caplog.set_level("DEBUG", logger="guardrails_gateway._guarded_stream")
 
     await collect(source(), checker(), hooks(), policy=StreamBufferingPolicy(2, 0))
 
@@ -637,7 +637,7 @@ async def test_stream_failures_are_logged_by_type_only(caplog, source, checker, 
 
 @pytest.mark.asyncio
 async def test_blocked_stream_is_not_logged_as_a_failure(caplog):
-    caplog.set_level("DEBUG", logger="nemoguardrails.server.experimental._guarded_stream")
+    caplog.set_level("DEBUG", logger="guardrails_gateway._guarded_stream")
 
     await collect(Source([stream_event({"text": "secret"})]), StaticChecker([ContentBlocked("blocked")]), Hooks())
 

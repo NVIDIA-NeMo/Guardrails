@@ -24,12 +24,12 @@ import pytest
 @pytest.mark.parametrize(
     "module",
     [
-        "nemoguardrails.server.experimental",
-        "nemoguardrails.server.experimental._buffered_kernel",
-        "nemoguardrails.server.experimental._content_checker",
-        "nemoguardrails.server.experimental._guarded_operation",
-        "nemoguardrails.server.experimental._http_kernel",
-        "nemoguardrails.server.experimental.provider.types",
+        "guardrails_gateway",
+        "guardrails_gateway._buffered_kernel",
+        "guardrails_gateway._content_checker",
+        "guardrails_gateway._guarded_operation",
+        "guardrails_gateway._http_kernel",
+        "guardrails_gateway.provider.types",
     ],
 )
 def test_private_kernel_modules_import_in_a_fresh_interpreter(module):

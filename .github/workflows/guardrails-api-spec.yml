@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "nemoguardrails/**"
+      - "gateway/**"
       - "scripts/export_openapi.py"
       - "scripts/export_hooks_openapi.py"
       - "tests/server/test_export_hooks_openapi.py"
@@ -24,6 +25,7 @@ on:
     branches: [develop]
     paths:
       - "nemoguardrails/**"
+      - "gateway/**"
       - "scripts/export_openapi.py"
       - "scripts/export_hooks_openapi.py"
       - "tests/server/test_export_hooks_openapi.py"

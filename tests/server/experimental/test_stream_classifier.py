@@ -20,8 +20,8 @@ from typing import Literal
 import pytest
 from pydantic import BaseModel, model_validator
 
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
-from nemoguardrails.server.experimental.provider.stream import (
+from guardrails_gateway.provider.sse import ServerSentEvent
+from guardrails_gateway.provider.stream import (
     GuardedStreamEvent,
     StreamCapabilityProfile,
     StreamEventRole,
@@ -30,7 +30,7 @@ from nemoguardrails.server.experimental.provider.stream import (
     UnsupportedProviderStream,
     validate_stream_event,
 )
-from nemoguardrails.server.experimental.provider.stream_classifier import (
+from guardrails_gateway.provider.stream_classifier import (
     StreamArraySelection,
     StreamClassifierDefinition,
     StreamEventRule,

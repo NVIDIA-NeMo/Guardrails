@@ -21,17 +21,17 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from nemoguardrails.server.experimental._application import create_proxy_application
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway._application import create_proxy_application
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.integration import (
+from guardrails_gateway.providers.openai.integration import (
     create_openai_chat_integration,
     create_openai_integration,
 )
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.rails import ConfigEntry
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway.rails import ConfigEntry
 from tests.server.experimental.test_openai_responses_projections import response_payload
 from tests.server.experimental.test_openai_responses_streaming_projections import event_bytes
 

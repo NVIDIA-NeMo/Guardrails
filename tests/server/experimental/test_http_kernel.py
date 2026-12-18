@@ -23,24 +23,24 @@ import pytest_asyncio
 from fastapi import FastAPI
 from starlette.requests import Request
 
-from nemoguardrails.server.experimental._buffered_kernel import (
+from guardrails_gateway._buffered_kernel import (
     OperationBlocked,
     OperationCheckFailed,
     OperationModificationUnsupported,
     OperationProjectionFailed,
 )
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
     ContentInspectionPolicy,
 )
-from nemoguardrails.server.experimental._guarded_operation import (
+from guardrails_gateway._guarded_operation import (
     BufferedGuardedOperation,
     ContentInspectionNotApplicable,
     UnsupportedGuardedPayload,
 )
-from nemoguardrails.server.experimental._http_kernel import (
+from guardrails_gateway._http_kernel import (
     BufferedHttpResponse,
     GuardedHttpOperation,
     GuardedOperationPath,
@@ -56,7 +56,7 @@ from nemoguardrails.server.experimental._http_kernel import (
     _request_path,
     create_http_proxy_router,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from guardrails_gateway.provider.types import GuardedMessage
 
 
 @pytest.mark.parametrize(

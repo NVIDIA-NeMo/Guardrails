@@ -11,7 +11,7 @@ contents as opaque.
 - [Native Responses recordings](../../../../../recorded/server/experimental/openai/test_responses.py):
   buffered/streaming success and invalid-model HTTP errors from OpenAI.
 - [LiteLLM Responses recordings](../../../../../recorded/server/experimental/openai/test_litellm_responses.py)
-  and [dialect source evidence](../../../../../../nemoguardrails/server/experimental/providers/openai/dialects/litellm/responses.md):
+  and [dialect source evidence](../../../../../../gateway/src/guardrails_gateway/providers/openai/dialects/litellm/responses.md):
   gateway success in both modes and the reviewed root SSE `model` annotation.
 
 `test_schema.py` audits the bound request, response, and event models and their
@@ -58,7 +58,7 @@ original payload.
 | Reasoning summaries/content, citations, and logprobs | Nonempty additional text channels are rejected. |
 | Encrypted reasoning and reviewed response metadata | Opaque, including nested values; no claim of inspection. |
 
-The [native policy](../../../../../../nemoguardrails/server/experimental/providers/openai/responses/README.md)
+The [native policy](../../../../../../gateway/src/guardrails_gateway/providers/openai/responses/README.md)
 defines accepted forms, trusted overrides, and storage/retrieval limitations.
 Request `store` restrictions do not change the opaque response echo.
 

@@ -23,13 +23,13 @@ import yaml
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import EXTENSION
+from guardrails_gateway.provider.types import UnknownContentFieldPolicy
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.server.experimental.test_openai_responses_projections import output_message, response_payload
 
-CONTRACTS = Path(__file__).parents[3] / "nemoguardrails/server/experimental/contracts"
+CONTRACTS = Path(__file__).parents[3] / "gateway/src/guardrails_gateway/contracts"
 
 
 def test_responses_export_matches_checked_in_artifact_and_format():
