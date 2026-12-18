@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import ValidationError as SchemaValidationError
 
 from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 
 
 def _reject_case_aliases(validator, reviewed, instance, schema):
@@ -35,7 +35,7 @@ def _reject_case_aliases(validator, reviewed, instance, schema):
 _ExportPolicyValidator = validators.extend(Draft202012Validator, {"x-test-reviewed-properties": _reject_case_aliases})
 
 
-def _lower_export(node: object, policy: UnknownContentFieldPolicy) -> object:
+def _lower_export(node: object, policy: UnknownFieldPolicy) -> object:
     """Derive a JSON Schema validator input from an exported payload schema alone.
 
     Configurable objects accept unknown members only under trusted ALLOW. Any
@@ -49,7 +49,7 @@ def _lower_export(node: object, policy: UnknownContentFieldPolicy) -> object:
     lowered = {key: _lower_export(value, policy) for key, value in node.items() if key != EXTENSION}
     if "properties" in node:
         if node.get(EXTENSION, {}).get("unknown_fields") == "configurable":
-            lowered["additionalProperties"] = policy == UnknownContentFieldPolicy.ALLOW
+            lowered["additionalProperties"] = policy == UnknownFieldPolicy.ALLOW
         if node.get(EXTENSION, {}).get("reject_case_aliases") is True:
             lowered["x-test-reviewed-properties"] = list(node["properties"])
         lowered["properties"] = {name: _lower_export(child, policy) for name, child in node["properties"].items()}

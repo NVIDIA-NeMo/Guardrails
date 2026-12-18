@@ -39,7 +39,7 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
     field_coverage,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
     CAPABILITY_PROFILE as REQUEST_PROFILE,
 )
@@ -372,12 +372,10 @@ def test_trusted_unknown_field_policy_opens_only_configurable_objects():
     request = _request(messages=[{"role": "user", "content": "question", "future": 1}])
     with pytest.raises(ValidationError, match="unreviewed fields are forbidden: future"):
         ChatCompletionsGuardedRequest.validate_payload(request)
-    ChatCompletionsGuardedRequest.validate_payload(request, unknown_content_fields=UnknownContentFieldPolicy.ALLOW)
+    ChatCompletionsGuardedRequest.validate_payload(request, unknown_fields=UnknownFieldPolicy.ALLOW)
 
     with pytest.raises(ValidationError, match="unreviewed fields are forbidden: future"):
-        ChatCompletionsGuardedRequest.validate_payload(
-            _request(future=1), unknown_content_fields=UnknownContentFieldPolicy.ALLOW
-        )
+        ChatCompletionsGuardedRequest.validate_payload(_request(future=1), unknown_fields=UnknownFieldPolicy.ALLOW)
 
 
 @pytest.mark.parametrize(
@@ -617,7 +615,7 @@ _CHOICE = {"index": 0, "finish_reason": "stop", "message": {"role": "assistant",
 _RESPONSE = {"id": "r", "choices": [_CHOICE], "usage": {"total_tokens": 1}}
 
 
-@pytest.mark.parametrize("policy", list(UnknownContentFieldPolicy))
+@pytest.mark.parametrize("policy", list(UnknownFieldPolicy))
 @pytest.mark.parametrize(
     ("model", "document"),
     [
@@ -659,7 +657,7 @@ def test_export_derived_acceptance_matches_handwritten_runtime(model, document, 
     exported = export_payload_schema(model, projection_id=model.projection_contract.projection_id)
     derived = export_policy_validator(exported, policy).is_valid(document)
     try:
-        model.validate_payload(document, unknown_content_fields=policy)
+        model.validate_payload(document, unknown_fields=policy)
         handwritten = True
     except ValidationError:
         handwritten = False

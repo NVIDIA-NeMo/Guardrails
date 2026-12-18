@@ -39,7 +39,7 @@ from nemoguardrails.server.experimental.provider.stream import (
     StreamEventRole,
     UnsupportedProviderStream,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
     PAYLOAD_CONTRACT,
     REQUEST_CONSTRAINED_FIELDS,
@@ -487,7 +487,7 @@ _CHUNK = chunk({"content": "safe"}, finish_reason="stop")
 _ERROR = {"error": {"message": "failed", "type": "server_error"}}
 
 
-@pytest.mark.parametrize("policy", list(UnknownContentFieldPolicy))
+@pytest.mark.parametrize("policy", list(UnknownFieldPolicy))
 @pytest.mark.parametrize(
     ("model", "document"),
     [
@@ -515,7 +515,7 @@ def test_stream_export_member_policy_matches_projections(model, document, policy
     exported = export_payload_schema(model, projection_id=model.__name__)
     derived = export_policy_validator(exported, policy).is_valid(document)
     try:
-        model.validate_payload(document, unknown_content_fields=policy)
+        model.validate_payload(document, unknown_fields=policy)
         runtime = True
     except ValidationError:
         runtime = False

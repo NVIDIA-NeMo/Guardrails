@@ -32,7 +32,7 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
     policy_json_schema,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 
 
 def test_changed_python_policy_changes_coverage_and_export():
@@ -95,7 +95,7 @@ def test_object_policy_uses_model_identity_not_schema_titles(export, export_poli
         assert expected in node["properties"]
     assert "right_metadata" not in schema["properties"]["left"]["properties"]
     payload = {"left": {"text": "q", "left_metadata": 1}, "right": {"value": "v", "right_metadata": 2}}
-    validator = export_policy_validator(schema, UnknownContentFieldPolicy.FORBID)
+    validator = export_policy_validator(schema, UnknownFieldPolicy.FORBID)
     assert validator.is_valid(payload)
     Root.model_validate(payload)
     payload["left"]["unreviewed"] = "x"
@@ -165,6 +165,22 @@ def test_helpers_reject_unsupported_constraint_names(helper, constraint):
         helper(**{constraint: 1})
 
 
+def test_existing_bindings_can_use_the_legacy_field_policy_keyword():
+    from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+
+    class Message(PolicyModel, GuardedContentModel):
+        policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable")
+        content: Annotated[str, guarded("user")]
+
+    payload = {"content": "q", "future": 1}
+    legacy = Message.validate_payload(payload, unknown_content_fields=UnknownContentFieldPolicy.ALLOW)
+    assert legacy == Message.validate_payload(payload, unknown_fields=UnknownFieldPolicy.ALLOW)
+    with pytest.raises(TypeError, match="Specify only one"):
+        Message.validate_payload(
+            payload, unknown_fields=UnknownFieldPolicy.FORBID, unknown_content_fields=UnknownContentFieldPolicy.ALLOW
+        )
+
+
 def test_policy_models_are_closed_unless_configurable_fields_are_allowed():
     class Message(PolicyModel, GuardedContentModel):
         policy: ClassVar[ObjectPolicy] = ObjectPolicy(opaque=("model",), unknown_fields="configurable")
@@ -173,17 +189,17 @@ def test_policy_models_are_closed_unless_configurable_fields_are_allowed():
     class Root(PolicyModel, GuardedContentModel):
         content: Annotated[str, guarded("user")]
 
-    allow = UnknownContentFieldPolicy.ALLOW
+    allow = UnknownFieldPolicy.ALLOW
     Message.model_validate({"content": "q", "model": "m"})
     for model in (Message, Root):
         with pytest.raises(ValidationError, match="unreviewed fields are forbidden: unreviewed"):
             model.model_validate({"content": "q", "unreviewed": "x"})
-    Message.validate_payload({"content": "q", "unreviewed": "x"}, unknown_content_fields=allow)
+    Message.validate_payload({"content": "q", "unreviewed": "x"}, unknown_fields=allow)
     with pytest.raises(ValidationError, match="unreviewed fields are forbidden"):
-        Root.validate_payload({"content": "q", "unreviewed": "x"}, unknown_content_fields=allow)
+        Root.validate_payload({"content": "q", "unreviewed": "x"}, unknown_fields=allow)
     for variant in ({"Content": "x"}, {"MODEL": "x"}, {"cOnTeNt": "x"}):
         with pytest.raises(ValidationError, match="only by case"):
-            Message.validate_payload({"content": "q", **variant}, unknown_content_fields=allow)
+            Message.validate_payload({"content": "q", **variant}, unknown_fields=allow)
 
 
 @pytest.mark.parametrize(
@@ -316,7 +332,7 @@ def test_export_does_not_require_contract_yaml(monkeypatch):
     assert export_payload_schema(Request, projection_id="test.request")["type"] == "object"
 
 
-@pytest.mark.parametrize("policy", list(UnknownContentFieldPolicy))
+@pytest.mark.parametrize("policy", list(UnknownFieldPolicy))
 @pytest.mark.parametrize(
     ("member", "forbid", "allow"),
     [
@@ -341,13 +357,13 @@ def test_export_reference_matches_unicode_casefold_and_exact_names(
     document = {"message": "q", member: "x"}
     exported = export_payload_schema(Content, projection_id="test.casefold")
     derived = export_policy_validator(exported, policy).is_valid(document)
-    expected = allow if policy == UnknownContentFieldPolicy.ALLOW else forbid
+    expected = allow if policy == UnknownFieldPolicy.ALLOW else forbid
     assert derived is expected
     if expected:
-        Content.validate_payload(document, unknown_content_fields=policy)
+        Content.validate_payload(document, unknown_fields=policy)
     else:
         with pytest.raises(ValidationError):
-            Content.validate_payload(document, unknown_content_fields=policy)
+            Content.validate_payload(document, unknown_fields=policy)
 
 
 def test_policy_models_reject_aliases_and_unpolicied_nested_models():
@@ -422,7 +438,7 @@ def test_extraction_requires_a_named_string_subject(annotation):
         text_location(root)
 
 
-@pytest.mark.parametrize("policy", list(UnknownContentFieldPolicy))
+@pytest.mark.parametrize("policy", list(UnknownFieldPolicy))
 @pytest.mark.parametrize("member", ["key", "Straße", "Key", "STRASSE", "Content", "future", "Content\n"])
 def test_explicit_export_member_rules_match_runtime(member, policy, export_policy_validator):
     from nemoguardrails.server.experimental.provider.payload import GuardedContentModel, GuardedPayloadModel
@@ -436,16 +452,14 @@ def test_explicit_export_member_rules_match_runtime(member, policy, export_polic
 
     document = {"message": {"content": "q", member: "opaque"}}
     exported = export_payload_schema(Request, projection_id="example.request")
-    expected = member in {"key", "Straße"} or (
-        policy == UnknownContentFieldPolicy.ALLOW and member in {"future", "Content\n"}
-    )
+    expected = member in {"key", "Straße"} or (policy == UnknownFieldPolicy.ALLOW and member in {"future", "Content\n"})
     assert export_policy_validator(exported, policy).is_valid(document) is expected
     if expected:
-        Request.validate_payload(document, unknown_content_fields=policy)
+        Request.validate_payload(document, unknown_fields=policy)
     else:
         with pytest.raises(ValidationError):
-            Request.validate_payload(document, unknown_content_fields=policy)
-    if policy == UnknownContentFieldPolicy.ALLOW and member in {"Key", "STRASSE", "Content"}:
+            Request.validate_payload(document, unknown_fields=policy)
+    if policy == UnknownFieldPolicy.ALLOW and member in {"Key", "STRASSE", "Content"}:
         del exported["properties"]["message"][EXTENSION]["reject_case_aliases"]
         assert export_policy_validator(exported, policy).is_valid(document)
 

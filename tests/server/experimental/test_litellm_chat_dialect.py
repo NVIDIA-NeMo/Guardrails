@@ -43,7 +43,7 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
 )
 from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
 from nemoguardrails.server.experimental.provider.stream import StreamEventRole, UnsupportedProviderStream
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
@@ -108,7 +108,7 @@ def test_optional_extension_containers(location, value):
         False,
     ],
 )
-@pytest.mark.parametrize("override", list(UnknownContentFieldPolicy))
+@pytest.mark.parametrize("override", list(UnknownFieldPolicy))
 def test_extension_containers_are_never_opaque(location, value, override):
     payload = response_payload()
     target = payload["choices"][0]
@@ -116,7 +116,7 @@ def test_extension_containers_are_never_opaque(location, value, override):
         target = target["message"]
     target["provider_specific_fields"] = value
     with pytest.raises(ValidationError):
-        response_model().validate_payload(payload, unknown_content_fields=override)
+        response_model().validate_payload(payload, unknown_fields=override)
     assert not Draft202012Validator(export_guard_contract(LITELLM_CHAT_COMPLETIONS_ENDPOINT)["response"]).is_valid(
         payload
     )
@@ -133,7 +133,7 @@ def test_unreviewed_response_fields_remain_closed(location, field):
         target = target["message"]
     target[field] = "hidden"
     with pytest.raises(ValidationError):
-        response_model().validate_payload(payload, unknown_content_fields=UnknownContentFieldPolicy.ALLOW)
+        response_model().validate_payload(payload, unknown_fields=UnknownFieldPolicy.ALLOW)
 
 
 def test_dialect_rebinds_nested_models_without_mutating_openai():

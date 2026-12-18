@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
 from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.server.experimental.test_openai_responses_projections import output_message, response_payload
 
@@ -55,7 +55,7 @@ def test_exported_variant_cardinality_matches_bound_validation(output, export_po
     model = RESPONSES_ENDPOINT.guarded_response_model
     document = {"output": output}
     validator = export_policy_validator(
-        export_guard_contract(RESPONSES_ENDPOINT)["response"], UnknownContentFieldPolicy.FORBID
+        export_guard_contract(RESPONSES_ENDPOINT)["response"], UnknownFieldPolicy.FORBID
     )
     if validator.is_valid(document):
         model.validate_payload(document)
@@ -96,9 +96,7 @@ def test_stream_export_preserves_all_bound_event_selections_and_missing_text_rul
 )
 def test_exported_storage_constraint_matches_runtime(storage_fields, export_policy_validator):
     document = {"input": "question", **storage_fields}
-    validator = export_policy_validator(
-        export_guard_contract(RESPONSES_ENDPOINT)["request"], UnknownContentFieldPolicy.FORBID
-    )
+    validator = export_policy_validator(export_guard_contract(RESPONSES_ENDPOINT)["request"], UnknownFieldPolicy.FORBID)
     accepted = storage_fields == {"store": False} and type(storage_fields.get("store")) is bool
     assert validator.is_valid(document) is accepted
     if accepted:

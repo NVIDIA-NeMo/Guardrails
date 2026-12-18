@@ -22,7 +22,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
@@ -62,7 +62,7 @@ def test_reviewed_reasoning_preserves_payload_and_assistant_text(stream, items):
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["buffered", "stream"])
-@pytest.mark.parametrize("unknown", list(UnknownContentFieldPolicy))
+@pytest.mark.parametrize("unknown", list(UnknownFieldPolicy))
 @pytest.mark.parametrize(
     "items",
     [
@@ -82,7 +82,7 @@ def test_reviewed_reasoning_preserves_payload_and_assistant_text(stream, items):
 def test_plaintext_unknown_fields_and_malformed_items_remain_rejected(stream, unknown, items):
     payload = payload_with_reasoning(stream, items)
     with pytest.raises(ValidationError):
-        model_for(stream).validate_payload(payload, unknown_content_fields=unknown)
+        model_for(stream).validate_payload(payload, unknown_fields=unknown)
     assert not validator_for(stream).is_valid(payload)
 
 
@@ -93,5 +93,5 @@ def test_reasoning_permissions_do_not_open_extension_bags(stream):
         "reasoning_items": [REASONING]
     }
     with pytest.raises(ValidationError):
-        model_for(stream).validate_payload(payload, unknown_content_fields=UnknownContentFieldPolicy.ALLOW)
+        model_for(stream).validate_payload(payload, unknown_fields=UnknownFieldPolicy.ALLOW)
     assert not validator_for(stream).is_valid(payload)

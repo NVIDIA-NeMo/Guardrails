@@ -20,7 +20,7 @@ from copy import deepcopy
 import pytest
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.responses.request_binding import ResponsesGuardedRequest
 from nemoguardrails.server.experimental.providers.openai.responses.response_binding import ResponsesGuardedResponse
 
@@ -122,7 +122,7 @@ def test_request_rejects_cache_only_generation_and_unreviewed_cache_controls(opt
     with pytest.raises(ValidationError):
         ResponsesGuardedRequest.validate_payload(
             {"input": "hello", "store": False, "prompt_cache_options": options},
-            unknown_content_fields=UnknownContentFieldPolicy.ALLOW,
+            unknown_fields=UnknownFieldPolicy.ALLOW,
         )
 
 
@@ -180,10 +180,10 @@ def test_nested_response_text_is_closed_and_disallows_side_channels(field, value
 def test_only_declared_configurable_objects_allow_trusted_unknown_fields():
     payload = response_payload()
     payload["output"][1]["future_metadata"] = 1
-    ResponsesGuardedResponse.validate_payload(payload, unknown_content_fields=UnknownContentFieldPolicy.ALLOW)
+    ResponsesGuardedResponse.validate_payload(payload, unknown_fields=UnknownFieldPolicy.ALLOW)
     payload["future_text"] = "hidden"
     with pytest.raises(ValidationError):
-        ResponsesGuardedResponse.validate_payload(payload, unknown_content_fields=UnknownContentFieldPolicy.ALLOW)
+        ResponsesGuardedResponse.validate_payload(payload, unknown_fields=UnknownFieldPolicy.ALLOW)
 
 
 def test_declared_payload_coverage_is_derived_not_a_second_inventory():

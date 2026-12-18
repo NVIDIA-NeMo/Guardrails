@@ -40,9 +40,9 @@ from nemoguardrails.server.experimental.provider.payload import (
     PayloadProjectionContract,
     ProjectionFieldCoverage,
     ProjectionModelContract,
-    unknown_content_field_policy,
+    unknown_field_policy,
 )
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 
 EXTENSION = "x-nemo-guardrails"
 CONTRACT_VERSION = "1.0.0-alpha.1"
@@ -220,8 +220,7 @@ class PolicyModel(BaseModel):
             if reviewed_name is not None:
                 raise ValueError(f"field {name!r} differs from reviewed field {reviewed_name!r} only by case")
         allowed = (
-            self.policy.unknown_fields == "configurable"
-            and unknown_content_field_policy(info) == UnknownContentFieldPolicy.ALLOW
+            self.policy.unknown_fields == "configurable" and unknown_field_policy(info) == UnknownFieldPolicy.ALLOW
         )
         if unreviewed and not allowed:
             raise ValueError(f"unreviewed fields are forbidden: {', '.join(unreviewed)}")
