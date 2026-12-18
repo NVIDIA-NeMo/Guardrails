@@ -15,9 +15,23 @@
 
 """Colang error types."""
 
+from typing import Optional
+
 
 class ColangParsingError(Exception):
     """Raised when there is invalid Colang syntax detected."""
+
+    def __init__(
+        self,
+        *args: object,
+        line: Optional[int] = None,
+        column: Optional[int] = None,
+        filename: Optional[str] = None,
+    ):
+        super().__init__(*args)
+        self.line = line
+        self.column = column
+        self.filename = filename
 
 
 class ColangSyntaxError(Exception):

@@ -17,12 +17,15 @@ import logging
 import os
 import re
 import textwrap
+from typing import Any, List, Optional, Tuple
 
 import yaml
+from lark.exceptions import UnexpectedInput
 
 from nemoguardrails.colang.v2_x.lang.colang_ast import Flow, Import
 from nemoguardrails.colang.v2_x.lang.grammar.load import load_lark_parser
 from nemoguardrails.colang.v2_x.lang.transformer import ColangTransformer
+from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 from nemoguardrails.utils import CustomDumper
 
 log = logging.getLogger(__name__)
@@ -51,12 +54,34 @@ class ColangParser:
         # to avoid some issues arising from that is to append a new line at the end
         return self._lark_parser.parse(content + "\n")
 
+    def declared_flow_name(self, content: str) -> Optional[str]:
+        """Returns the name of the first flow declared at the start of a line outside strings and comments, or None."""
+        code = self._quoted_text_pattern().sub(lambda quoted: re.sub(r"[^\n]", " ", quoted.group()), content)
+        for declaration in re.finditer(r"^[ \t]*flow (.+)$", code, re.MULTILINE):
+            flow_name = content[declaration.start(1) : declaration.end(1)].strip()
+            if flow_name:
+                return flow_name
+
+        return None
+
+    def _quoted_text_pattern(self) -> "re.Pattern[str]":
+        """Matches the grammar's strings and comments, and an unterminated docstring up to the end of the content."""
+        terminals = [
+            self._lark_parser.get_terminal(name).pattern.to_regexp() for name in ("LONG_STRING", "STRING", "COMMENT")
+        ]
+        return re.compile("|".join([*terminals, r'"""[\s\S]*', r"'''[\s\S]*"]))
+
     @staticmethod
     def _apply_pre_parsing_expansions(content: str):
         """Applies a set of expansions even before starting the parsing.
 
         Currently, only the "..." is expanded.
         """
+        return "\n".join(ColangParser._expand_lines(content))
+
+    @staticmethod
+    def _expand_lines(content: str) -> List[str]:
+        """Expands each line of the content; an expanded line can span several lines."""
         lines = content.split("\n")
 
         in_docstring = False
@@ -92,16 +117,33 @@ class ColangParser:
                     line,
                 )
 
-        return "\n".join(lines)
+        return lines
+
+    @staticmethod
+    def _original_line_number(content: str, expanded_line_number: int) -> int:
+        """Maps a line number in the expanded content back to the line of the content it came from."""
+        last_line_number = 0
+        for line_number, expanded_line in enumerate(ColangParser._expand_lines(content), start=1):
+            last_line_number += expanded_line.count("\n") + 1
+            if expanded_line_number <= last_line_number:
+                return line_number
+        return expanded_line_number
 
     def parse_content(self, content: str, print_tokens: bool = False, print_parsing_tree: bool = False) -> dict:
         """Parse the provided content and create element structure."""
+        expanded_content = self._apply_pre_parsing_expansions(content)
         if print_tokens:
-            tokens = list(self._lark_parser.lex(self._apply_pre_parsing_expansions(content)))
+            tokens = list(self._lark_parser.lex(expanded_content))
             for token in tokens:
                 print(token.__repr__())
 
-        tree = self.get_parsing_tree(self._apply_pre_parsing_expansions(content))
+        try:
+            tree = self.get_parsing_tree(expanded_content)
+        except UnexpectedInput as ex:
+            # Lark builds the error message from `line`, so updating it fixes the message too.
+            if isinstance(ex.line, int) and ex.line >= 1:
+                ex.line = self._original_line_number(content, ex.line)
+            raise
 
         if print_parsing_tree:
             print(tree.pretty())
@@ -109,35 +151,44 @@ class ColangParser:
         exclude_flows_from_llm = self._contains_exclude_from_llm_tag(content)
 
         transformer = ColangTransformer(
-            source=self._apply_pre_parsing_expansions(content),
+            source=expanded_content,
             include_source_mapping=self.include_source_mapping,
         )
         data = transformer.transform(tree)
 
         result: dict = {"flows": []}
 
-        # For the special case when we only have one flow in the colang file
-        if isinstance(data, Flow):
-            data.file_info["exclude_from_llm"] = exclude_flows_from_llm
-            result["flows"].append(data)
-        else:
-            # Otherwise, it's a sequence and we take all the flow elements and return them
-            for element in data["elements"]:
-                if element["_type"] == "flow":
-                    element.file_info["exclude_from_llm"] = exclude_flows_from_llm
-                    result["flows"].append(element)
-                elif element["_type"] == "import":
-                    if "import_paths" not in result:
-                        result["import_paths"] = []
-
-                    import_el: Import = element
-                    if import_el.path:
-                        result["import_paths"].append(import_el.path)
-                    else:
-                        # If we have a package name, we need to translate it to a path
-                        result["import_paths"].append(os.path.join(*import_el.package.split(".")))
+        for statement, node in self._top_level_statements(data, tree):
+            if isinstance(statement, Flow):
+                statement.file_info["exclude_from_llm"] = exclude_flows_from_llm
+                result["flows"].append(statement)
+            elif isinstance(statement, Import):
+                result.setdefault("import_paths", []).append(self._get_import_path(statement))
+            elif statement["_type"] not in ("stmt", "doc_string_stmt"):
+                line = getattr(node.meta, "line", None)
+                raise ColangParsingError(
+                    "Colang 2.x statements must be placed inside a flow.",
+                    line=self._original_line_number(content, line) if line else None,
+                    column=getattr(node.meta, "column", None),
+                )
 
         return result
+
+    @staticmethod
+    def _top_level_statements(data: Any, tree: Any) -> List[Tuple[Any, Any]]:
+        """Pairs each top-level statement with its parse tree node, which holds its location."""
+        # A file with a single statement parses to that statement, not to a sequence.
+        if isinstance(data, dict) and data["_type"] in ("start", "suite"):
+            return list(zip(data["elements"], tree.children))
+        return [(data, tree)]
+
+    @staticmethod
+    def _get_import_path(import_el: Import) -> str:
+        """Returns the path of an import, translating a package name into a path."""
+        if import_el.path:
+            return import_el.path
+
+        return os.path.join(*import_el.package.split("."))
 
     def _contains_exclude_from_llm_tag(self, content: str) -> bool:
         pattern = r"^# meta: exclude from llm"

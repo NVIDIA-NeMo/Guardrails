@@ -14,9 +14,11 @@
 # limitations under the License.
 import logging
 import re
+from typing import Optional
 
 from .v1_0.lang import parser as parser_v1_0
 from .v2_x.lang import parser as parser_v2_x
+from .v2_x.runtime.errors import ColangParsingError
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +47,27 @@ def parse_colang_file(
         log.debug(f"Skipping parsing of {filename} because it is not a v1.0 file.")
         return {}
 
-    return parsers[version](filename, content, include_source_mapping)
+    try:
+        return parsers[version](filename, content, include_source_mapping)
+    except ColangParsingError as ex:
+        if ex.filename is None:
+            ex.filename = filename
+        raise
+    except Exception as ex:
+        raise ColangParsingError(
+            str(ex),
+            line=_error_position(ex, "line"),
+            column=_error_position(ex, "column"),
+            filename=filename,
+        ) from ex
+
+
+def _error_position(ex: Exception, name: str) -> Optional[int]:
+    """Returns the error's line or column when it is a valid position."""
+    value = getattr(ex, name, None)
+    if isinstance(value, int) and value >= 1:
+        return value
+    return None
 
 
 def parse_flow_elements(items, version: str = "1.0"):

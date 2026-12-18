@@ -25,8 +25,10 @@ from nemoguardrails.actions.actions import ActionResult
 from nemoguardrails.colang import parse_colang_file
 from nemoguardrails.colang.runtime import Runtime
 from nemoguardrails.colang.v2_x.lang.colang_ast import Decorator, Flow
+from nemoguardrails.colang.v2_x.lang.parser import ColangParser
 from nemoguardrails.colang.v2_x.lang.utils import format_colang_parsing_error_message
 from nemoguardrails.colang.v2_x.runtime.errors import (
+    ColangParsingError,
     ColangRuntimeError,
     ColangSyntaxError,
 )
@@ -83,16 +85,25 @@ class RuntimeV2_x(Runtime):
                 format_colang_parsing_error_message(e, flow_content),
             )
 
-            flow_name = flow_content.split("\n")[0].split(" ", maxsplit=1)[1]
+            flow_name = ColangParser().declared_flow_name(flow_content)
+            if flow_name is None:
+                raise ColangRuntimeError(
+                    "AddFlowsAction could not parse the flow content and found no flow declaration."
+                ) from e
             fixed_body = f"flow {flow_name}\n" + f'  bot say "Internal error on flow `{flow_name}`."'
             log.warning("Using the following flow instead:\n%s", fixed_body)
 
-            parsed_flow = parse_colang_file(
-                filename="",
-                content=fixed_body,
-                version="2.x",
-                include_source_mapping=True,
-            )
+            try:
+                parsed_flow = parse_colang_file(
+                    filename="",
+                    content=fixed_body,
+                    version="2.x",
+                    include_source_mapping=True,
+                )
+            except ColangParsingError as fallback_error:
+                raise ColangRuntimeError(
+                    f"AddFlowsAction could not parse the flow content, and {flow_name!r} is not a valid flow name."
+                ) from fallback_error
 
         added_flows: List[str] = []
         for flow in parsed_flow["flows"]:
