@@ -19,6 +19,7 @@ from importlib.metadata import version
 from unittest.mock import Mock, patch
 
 import pytest
+import pytest_asyncio
 from aiohttp import ClientResponse
 from packaging.version import Version
 
@@ -41,15 +42,22 @@ _REAL_EMBEDDING_ENV_VARS = (
 )
 
 
-@pytest.fixture
-def httpx_mock(httpx_mock, monkeypatch):
-    """Route model calls through HTTPX when a test explicitly requests its interceptor."""
+@pytest_asyncio.fixture
+async def httpx_mock(httpx_mock, monkeypatch):
+    """Use HTTPX transports when a test explicitly requests the HTTPX interceptor."""
     import httpx
 
+    from nemoguardrails.http._aiohttp import _AiohttpTransport
     from nemoguardrails.llm.clients.base import BaseClient
 
     monkeypatch.setattr(BaseClient, "_new_http_client", lambda client: httpx.AsyncClient(timeout=client._timeout))
-    return httpx_mock
+    async with httpx.AsyncHTTPTransport() as intercepted:
+
+        async def send(_transport, request):
+            return await intercepted.handle_async_request(request)
+
+        monkeypatch.setattr(_AiohttpTransport, "handle_async_request", send)
+        yield httpx_mock
 
 
 @pytest.fixture(scope="session", autouse=True)
