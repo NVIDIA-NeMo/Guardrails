@@ -88,8 +88,28 @@ def idle_chat():
 
 @pytest.mark.parametrize(
     "flow_content",
-    ["flow", "flow ", "@", "await foo", "@meta(x=1)", "flow foo(\n  $x = = 1"],
-    ids=["keyword-only", "empty-name", "no-keyword", "statement", "decorator-only", "invalid-flow-name"],
+    [
+        "flow",
+        "flow ",
+        "@",
+        "await foo",
+        "@meta(x=1)",
+        "flow foo(\n  $x = = 1",
+        '"""\nflow example\n"""\n@',
+        "'''\nflow example\n'''\n@",
+        '"""\nflow example\n@',
+    ],
+    ids=[
+        "keyword-only",
+        "empty-name",
+        "no-keyword",
+        "statement",
+        "decorator-only",
+        "invalid-flow-name",
+        "declaration-in-docstring",
+        "declaration-in-single-quoted-docstring",
+        "declaration-after-unterminated-docstring",
+    ],
 )
 def test_add_flows_action_rejects_unparsable_content_without_valid_flow_declaration(idle_chat, flow_content):
     """AddFlowsAction raises ColangRuntimeError and adds no flow for content that neither parses nor declares a valid flow."""
@@ -107,8 +127,18 @@ def test_add_flows_action_rejects_unparsable_content_without_valid_flow_declarat
         "flow foo\n  $x = = 1",
         '@meta(bot_intent="bot greet user")\nflow foo\n  $x = = 1',
         '# Generated flow.\n"""A docstring."""\n@meta(\n  bot_intent="greet")\nflow foo\n  $x = = 1',
+        '# A """ in a comment.\nflow foo\n  $x = = 1',
+        "This flow greets the user:\nflow foo\n  $x = = 1",
+        "```colang\nflow foo\n  $x = = 1\n```",
     ],
-    ids=["declaration", "declaration-after-decorator", "declaration-after-comment-docstring-and-decorator"],
+    ids=[
+        "declaration",
+        "declaration-after-decorator",
+        "declaration-after-comment-docstring-and-decorator",
+        "declaration-after-comment-with-quotes",
+        "declaration-after-text-mentioning-flow",
+        "declaration-in-markdown-fence",
+    ],
 )
 def test_add_flows_action_registers_placeholder_for_malformed_flow_body(idle_chat, flow_content):
     """AddFlowsAction registers a placeholder under the declared name when the flow body does not parse."""

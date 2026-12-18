@@ -25,6 +25,7 @@ from nemoguardrails.actions.actions import ActionResult
 from nemoguardrails.colang import parse_colang_file
 from nemoguardrails.colang.runtime import Runtime
 from nemoguardrails.colang.v2_x.lang.colang_ast import Decorator, Flow
+from nemoguardrails.colang.v2_x.lang.parser import ColangParser
 from nemoguardrails.colang.v2_x.lang.utils import format_colang_parsing_error_message
 from nemoguardrails.colang.v2_x.runtime.errors import (
     ColangParsingError,
@@ -45,16 +46,6 @@ from nemoguardrails.rails.llm.config import RailsConfig
 from nemoguardrails.utils import new_event_dict, new_readable_uuid
 
 log = logging.getLogger(__name__)
-
-
-def _declared_flow_name(flow_content: str) -> Optional[str]:
-    """Returns the name of the first flow declared in the content, or None."""
-    for line in flow_content.split("\n"):
-        keyword, _, flow_name = line.strip().partition(" ")
-        if keyword == "flow" and flow_name.strip():
-            return flow_name.strip()
-
-    return None
 
 
 class RuntimeV2_x(Runtime):
@@ -94,7 +85,7 @@ class RuntimeV2_x(Runtime):
                 format_colang_parsing_error_message(e, flow_content),
             )
 
-            flow_name = _declared_flow_name(flow_content)
+            flow_name = ColangParser().declared_flow_name(flow_content)
             if flow_name is None:
                 raise ColangRuntimeError(
                     "AddFlowsAction could not parse the flow content and found no flow declaration."

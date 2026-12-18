@@ -17,7 +17,7 @@ import logging
 import os
 import re
 import textwrap
-from typing import Any, List, Tuple
+from typing import Any, List, Optional, Tuple
 
 import yaml
 
@@ -52,6 +52,23 @@ class ColangParser:
         # NOTE: dealing with EOF is a bit tricky in Lark; the easiest solution
         # to avoid some issues arising from that is to append a new line at the end
         return self._lark_parser.parse(content + "\n")
+
+    def declared_flow_name(self, content: str) -> Optional[str]:
+        """Returns the name of the first flow declared at the start of a line outside strings and comments, or None."""
+        code = self._quoted_text_pattern().sub(lambda quoted: re.sub(r"[^\n]", " ", quoted.group()), content)
+        for declaration in re.finditer(r"^[ \t]*flow (.+)$", code, re.MULTILINE):
+            flow_name = content[declaration.start(1) : declaration.end(1)].strip()
+            if flow_name:
+                return flow_name
+
+        return None
+
+    def _quoted_text_pattern(self) -> "re.Pattern[str]":
+        """Matches the grammar's strings and comments, and an unterminated docstring up to the end of the content."""
+        terminals = [
+            self._lark_parser.get_terminal(name).pattern.to_regexp() for name in ("LONG_STRING", "STRING", "COMMENT")
+        ]
+        return re.compile("|".join([*terminals, r'"""[\s\S]*', r"'''[\s\S]*"]))
 
     @staticmethod
     def _apply_pre_parsing_expansions(content: str):
