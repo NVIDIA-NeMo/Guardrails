@@ -210,7 +210,10 @@ class ClavataClient:
         except ClavataPluginError:
             raise
         except Exception as e:
-            raise ClavataPluginAPIError(f"Failed to make Clavata API request. Error: {type(e).__name__}") from e
+            error_type = type(e).__name__
+
+        # Raise outside the handler to keep transport details out of the exception chain.
+        raise ClavataPluginAPIError(f"Failed to make Clavata API request. Error: {error_type}")
 
     async def create_job(self, text: str, policy_id: str) -> Job:
         """

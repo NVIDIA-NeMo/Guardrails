@@ -680,9 +680,8 @@ async def test_f5_guardrails_429_exhausted_fail_closed(config_no_backoff, monkey
 async def test_f5_guardrails_429_no_retry_after_uses_backoff(monkeypatch):
     """When Retry-After is missing, retry_backoff_seconds * 2**attempt is the jitter cap."""
     monkeypatch.setenv("F5_GUARDRAILS_API_KEY", "test-key")
-    # backoff is full jitter, a uniform draw in [0, cap]; pin the draw to the
-    # cap so the delays below are deterministic
-    monkeypatch.setattr("nemoguardrails.http.retry.random.random", lambda: 1.0)
+    # A draw below 1 distinguishes jitter from always sleeping for the full cap.
+    monkeypatch.setattr("nemoguardrails.http.retry.random.random", lambda: 0.5)
 
     cfg = RailsConfig.from_content(
         yaml_content="""
@@ -718,6 +717,5 @@ async def test_f5_guardrails_429_no_retry_after_uses_backoff(monkeypatch):
 
     assert result == RailOutcome.allow(metadata={"result": {"outcome": "cleared"}})
     assert sleep_mock.await_count == 2
-    # Attempt 0 -> 0.25 * 2**0, attempt 1 -> 0.25 * 2**1
-    assert sleep_mock.await_args_list[0].args[0] == 0.25
-    assert sleep_mock.await_args_list[1].args[0] == 0.5
+    assert sleep_mock.await_args_list[0].args[0] == 0.125
+    assert sleep_mock.await_args_list[1].args[0] == 0.25

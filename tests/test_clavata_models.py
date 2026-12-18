@@ -498,10 +498,10 @@ class TestClavataClientTransport:
         assert "private-payload" not in "".join(traceback.format_exception(exc.value))
 
     @pytest.mark.asyncio
-    async def test_clavata_client_does_not_retry_ambiguous_transport_failure(self):
-        transport = RecordingHTTPClient([HTTPConnectionError("connection lost")])
+    async def test_clavata_client_does_not_retry_or_expose_transport_failure(self):
+        transport = RecordingHTTPClient([HTTPConnectionError("connection lost: private-payload")])
 
-        with pytest.raises(ClavataPluginAPIError):
+        with pytest.raises(ClavataPluginAPIError, match="HTTPConnectionError") as exc:
             await ClavataClient(
                 "https://clavata.example",
                 api_key="test-key",
@@ -509,6 +509,7 @@ class TestClavataClientTransport:
             ).create_job("hello", "policy-id")
 
         assert len(transport.requests) == 1
+        assert "private-payload" not in "".join(traceback.format_exception(exc.value))
 
     @pytest.mark.asyncio
     async def test_clavata_client_preserves_rate_limit_error(self, zero_sleep_clavata_retry):
