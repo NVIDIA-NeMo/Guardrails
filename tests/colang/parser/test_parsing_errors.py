@@ -22,6 +22,7 @@ import pytest
 from nemoguardrails import RailsConfig
 from nemoguardrails.colang import parse_colang_file
 from nemoguardrails.colang.v1_0.lang.colang_parser import ColangParser
+from nemoguardrails.colang.v2_x.lang.parser import ColangParser as V2ColangParser
 from nemoguardrails.colang.v2_x.lang.utils import format_colang_parsing_error_message
 from nemoguardrails.colang.v2_x.runtime.errors import ColangParsingError
 
@@ -254,6 +255,26 @@ def test_v2_syntax_error_after_ellipsis_reports_its_line_in_the_content(content)
 
     assert (exc_info.value.line, exc_info.value.column) == (5, 8)
     assert re.search(r"\bline 5\b", str(exc_info.value))
+
+
+@pytest.mark.parametrize(
+    ("expanded_line_number", "line_number"),
+    [(1, 1), (2, 2), (9, 2), (10, 3), (12, 5), (13, 6), (99, 99)],
+    ids=[
+        "before-ellipsis",
+        "ellipsis-first-line",
+        "ellipsis-last-line",
+        "after-ellipsis",
+        "error-line",
+        "last-line",
+        "past-the-end",
+    ],
+)
+def test_v2_expanded_line_number_maps_to_its_line_in_the_content(expanded_line_number, line_number):
+    """A line of the `...`-expanded content maps to the content line it came from, and a line past the end stays unchanged."""
+    content = "flow earlier\n  ...\n\nflow actual\n  $x = = 1\n"
+
+    assert V2ColangParser._original_line_number(content, expanded_line_number) == line_number
 
 
 def test_v2_docstring_comments_and_imports_load_next_to_flows():
