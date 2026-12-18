@@ -537,7 +537,7 @@ class TestSurfacesOutsideTheTier:
             assert declared_context - supported_context
 
     def test_the_input_output_tier_splits_into_servable_and_refused(self):
-        """68 servable against the eight refused surfaces, pinned by name.
+        """69 servable against the eight refused surfaces, pinned by name.
 
         A predicate would follow the code it is checking; a new manifest surface fails here.
         """
@@ -549,7 +549,7 @@ class TestSurfacesOutsideTheTier:
             bucket.append((direction, name))
 
         assert sorted(refused) == sorted(UNSUPPORTED_CONTEXT_SURFACES | UNSUPPORTED_RAIL_SURFACES)
-        assert len(servable) == 68
+        assert len(servable) == 69
 
     def test_the_rewriting_surfaces_are_all_servable(self):
         """The twenty this work exists for, ten each way, with no direction half-enabled."""
