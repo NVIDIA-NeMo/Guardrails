@@ -31,6 +31,25 @@ from yarl import URL
 
 from nemoguardrails.llm.clients.constants import DEFAULT_CONNECTION_LIMITS
 
+_MAX_RESPONSE_FIELD_SIZE = 16 * 1024
+
+
+def _request_target(url: str, params: Any) -> URL:
+    # Use HTTPX's escaping and query normalization once, including repeated keys.
+    parsed = httpx.URL(url, params=params) if params else httpx.URL(url)
+    target = URL(str(parsed), encoded=True)
+    # yarl otherwise drops an explicit empty query separator.
+    if not parsed.query and parsed.raw_path.endswith(b"?"):
+        return target.with_path(target.raw_path + "?", encoded=True)
+    return target
+
+
+def _response_headers(response: aiohttp.ClientResponse) -> httpx.Headers:
+    # Replay middleware can supply decoded headers without the original bytes.
+    if response.raw_headers:
+        return httpx.Headers(response.raw_headers)
+    return httpx.Headers(list(response.headers.items()), encoding="utf-8")
+
 
 def _phase_timeout(seconds: float | None) -> float | None:
     # aiohttp treats zero as unlimited. HTTPX treats it as an elapsed deadline.
@@ -48,6 +67,12 @@ class _TimedBody(aiohttp.BytesPayload):
 
 
 class _ModelRequest(aiohttp.ClientRequest):
+    def update_expect_continue(self, expect: bool = False) -> None:
+        # Keep the caller's Expect header but send buffered JSON immediately.
+        # Some providers read the body without sending an interim response.
+        if expect:
+            super().update_expect_continue(expect)
+
     def update_body_from_data(self, body: Any, _stacklevel: int = 3) -> None:
         # ClientTimeout has no write phase. Model requests have one buffered JSON
         # body and use the same configured duration for writes and reads.
@@ -118,6 +143,7 @@ class AiohttpModelClient:
         return aiohttp.ClientSession(
             connector=connector,
             request_class=_ModelRequest,
+            max_field_size=_MAX_RESPONSE_FIELD_SIZE,
             timeout=self._session_timeout,
             proxy=self._proxy,
             headers={"Accept-Encoding": "gzip, deflate"},
@@ -155,8 +181,7 @@ class AiohttpModelClient:
     async def _request(
         self, method: str, url: str, payload: Any, headers: dict[str, str], params: Any
     ) -> AsyncIterator[aiohttp.ClientResponse]:
-        # HTTPX query parameters normalize booleans, nulls, and repeated keys.
-        target = URL(str(httpx.URL(url, params=params)), encoded=True) if params else URL(url)
+        target = _request_target(url, params)
         body = dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         async with self._session_for_request() as session:
             async with session.request(method, target, data=body, headers=headers, allow_redirects=False) as raw:
@@ -169,7 +194,7 @@ class AiohttpModelClient:
         async with self._request(method, url, json, headers, params) as raw:
             response = httpx.Response(
                 raw.status,
-                headers=list(raw.headers.items()),
+                headers=_response_headers(raw),
                 stream=_ResponseBody(raw, self._session_timeout.sock_read),
             )
             try:
@@ -180,7 +205,7 @@ class AiohttpModelClient:
     async def post(self, url: str, *, json: Any, headers: dict[str, str], params: Any) -> httpx.Response:
         async with self._request("POST", url, json, headers, params) as raw:
             response = httpx.Response(
-                raw.status, headers=list(raw.headers.items()), stream=httpx.ByteStream(await raw.read())
+                raw.status, headers=_response_headers(raw), stream=httpx.ByteStream(await raw.read())
             )
             response.read()
             return response

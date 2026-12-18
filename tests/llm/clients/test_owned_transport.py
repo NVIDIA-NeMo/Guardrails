@@ -435,3 +435,104 @@ async def test_repeated_bursts_reuse_connections_above_httpx_keepalive_limit(mon
             for _ in range(3):
                 await asyncio.gather(*(client.chat_completion("test", []) for _ in range(6)))
     assert len(peers) == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("target", ["/a%2Fb%3A%40", "/path?", "/path?tag=%2F&tag=?"])
+async def test_model_request_preserves_encoded_target(streaming, target):
+    async def echo(request):
+        return web.Response(text=request.raw_path)
+
+    app = web.Application()
+    app.router.add_post("/{tail:.*}", echo)
+    async with TestServer(app) as server:
+        client = AiohttpModelClient(httpx.Timeout(2), proxy=None)
+        url = str(server.make_url("/")).rstrip("/") + target
+        try:
+            if streaming:
+                async with client.stream("POST", url, json={}, headers={}, params=None) as response:
+                    await response.aread()
+            else:
+                response = await client.post(url, json={}, headers={}, params=None)
+            assert response.text == target
+        finally:
+            await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_model_upload_does_not_wait_for_interim_response(streaming):
+    async def ignore_expect(request):
+        assert request.headers["Expect"] == "100-continue"
+
+    async def reply(request):
+        assert (await request.json())["model"] == "test"
+        if streaming:
+            return web.Response(body=b'data: {"ok":true}\n\ndata: [DONE]\n\n')
+        return web.json_response({"ok": True})
+
+    app = web.Application()
+    app.router.add_post("/chat/completions", reply, expect_handler=ignore_expect)
+    async with TestServer(app) as server:
+        async with OpenAICompatibleClient(
+            base_url=str(server.make_url("/")), custom_headers={"Expect": "100-continue"}, max_retries=0
+        ) as client:
+            async with asyncio.timeout(2):
+                if streaming:
+                    assert [item.body async for item in client.stream_chat_completion("test", [])] == [{"ok": True}]
+                else:
+                    assert (await client.chat_completion("test", [])).body == {"ok": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("metadata", ["café", "a" * 9000, "a" * 16385], ids=["utf8", "large", "oversized"])
+async def test_model_response_metadata(streaming, metadata):
+    async def reply(request):
+        headers = {"X-Metadata": metadata}
+        if streaming:
+            return web.Response(body=b"data: {}\n\ndata: [DONE]\n\n", headers=headers)
+        return web.json_response({}, headers=headers)
+
+    async with model_server(reply, max_retries=0) as client:
+
+        async def read_headers():
+            if streaming:
+                (result,) = [item async for item in client.stream_chat_completion("test", [])]
+            else:
+                result = await client.chat_completion("test", [])
+            return result.headers
+
+        if len(metadata) > 16384:
+            with pytest.raises(LLMConnectionError):
+                await read_headers()
+        else:
+            assert (await read_headers())["x-metadata"] == metadata
+
+
+@pytest.mark.asyncio
+async def test_owned_and_injected_model_clients_have_the_same_wire_contract(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    requests = []
+
+    async def reply(request):
+        requests.append((request.raw_path, request.headers["X-Route"], await request.json()))
+        return web.json_response({"ok": True}, headers={"X-Metadata": "café"})
+
+    app = web.Application()
+    app.router.add_post("/{path:.*}", reply)
+    async with TestServer(app) as server, httpx.AsyncClient(trust_env=False) as injected:
+        for transport in (injected, None):
+            async with OpenAICompatibleClient(
+                base_url=str(server.make_url("/v%2F1%3A")),
+                http_client=transport,
+                custom_headers={"X-Route": "test"},
+                custom_query={"tag": ["a+b", "two words"], "flag": True},
+            ) as client:
+                result = await client.chat_completion("test", [])
+                assert result.body == {"ok": True}
+                assert result.headers["x-metadata"] == "café"
+            assert not injected.is_closed
+    assert len(requests) == 2
+    assert requests[0] == requests[1]
