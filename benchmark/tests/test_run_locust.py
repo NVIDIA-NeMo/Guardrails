@@ -19,6 +19,7 @@ Tests for Locust load test CLI runner.
 """
 
 import json
+import shlex
 from datetime import datetime
 from json.decoder import JSONDecodeError
 from pathlib import Path
@@ -30,6 +31,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from benchmark.locust.checks import CHECKS_CONFIG_ENV
 from benchmark.locust.locust_models import LocustConfig, LocustSweepConfig
 from benchmark.locust.run_locust import (
     LocustRunner,
@@ -454,6 +456,26 @@ class TestLocustRunner:
             assert env["LOCUST_MODEL"] == "test-model"
             assert env["LOCUST_MESSAGE"] == "Hello, what can you do?"
 
+    def test_checks_run_uses_native_locust_reports(self, tmp_path):
+        config = LocustConfig(
+            config_id="test-config",
+            model="test-model",
+            workload="checks",
+            traffic="mixed",
+            target_users=50,
+            locust_processes=2,
+        )
+
+        with patch("subprocess.run", return_value=Mock(returncode=0)) as run:
+            assert LocustRunner(config).run_level(tmp_path) == 0
+
+        command = run.call_args.args[0]
+        assert command[command.index("--processes") + 1] == "2"
+        assert "--stop-timeout" not in command
+        assert {"--reset-stats", "--csv", "--html"} <= set(command)
+        assert "--csv-full-history" not in command
+        assert LocustConfig.model_validate_json(run.call_args.kwargs["env"][CHECKS_CONFIG_ENV]) == config
+
     def test_run_success_web_ui(self, runner):
         """Test successful run in web UI mode."""
         runner.config.headless = False
@@ -519,6 +541,26 @@ class TestLocustRunner:
             assert exit_code == 0
             mock_check.assert_not_called()
             mock_run.assert_not_called()
+
+    def test_checks_dry_run_prints_quoted_profile(self):
+        """Show the checks profile in a copyable dry-run command."""
+        config = LocustConfig(
+            config_id="config with spaces",
+            model="model's name",
+            workload="checks",
+            traffic="mixed",
+        )
+
+        with patch("benchmark.locust.run_locust.log.info") as mock_log, patch("subprocess.run") as mock_run:
+            assert LocustRunner(config).run(dry_run=True) == 0
+
+        _, workload, env_vars, command = mock_log.call_args.args
+        assert workload == "checks"
+        assert f"{CHECKS_CONFIG_ENV}={shlex.quote(config.model_dump_json())}" in env_vars
+        assert f"LOCUST_CONFIG_ID={shlex.quote(config.config_id)}" in env_vars
+        assert f"LOCUST_MODEL={shlex.quote(config.model)}" in env_vars
+        assert "locust -f" in command
+        mock_run.assert_not_called()
 
 
 class TestLocustSweepRunner:

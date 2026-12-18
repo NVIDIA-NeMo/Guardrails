@@ -1,0 +1,20 @@
+# Direct /v1/checks example. Replace config_id and trigger_message so they
+# match a configuration and input rail available on the target server.
+host: "http://localhost:9000"
+config_id: "replace-with-config-id"
+model: "meta/llama-3.3-70b-instruct"
+
+target_users: 50
+spawn_rate: 10
+run_time: 60
+
+workload: checks
+traffic: mixed
+payload_bytes: 512
+allow_message: "Summarize this public weather report."
+trigger_message: "GR_REGEX_BLOCK"
+trigger_status: blocked
+checks_timeout: 120
+
+headless: true
+output_base_dir: "locust_results"

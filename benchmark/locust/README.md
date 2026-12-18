@@ -103,6 +103,9 @@ uv run locust \
 To use the Locust web UI instead, omit `--headless` and `--only-summary`, then
 open `http://localhost:8089`.
 
+The locustfile also supports direct `locust -f` use from outside the repository
+root when you pass its absolute path.
+
 Increase `--users`, `--spawn-rate`, and `--run-time` only after the smoke test
 completes successfully. Stop the mock stack with `Ctrl-C` in its terminal.
 
@@ -165,8 +168,11 @@ Three things make the levels comparable:
   window, and the time spent spawning users is added on top of it. At 512 users
   and a spawn rate of 16/s Locust is asked for 152 seconds so that 120 of them
   are at full concurrency. Statistics gathered during the ramp are discarded.
-- **Each level keeps its time series**, so a level that never reached a plateau
-  can be told apart from one that did.
+- **CSV history is available for single-process runs.** In multi-process mode,
+  the runner omits `--csv-full-history` because Locust workers can crash when
+  that flag is passed ([Locust issue #3428](https://github.com/locustio/locust/issues/3428)).
+  CSV summary and aggregate history are still written, but full per-request-type
+  history is unavailable for those runs.
 - **A level with failed requests does not stop the sweep.** Its exit code is
   recorded in that level's `run_metadata.json` and the next level starts. The
   CLI exits non-zero only when the benchmark could not run at all, such as a
@@ -218,9 +224,17 @@ following fields are supported:
 
 - `host`: Server base URL (default: `http://localhost:8000`)
 - `target_users`: Concurrency to ramp to and then hold (default: `256`, minimum: `1`). Also accepted as `users`, the name used before sweeps existed.
+- `locust_processes`: Number of local Locust processes (default: `1`). Requires Locust support for `--processes`. Full per-request-type CSV history is unavailable when this is greater than `1`.
 - `spawn_rate`: Users spawned per second while ramping (default: `10`, minimum: `0.1`)
 - `run_time`: Measured seconds at the target, excluding the ramp (default: `60`, minimum: `1`)
 - `message`: Message content to send (default: `"Hello, what can you do?"`)
+- `workload`: `chat` (default) or `checks` to send direct `/v1/checks` requests
+- `payload_bytes`: UTF-8 bytes in check message content, before JSON framing (default: `512`)
+- `traffic`: `allow`, `block`, or `mixed` for the checks workload (default: `allow`)
+- `allow_message`: Benign message prefix, padded with spaces to `payload_bytes`
+- `trigger_message`: Message prefix expected to trigger the configured rail
+- `trigger_status`: Expected trigger decision: `blocked` or `modified`
+- `checks_timeout`: Per-request timeout for `/v1/checks`, in seconds (default: `120`)
 - `headless`: Run without web UI (default: `true`)
 - `output_base_dir`: Directory for test results (default: `"locust_results"`)
 
@@ -246,10 +260,35 @@ that omits them is read as a single run, so existing config files keep working.
 
 ## Load Test Behavior
 
-- **Request Type**: 100% POST `/v1/chat/completions` requests
+- **Request Type**: POST `/v1/chat/completions` by default; the optional `checks` workload sends POST `/v1/checks`
 - **Wait Time**: Zero wait time between requests (continuous hammering)
 - **Ramp-up**: Users spawn gradually at the specified `spawn_rate`
 - **Message Content**: Static message content (configurable via `message` field)
+
+### Direct Guardrail Checks
+
+Set `workload: checks` in the YAML to measure direct guardrail decisions.
+Copy [the example](configs/checks_example.yaml) and set `host` and `config_id` to
+the Guardrails server and configuration you want to test. Run it with the
+same CLI as the chat benchmark.
+
+```bash
+uv run python -m benchmark.locust benchmark/locust/configs/checks_example.yaml
+```
+
+- `allow` sends `allow_message` and expects `passed`. Use it for a bare config.
+- `block` sends `trigger_message`. Use a regex match or a synthetic PII sample,
+  and set `trigger_status` to `blocked` or `modified` for a masking policy.
+- `mixed` assigns every tenth user to send the trigger message. With multiple
+  processes, choose a user count divisible by ten that divides evenly across
+  workers for an exact 90:10 user split.
+
+The runner pads the message text to `payload_bytes` UTF-8 bytes before JSON
+encoding. Locust excludes the ramp and stops in-flight checks at shutdown.
+In its CSV and HTML reports, the `/v1/checks/passed`, `/v1/checks/blocked`, and
+`/v1/checks/modified` rows contain matching decisions. Unexpected decisions and
+request failures have separate rows. Use the matched decision rows for
+successful throughput.
 
 ## Output
 
