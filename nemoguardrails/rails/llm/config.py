@@ -677,12 +677,6 @@ def __dir__():
 class Rails(BaseModel):
     """Configuration of specific rails."""
 
-    config: SerializeAsAny[RailsConfigData] = Field(  # pyright: ignore[reportInvalidTypeForm]
-        default_factory=dict,
-        validate_default=True,
-        description="Configuration data for specific rails that are supported out-of-the-box.",
-    )
-
     input: InputRails = Field(default_factory=InputRails, description="Configuration of the input rails.")
     output: OutputRails = Field(default_factory=OutputRails, description="Configuration of the output rails.")
     retrieval: RetrievalRails = Field(
@@ -712,18 +706,40 @@ class Rails(BaseModel):
         exclude=True,
     )
 
+    # Validate settings after the rail selections so unused rails can omit required settings.
+    config: SerializeAsAny[RailsConfigData] = Field(  # pyright: ignore[reportInvalidTypeForm]
+        default_factory=dict,
+        validate_default=True,
+        description="Configuration data for specific rails that are supported out-of-the-box.",
+    )
+
     @field_validator("config", mode="before")
     @classmethod
     def _local_settings(cls, value, info: ValidationInfo):
         local_manifests = info.context
-        if isinstance(local_manifests, LocalRailManifests):
-            manifests = {r.manifest.name: r.manifest for r in local_manifests.records if r.manifest.config_schema}
-            if manifests:
-                model = build_rails_config_data(
-                    base=RailsConfigData, manifests=manifests, model_name="LocalRailsConfigData"
-                )
-                return model.model_validate(value)
-        return value
+        if not isinstance(local_manifests, LocalRailManifests):
+            return value
+        manifests = {r.manifest.name: r.manifest for r in local_manifests.records if r.manifest.config_schema}
+        if not manifests:
+            return value
+
+        selected = set()
+        for direction in {direction for direction, _ in local_manifests.surfaces}:
+            section = info.data.get(direction.value)
+            if section is None:
+                continue
+            for flows in (section.flows, *getattr(section, "per_tool", {}).values()):
+                selected.update((direction, normalize_configured_surface_name(flow)) for flow in flows)
+        active = {
+            manifest.name
+            for manifest in manifests.values()
+            if (isinstance(value, dict) and manifest.config_schema.key in value)
+            or any((surface.direction, surface.name) in selected for surface in manifest.surfaces)
+        }
+        model = build_rails_config_data(
+            base=RailsConfigData, manifests=manifests, model_name="LocalRailsConfigData", active_rails=active
+        )
+        return model.model_validate(value)
 
     @model_validator(mode="before")
     @classmethod

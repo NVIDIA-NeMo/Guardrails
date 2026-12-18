@@ -17,7 +17,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional, Tuple, Type
 
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel, Field, create_model
 
 from nemoguardrails.manifests import RailManifest, all_rail_manifests, import_ref_target, resolve_import_ref
 from nemoguardrails.manifests.config_schema import RailConfigSpec
@@ -74,17 +74,26 @@ def _add_config_field(
 
 
 def _project_config_fields(
-    manifests: Mapping[str, RailManifest], *, include_exports: bool = True
+    manifests: Mapping[str, RailManifest], *, include_exports: bool = True, active_rails: Collection[str] | None = None
 ) -> Tuple[Dict[str, RailsConfigField], Dict[str, Tuple[str, Any]]]:
     fields: Dict[str, RailsConfigField] = {}
     exports: Dict[str, Tuple[str, Any]] = {}
     for manifest in manifests.values():
         if manifest.config_schema is None:
             continue
-        build_config_spec = resolve_import_ref(manifest.config_schema.spec)
-        config = build_config_spec()
-        if not isinstance(config, RailConfigSpec):
-            raise TypeError(f"Rail manifest {manifest.name!r} config schema factory must return RailConfigSpec.")
+        schema = resolve_import_ref(manifest.config_schema.spec)
+        if isinstance(schema, type) and issubclass(schema, BaseModel):
+            if active_rails is not None and manifest.name not in active_rails:
+                continue
+            config = RailConfigSpec(schema, Field(default_factory=dict, validate_default=True))
+        else:
+            if isinstance(schema, type) or not callable(schema):
+                raise TypeError(
+                    f"Rail {manifest.name!r} config schema must reference a Pydantic model or a RailConfigSpec factory."
+                )
+            config = schema()
+            if not isinstance(config, RailConfigSpec):
+                raise TypeError(f"Rail manifest {manifest.name!r} config schema factory must return RailConfigSpec.")
         if config.key is not None and config.key != manifest.config_schema.key:
             raise ValueError(
                 f"Rail manifest {manifest.name!r} declares config key {manifest.config_schema.key!r}, "
@@ -137,6 +146,7 @@ def build_rails_config_data(
     module: str = "nemoguardrails.rails.llm.config",
     manifests: Optional[Mapping[str, RailManifest]] = None,
     model_name: str = "RailsConfigData",
+    active_rails: Collection[str] | None = None,
 ) -> Type[BaseModel]:
     """Build the RailsConfigData model from the projected config fields.
 
@@ -149,7 +159,7 @@ def build_rails_config_data(
         discover_rails_config_fields()
         projected_fields = _FIELDS
     else:
-        projected_fields, _ = _project_config_fields(manifests, include_exports=False)
+        projected_fields, _ = _project_config_fields(manifests, include_exports=False, active_rails=active_rails)
     fields = {
         field.config_key: (field.config.annotation, field.config.field_info) for field in projected_fields.values()
     }
