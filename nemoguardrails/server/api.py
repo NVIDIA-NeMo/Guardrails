@@ -15,6 +15,7 @@
 
 import asyncio
 import contextvars
+import hashlib
 import importlib.util
 import json
 import logging
@@ -24,6 +25,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Callable, List, Optional, Union
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -680,6 +682,44 @@ def _inline_reasoning_as_think_tags(res: GenerationResponse) -> GenerationRespon
     return res
 
 
+def _thread_datastore_key(request: Request, config_ids: List[str], thread_id: str) -> str:
+    """Return the datastore key for a thread, scoped to the caller when NEMO_GUARDRAILS_THREAD_SCOPE_HEADER is set."""
+    scope_header = os.getenv("NEMO_GUARDRAILS_THREAD_SCOPE_HEADER", "").strip()
+    if not scope_header:
+        return "thread-" + thread_id
+    # Starlette decodes header bytes as latin-1, so encoding back recovers the bytes the gateway sent.
+    caller_hash = hashlib.sha256(_thread_scope_caller(request, scope_header).encode("latin-1")).hexdigest()
+    # Percent-encoding keeps a `:` or `,` inside a config ID from blurring the key's parts.
+    encoded_config_ids = ",".join(quote(config_id, safe="") for config_id in config_ids)
+    # The `thread:` prefix keeps scoped keys out of reach of any unscoped `thread-<thread_id>` key.
+    return f"thread:{caller_hash}:{encoded_config_ids}:{thread_id}"
+
+
+def _thread_scope_caller(request: Request, scope_header: str) -> str:
+    """Return the single non-empty value of the scope header, raising 400 otherwise."""
+    values = request.headers.getlist(scope_header)
+    # A repeated header can mean the gateway appended its value instead of replacing the client's.
+    if len(values) != 1 or not values[0]:
+        raise HTTPException(status_code=400, detail="thread_id requires a caller identity header on this server.")
+    return values[0]
+
+
+async def _load_thread_messages(store: DataStore, datastore_key: str) -> List[dict]:
+    """Return a thread's stored messages, raising 500 when they are not a JSON list of message objects."""
+    stored = await store.get(datastore_key)
+    if stored is None:
+        return []
+    try:
+        messages = json.loads(stored)
+    except json.JSONDecodeError:
+        messages = None
+    if not isinstance(messages, list) or not all(isinstance(message, dict) for message in messages):
+        # The key embeds the caller's thread_id, which grants access to the thread, so it stays out of the log.
+        log.error("Stored conversation thread history is not a JSON list of message objects.")
+        raise HTTPException(status_code=500, detail="The stored conversation thread is invalid.")
+    return messages
+
+
 @app.post(
     "/v1/chat/completions",
     response_model=GuardrailsChatCompletion,
@@ -765,10 +805,8 @@ async def chat_completion(body: GuardrailsChatCompletionRequest, request: Reques
                 detail="Conversation threads are not enabled on this server.",
             )
 
-        # Fetch the existing thread messages. For easier management, we prepend
-        # the string `thread-` to all thread keys.
-        datastore_key = "thread-" + body.guardrails.thread_id
-        thread_messages = json.loads(await datastore.get(datastore_key) or "[]")
+        datastore_key = _thread_datastore_key(request, config_ids, body.guardrails.thread_id)
+        thread_messages = await _load_thread_messages(datastore, datastore_key)
         warn_if_thread_history_invalid_for_tool_use(thread_messages)
 
         # And prepend them.
