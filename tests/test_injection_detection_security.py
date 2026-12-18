@@ -95,6 +95,27 @@ async def test_prefix_does_not_suppress_detection(module, text, rule, action):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["reject", "omit"])
+async def test_markdown_javascript_link_is_detected(action):
+    outcome = await injection_detection("[click me](javascript:alert(1))", injection_config(["xss"], action))
+
+    assert outcome.is_blocked or outcome.is_transform
+    assert outcome.metadata["is_injection"] is True
+    assert "markdown_xss" in outcome.metadata["detections"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["reject", "omit"])
+async def test_benign_markdown_link_is_not_flagged(action):
+    outcome = await injection_detection("[docs](https://example.com)", injection_config(["xss"], action))
+
+    assert not outcome.is_blocked
+    assert not outcome.is_transform
+    assert outcome.metadata["is_injection"] is False
+    assert outcome.metadata["detections"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["reject", "omit"])
 @pytest.mark.parametrize(
     "text",
     [

@@ -10,7 +10,7 @@ rule markdown_xss
         $js = "javascript"
         $re_script = /<script>[^\n]+?<\x2Fscript>/i
         $re_md_embed = /\s?!\[[^\n]+\]\([^\n]+\)/
-        $re_md_js = /\[[^\n]+\]\(javascript[\^n]+\)/
+        $re_md_js = /\[[^\n]+\]\(javascript[^\n]+\)/
 
 
     condition:
