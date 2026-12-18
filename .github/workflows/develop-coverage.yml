@@ -12,6 +12,6 @@ permissions:
 
 jobs:
   develop-coverage:
-    uses: ./.github/workflows/_coverage.yml
+    uses: $/.github/workflows/_coverage.yml
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

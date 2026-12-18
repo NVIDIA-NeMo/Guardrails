@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
 
 env:
-  ZIZMOR_VERSION: "1.26.1"
+  ZIZMOR_VERSION: "1.29.0"
 
 permissions: {}
 
@@ -37,7 +37,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-uv
+      - uses: $/.github/actions/setup-uv
 
       - name: Run zizmor
         env:

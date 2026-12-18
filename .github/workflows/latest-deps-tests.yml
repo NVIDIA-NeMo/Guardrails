@@ -23,7 +23,7 @@ jobs:
           - os: Windows
             image: windows-latest
       fail-fast: false
-    uses: ./.github/workflows/_test.yml
+    uses: $/.github/workflows/_test.yml
     with:
       os: ${{ matrix.os }}
       image: ${{ matrix.image }}

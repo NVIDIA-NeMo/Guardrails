@@ -14,13 +14,13 @@ concurrency:
 
 jobs:
   changes:
-    uses: ./.github/workflows/_code-changes.yml
+    uses: $/.github/workflows/_code-changes.yml
     permissions:
       pull-requests: read
   pr-coverage:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    uses: ./.github/workflows/_coverage.yml
+    uses: $/.github/workflows/_coverage.yml
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
   # Without always(), a failed coverage run would skip this job, and a skipped check counts as passed.

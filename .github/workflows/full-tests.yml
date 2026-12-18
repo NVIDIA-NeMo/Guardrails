@@ -30,7 +30,7 @@ jobs:
             image: macos-26
       fail-fast: false
 
-    uses: ./.github/workflows/_test.yml
+    uses: $/.github/workflows/_test.yml
     with:
       os: ${{ matrix.os }}
       image: ${{ matrix.image }}

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   coverage:
-    uses: ./.github/workflows/_test.yml
+    uses: $/.github/workflows/_test.yml
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
     with:

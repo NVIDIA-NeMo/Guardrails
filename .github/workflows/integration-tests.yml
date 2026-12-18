@@ -54,7 +54,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install uv
-        uses: ./.github/actions/setup-uv
+        uses: $/.github/actions/setup-uv
         with:
           cache-suffix: "3.11"
 
@@ -90,7 +90,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install uv
-        uses: ./.github/actions/setup-uv
+        uses: $/.github/actions/setup-uv
         with:
           cache-suffix: "3.11"
 
