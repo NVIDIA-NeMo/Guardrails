@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Literal
 
 import pytest
+from jsonschema import Draft202012Validator
 from pydantic import ConfigDict, Field, ValidationError
 
 from nemoguardrails.server.experimental.provider.payload import GuardedContentModel
@@ -165,6 +166,33 @@ def test_helpers_reject_unsupported_constraint_names(helper, constraint):
         helper(**{constraint: 1})
 
 
+def test_policy_models_are_strict_by_default_and_follow_trusted_unknown_field_policy():
+    class Message(PolicyModel, GuardedContentModel):
+        policy: ClassVar[ObjectPolicy] = ObjectPolicy(opaque=("model",), unknown_fields="configurable")
+        content: Annotated[str, guarded("user")]
+
+    class Root(PolicyModel, GuardedContentModel):
+        content: Annotated[str, guarded("user")]
+
+    class Closed(PolicyModel, GuardedContentModel):
+        policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="forbid")
+        content: Annotated[str, guarded("user")]
+
+    allow = UnknownFieldPolicy.ALLOW
+    Message.model_validate({"content": "q", "model": "m"})
+    for model in (Message, Root, Closed):
+        with pytest.raises(ValidationError, match="unreviewed fields are forbidden: unreviewed"):
+            model.model_validate({"content": "q", "unreviewed": "x"})
+    Message.validate_payload({"content": "q", "unreviewed": "x"}, unknown_fields=allow)
+    with pytest.raises(ValidationError, match="unreviewed fields are forbidden"):
+        Root.validate_payload({"content": "q", "unreviewed": "x"}, unknown_fields=allow)
+    with pytest.raises(ValidationError, match="unreviewed fields are forbidden"):
+        Closed.validate_payload({"content": "q", "unreviewed": "x"}, unknown_fields=allow)
+    for variant in ({"Content": "x"}, {"MODEL": "x"}, {"cOnTeNt": "x"}):
+        with pytest.raises(ValidationError, match="only by case"):
+            Message.validate_payload({"content": "q", **variant}, unknown_fields=allow)
+
+
 def test_existing_bindings_can_use_the_legacy_field_policy_keyword():
     from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
 
@@ -181,25 +209,33 @@ def test_existing_bindings_can_use_the_legacy_field_policy_keyword():
         )
 
 
-def test_policy_models_are_closed_unless_configurable_fields_are_allowed():
-    class Message(PolicyModel, GuardedContentModel):
-        policy: ClassVar[ObjectPolicy] = ObjectPolicy(opaque=("model",), unknown_fields="configurable")
-        content: Annotated[str, guarded("user")]
+def test_runtime_schema_follows_selected_policy_without_changing_strict_inventory():
+    class Part(PolicyModel):
+        policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable")
+        text: Annotated[str, guarded("user", min_length=1)]
 
-    class Root(PolicyModel, GuardedContentModel):
-        content: Annotated[str, guarded("user")]
+    class Closed(PolicyModel):
+        policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="forbid")
+        value: Annotated[str, constrained()]
 
-    allow = UnknownFieldPolicy.ALLOW
-    Message.model_validate({"content": "q", "model": "m"})
-    for model in (Message, Root):
-        with pytest.raises(ValidationError, match="unreviewed fields are forbidden: unreviewed"):
-            model.model_validate({"content": "q", "unreviewed": "x"})
-    Message.validate_payload({"content": "q", "unreviewed": "x"}, unknown_fields=allow)
-    with pytest.raises(ValidationError, match="unreviewed fields are forbidden"):
-        Root.validate_payload({"content": "q", "unreviewed": "x"}, unknown_fields=allow)
-    for variant in ({"Content": "x"}, {"MODEL": "x"}, {"cOnTeNt": "x"}):
-        with pytest.raises(ValidationError, match="only by case"):
-            Message.validate_payload({"content": "q", **variant}, unknown_fields=allow)
+    class Request(PolicyModel):
+        policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable")
+        parts: Annotated[list[Part], guarded(min_length=1, max_length=1)]
+        closed: Annotated[Closed | None, constrained()] = None
+
+    payload = {"parts": [{"text": "q", "future_nested": 1}], "future_root": {"version": 2}}
+    strict = policy_json_schema(Request)
+    permissive = policy_json_schema(Request, unknown_fields=UnknownFieldPolicy.ALLOW)
+    assert not Draft202012Validator(strict).is_valid(payload)
+    assert Draft202012Validator(permissive).is_valid(payload)
+    assert permissive["additionalProperties"] is True
+    part = permissive["properties"]["parts"]["items"]
+    assert part["additionalProperties"] is True
+    assert part[EXTENSION]["reject_case_aliases"] is True
+    payload["closed"] = {"value": "v", "future_closed": 1}
+    assert not Draft202012Validator(permissive).is_valid(payload)
+    assert strict == policy_json_schema(Request)
+    assert not Draft202012Validator(export_payload_schema(Request, projection_id="test.request")).is_valid(payload)
 
 
 @pytest.mark.parametrize(
