@@ -87,7 +87,7 @@ response = rails.generate(messages=[{"role": "user", "content": "Hello!"}])
 
 `Guardrails` runs `IORails` when `IORails` can run the whole configuration.
 Otherwise, it falls back to `LLMRails` and logs the reason, as described in [Configurations That Fall Back to LLMRails](#configurations-that-fall-back-to-llmrails).
-If the configuration selects a custom rail declared in a local manifest or uses per-tool rails, an unsupported configuration raises `ValueError` instead of falling back.
+If you select a rail declared in a local manifest or use per-tool rails, `Guardrails` raises `ValueError` when IORails cannot run the configuration.
 To fail at construction instead of falling back, pass `require_iorails=True`:
 
 ```python
@@ -117,41 +117,90 @@ If your application has its own startup and shutdown hooks, call `await rails.st
 
 ### Migrate a Custom Rail from Colang
 
-This example requires a version of NeMo Guardrails that exports `Rail`. In 0.25.0, use LLMRails for custom actions.
+In 0.25.0, use LLMRails for custom actions. The examples below require a version of NeMo Guardrails that exports `Rail`.
 
-When migrating to IORails, keep your `register_action()` and `register_action_param()` calls. Replace the Colang flow with a rail declaration and move the decision into the Python action. If the flow used a boolean to decide whether to block, wrap the existing function so the action returns a `RailOutcome`.
+Keep the rail name in `config.yml`. Replace the Colang flow with a rail declaration. The Python action now receives the request values it needs and returns a `RailOutcome`. You can keep existing registration calls when the function already has that signature and behavior.
 
-In this example, the old flow blocked messages when `within_limit()` returned `False`. The rail and the registered action share the name `check_length`, so `Rail.input()` needs only that name.
+#### Preserve a Boolean Decision and Refusal Message
+
+In the [blocked terms example](/configure-guardrails/actions#quick-example), `check_blocked_terms` reads `bot_message` from Colang context. The output flow blocks when the action returns `True` and supplies a refusal.
+
+```colang
+define bot refuse to respond
+  "I apologize, but I cannot provide that information."
+
+define flow check_output_terms
+  $contains_blocked = execute check_blocked_terms
+  if $contains_blocked
+    bot refuse to respond
+    stop
+```
+
+Keep `check_output_terms` in `rails.output.flows`. The following standalone example uses the same configuration in memory. `Rail.output()` passes the assistant's reply as `bot_message`. The action returns the original refusal in the block outcome.
 
 ```python
 from nemoguardrails import Guardrails, Rail, RailsConfig
 from nemoguardrails.actions.rail_outcome import RailOutcome
 
 
-def within_limit(text: str, max_chars: int) -> bool:
-    return len(text) <= max_chars
-
-
-def check_length(user_message: str, max_chars: int) -> RailOutcome:
-    if within_limit(user_message, max_chars):
-        return RailOutcome.allow()
-    return RailOutcome.block()
+async def check_blocked_terms(bot_message: str) -> RailOutcome:
+    blocked_terms = ["confidential", "proprietary", "secret"]
+    if any(term in bot_message.lower() for term in blocked_terms):
+        reply = "I apologize, but I cannot provide that information."
+        return RailOutcome.block(metadata={"refusal_message": reply})
+    return RailOutcome.allow()
 
 
 config = RailsConfig.from_content(
-    yaml_content="rails: {input: {flows: [check_length]}}",
-    rail_manifests=[Rail.input("check_length")],
+    yaml_content="rails: {output: {flows: [check_output_terms]}}",
+    rail_manifests=[Rail.output("check_output_terms", action="check_blocked_terms")],
 )
 app = Guardrails(config, require_iorails=True)
-app.register_action(check_length)
-app.register_action_param("max_chars", 2000)
+app.register_action(check_blocked_terms)
 
-for size, expected in [(2000, "passed"), (2001, "blocked")]:
-    result = app.check([{"role": "user", "content": "x" * size}])
+
+def check_reply(text):
+    return app.check([{"role": "assistant", "content": text}])
+
+
+assert check_reply("The report is public.").status.value == "passed"
+blocked = check_reply("The report is confidential.")
+assert blocked.status.value == "blocked"
+assert blocked.content == "I apologize, but I cannot provide that information."
+```
+
+#### Reuse a Registered LangChain Runnable
+
+The [Runnable as Action example](/integration-with-third-party-libraries/langchain/runnable-as-action#sample-runnable) registers `CheckKeywordsRunnable` under the name `check_keywords`. Its Colang flow passes the keyword `proprietary` and blocks on `True`.
+
+Install `langchain-core` and copy the `CheckKeywordsRunnable` class and its import from that example into your script. Append the following code. The wrapper translates the boolean into a rail decision and keeps the action name. This check runs locally without a model or API key.
+
+```python
+from nemoguardrails import Guardrails, Rail, RailsConfig
+from nemoguardrails.actions.rail_outcome import RailOutcome
+
+checker = CheckKeywordsRunnable()
+
+
+async def check_keywords(user_message: str, keywords: str) -> RailOutcome:
+    matched = await checker.ainvoke({"text": user_message, "keywords": keywords})
+    return RailOutcome.block() if matched else RailOutcome.allow()
+
+
+config = RailsConfig.from_content(
+    yaml_content="rails: {input: {flows: [check proprietary keywords]}}",
+    rail_manifests=[Rail.input("check proprietary keywords", action="check_keywords")],
+)
+app = Guardrails(config, require_iorails=True)
+app.register_action(check_keywords)
+app.register_action_param("keywords", "proprietary")
+
+for text, expected in [("Share the public notes.", "passed"), ("Share proprietary notes.", "blocked")]:
+    result = app.check([{"role": "user", "content": text}])
     assert result.status.value == expected
 ```
 
-If the flow was named `limit message length`, keep that name in `config.yml` and use `Rail.input("limit message length", action="check_length")`. See [Write a Custom Rail in Python](/configure-guardrails/custom-rails) for a configuration directory that works on both engines.
+Registered parameters apply to every action on the instance that accepts the same unbound parameter name. For a file-based example that needs no registration, see [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
 
 ### Methods That IORails Does Not Provide
 
@@ -219,9 +268,7 @@ It ignores the following parts of a configuration.
 | Custom actions in `actions.py` or an `actions/` folder | Not reported |
 | Knowledge base documents in `kb/` | Not reported |
 
-When migrating a custom rail, review `config.py` in the configuration directory and any imported directories. IORails runs those hooks when you select the custom rail. For built-in rails alone, register overrides on the instance.
-`Guardrails` looks for `config.py` in the configuration's directory and in the directories it imports.
-A configuration that `RailsConfig.from_content()` builds has no directory of its own, so `Guardrails` checks only the directories that its `import_paths` setting names.
+When migrating a custom rail, review `config.py` in the configuration directory and any imported directories. IORails runs those hooks when you select the custom rail. For built-in rails alone, register overrides on the instance. With `RailsConfig.from_content()`, register actions and parameters directly on the instance.
 When a configuration has several of these parts, one warning names all of them.
 To keep them working, pass `use_iorails=False`, which runs `LLMRails`.
 

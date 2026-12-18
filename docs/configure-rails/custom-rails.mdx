@@ -6,80 +6,115 @@ content:
   type: "how_to"
 ---
 
-A support assistant accepts messages up to 2,000 characters. Its order lookup tool can return a delivery status, but staff notes must stay out of the conversation. You can enforce both policies in Python and test them locally with `check()`. The examples require the NVIDIA NeMo Guardrails library and run without a model or API key.
-
-If you already register Python actions on LLMRails, you can keep those registration calls on IORails.
+A custom rail on IORails uses a Python function to allow, block, or rewrite a message. You can also allow or block calls and results for a named tool. Select the rail in `config.yml` and use `Rail` to declare which function runs.
 
 ## Limit the Length of a User Message
 
-In `config/config.yml`, select the input rail by name. You can list multiple rail names under `flows`.
+The [input validation action](/configure-guardrails/actions/creating-actions#input-validation-action) in the LLMRails guide blocks messages longer than 1,000 characters. Keep the same rail name and limit. On IORails, the function receives `user_message` directly and returns the decision that the Colang flow used to read.
 
-```yaml
-models: []
-rails:
-  input:
-    flows: [limit message length]
+This example runs locally without a model or API key. Create these files in the same project.
+
+```text
+.
+├── check.py
+├── policies.py
+└── config/
+    ├── config.yml
+    └── rails/
+        └── rail.py
 ```
 
-In `config/config.py`, implement the policy. The application supplies the limit once through `init(app)`. A blocked message gets a reply that tells the user how to proceed.
+### Select the rail
+
+In `config/config.yml`, list the input rail by name. You can list several rails under `flows`.
+
+```yaml
+rails:
+  input:
+    flows:
+      - check input length
+```
+
+### Write the action
+
+In `policies.py`, return a `RailOutcome` for each message.
 
 ```python
 from nemoguardrails.actions.rail_outcome import RailOutcome
 
 
-async def check_message_length(text: str, max_chars: int) -> RailOutcome:
-    if len(text) > max_chars:
-        reply = f"Please shorten your message to {max_chars:,} characters or fewer."
-        return RailOutcome.block(metadata={"refusal_message": reply})
+async def check_input_length(user_message: str) -> RailOutcome:
+    if len(user_message) > 1000:
+        return RailOutcome.block(reason="The input exceeds the length limit.")
     return RailOutcome.allow()
-
-
-def init(app):
-    app.register_action(check_message_length)
-    app.register_action_param("max_chars", 2000)
 ```
 
-In `config/rails/rail.py`, declare the input rail with `Rail.input()`. Match `name` to the entry in `rails.input.flows` and `action` to the function registered in `init(app)`. The binding passes the current user message as `text`. IORails gets `max_chars` from `register_action_param()`.
+### Declare the rail
+
+In `config/rails/rail.py`, match the rail name to `config.yml`. The `target` points to the function in `policies.py`, so you can skip `config.py` and `register_action()`.
 
 ```python
 from nemoguardrails import Rail
 
 RAIL = Rail.input(
-    name="limit message length",
-    action="check_message_length",
-    bindings={"text": "user_message"},
+    "check input length",
+    action="check_input_length",
+    target="policies:check_input_length",
 )
 ```
 
-Load only trusted configuration directories. Each discovered manifest executes during loading, even if you never select its rail.
+Load only trusted configuration directories. The loader executes `rails/rail.py` and `rails/*/rail.py` in each configuration directory, including imported directories, even when their rails are unselected.
 
-Save the following as `check.py` next to the `config/` directory and run `python check.py`.
+### Test the boundary
+
+Save this as `check.py` and run `python check.py` from the project directory. Pass the directory to `from_path()`. Loading a single YAML file skips neighboring Python files.
 
 ```python
 from nemoguardrails import Guardrails, RailsConfig
 
 app = Guardrails(RailsConfig.from_path("config"), require_iorails=True)
-for message in ["Where is my order?", "a" * 2000, "a" * 2001]:
-    result = app.check([{"role": "user", "content": message}])
-    print(f"{len(message):,} characters: {result.status.value}")
-    if result.status.value == "blocked":
-        print(result.content)
+for size in (1000, 1001):
+    result = app.check([{"role": "user", "content": "a" * size}])
+    print(size, result.status.value)
 ```
 
 ```text
-18 characters: passed
-2,000 characters: passed
-2,001 characters: blocked
-Please shorten your message to 2,000 characters or fewer.
+1000 passed
+1001 blocked
 ```
+
+## When to Register an Action
+
+| What your application supplies | What to do |
+| --- | --- |
+| An importable function | Set `target="module:function"` as shown above. |
+| A function or bound method created by the application | Omit `target` and call `register_action()` in `init(app)` or on the instance. |
+| A shared parameter | Call `register_action_param()` with the parameter name. This also works with an import target. |
+| A replacement for a built-in action | Keep the shipped manifest and rail name. Register the replacement on the instance under the original action name. |
+
+To supply the function through an existing registration, remove `target` from the declaration above and create `config/config.py`. Run the same `check.py` to verify both decisions.
+
+```python
+from policies import check_input_length
+
+
+def init(app):
+    app.register_action(check_input_length)
+```
+
+IORails runs directory hooks only when the configuration selects a local custom rail. It skips `config.py` and warns you for built-in rails alone. Registering a function never schedules a rail.
+
+For embedded Python, register functions and parameters after constructing `Guardrails`. Call `await app.startup()` to verify the bindings before serving requests. Otherwise, IORails resolves them on first use. Later registrations affect new requests. Requests in progress keep their original bindings.
+
+Registered parameters are shared by name across actions on the instance. An explicit manifest binding takes precedence. Use asynchronous actions for network or disk access.
 
 ## Choose the Action Parameters
 
-If the registered action and the rail have the same name, omit `action`. For example, `Rail.input("check_length")` calls the action registered as `check_length` and passes the user message as `user_message`. IORails uses the exact name, including any spaces.
+By default, the action name matches the rail name exactly, including spaces. For example, `Rail.input("check_input_length")` uses the action named `check_input_length`. The example above sets `action` because the configured name uses spaces and the function name uses underscores.
 
 Each factory creates a manifest. You can save it as `RAIL` in `rail.py` or pass it directly to `RailsConfig.from_content()` or `RailsConfig.from_path()` with `rail_manifests=[RAIL]`.
 
-Use the `Rail` factories to keep your application independent of the manifest schema. For typed rail settings or several directions in one manifest, you can construct a full `RailManifest` using the [version 1 schema](/reference/rail-manifests). The factories and full manifests work together in the same configuration. Give each manifest a unique name and declare each action name in only one manifest.
+For typed settings or several directions in one manifest, use a full [RailManifest](/reference/rail-manifests). Give each manifest a unique name and declare each action name in only one manifest.
 
 | Factory | Select in your guardrails configuration | Default action parameter |
 | --- | --- | --- |
@@ -92,41 +127,11 @@ Omit `bindings` if your function uses the default parameter name. An explicit ma
 
 To rewrite text, set `transform_target="user_message"` on `Rail.input()` or `transform_target="bot_message"` on `Rail.output()`. See [Rail Outcomes](/configure-guardrails/actions/rail-outcomes).
 
-## When to Register an Action
+## Migrate an Existing Colang Rail
 
-In your guardrails configuration, list each rail you want to run. Its manifest tells IORails which Python action to call. Each action must accept the arguments the manifest binds and return a `RailOutcome`. If your existing check returns a boolean, convert its decision to `RailOutcome.allow()` or `RailOutcome.block()`. Use asynchronous actions for network or disk access. Synchronous actions run on the event loop.
+LLMRails uses a Colang flow to call the action and interpret its result. IORails reads the decision directly from the action. If you already return a `RailOutcome`, keep that decision and bind any request values the function used to read from Colang context.
 
-| What you want to do | Manifest | Python registration |
-| --- | --- | --- |
-| Use a built-in rail | Use the shipped manifest. | None. |
-| Replace a built-in rail's action | Use the shipped manifest. Keep the same configured rail name. | Call `app.register_action()` on the instance with the original **action name**. |
-| Add a rail whose function lives in an importable module | Add `target="policy:check_message_length"` to `Rail.input()` if the function lives in `policy.py`. | The import supplies the function. You can still register parameters or override the function. |
-| Add a rail whose function your app supplies | Set `action="check_message_length"` in `Rail.input()`. | Register the function in `init(app)` or on the `Guardrails` instance. |
-
-IORails runs `config.py` only when you load a configuration directory and select a custom rail. If the directory contains `config.py` and you select only built-in rails, IORails skips the hook and warns you. Loading a single YAML file skips neighboring Python files.
-
-In embedded Python, call `app.register_action(...)` and `app.register_action_param(...)` after constructing the instance and before serving requests. IORails resolves the function at startup or first use. To catch a missing action before serving requests, call `await app.startup()` after registration. Later registrations apply to new requests. Requests in progress keep their original actions and parameters. See the [Rail Manifest Reference](/reference/rail-manifests) for the manifest fields and optional typed configuration.
-
-## Use the Same Policy on LLMRails
-
-LLMRails looks for a Colang flow with the name you listed under `rails.input.flows`. Keep the same `config.py` and add `config/flows.co`. This Colang 1.0 flow reads the Python decision, sends the refusal to the user, and stops the request when the action blocks.
-
-```colang
-define subflow limit message length
-  $outcome = execute check_message_length(text=$user_message)
-  if $outcome.is_blocked
-    $reply = $outcome.metadata["refusal_message"]
-    bot $reply
-    stop
-```
-
-To try it, replace the `app = ...` line in `check.py` with the following line and run the script again. LLMRails runs the Colang flow. Both engines produce the same three decisions.
-
-```python
-app = Guardrails(RailsConfig.from_path("config"), use_iorails=False)
-```
-
-An LLMRails-only configuration can omit `rail.py`. Existing Colang flows can keep using actions that return a boolean or any other value the flow interprets.
+If the action returns a boolean, move the flow's decision into Python. See [Migrate a Custom Rail from Colang](/reference/0-25#migrate-a-custom-rail-from-colang) for an output rail that preserves its refusal message and an example using a LangChain runnable.
 
 ## Check Tool Call Arguments and Tool Results
 
@@ -187,7 +192,7 @@ RAIL = Rail.tool_result(
 )
 ```
 
-Append the following to the IORails version of `check.py` and run it again. Check both decisions for each policy. Both sample results belong to the permitted call.
+Append the following to `check.py` and run it again. Check both decisions for each policy. Both sample results belong to the permitted call.
 
 ```python
 import json

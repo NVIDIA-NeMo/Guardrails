@@ -11,7 +11,7 @@ content:
 
 Register a Python action so a Colang flow can call it by name and use its return value. The examples on this page use LLMRails.
 
-On IORails, declare a [custom rail](/configure-guardrails/custom-rails) with `Rail` and select it in your guardrails configuration. Register its function and parameters on the instance or in a configuration directory’s `init(app)` hook. For built-in rails alone, register overrides directly on the instance.
+On IORails, declare a [custom rail](/configure-guardrails/custom-rails) with `Rail` and select it in your guardrails configuration. A `target` can supply the function directly. Otherwise, register it on the instance or in a configuration directory’s `init(app)` hook. For built-in rails alone, register overrides directly on the instance.
 
 ## Registration Methods
 
@@ -121,15 +121,17 @@ def setup_rails(environment: str):
 2. **Dependency injection**:
 
 ```python
-class MessagePolicy:
-    def __init__(self, max_chars: int):
-        self.max_chars = max_chars
+class DatabaseService:
+    async def query(self, sql: str):
+        # Database query logic
+        pass
 
-    async def within_limit(self, text: str) -> bool:
-        return len(text) <= self.max_chars
+db = DatabaseService()
 
-policy = MessagePolicy(max_chars=2000)
-rails.register_action(policy.within_limit, name="within_message_limit")
+async def db_query_action(query: str):
+    return await db.query(query)
+
+rails.register_action(db_query_action, name="query_database")
 ```
 
 ## LangChain Tool Registration
@@ -274,17 +276,20 @@ from nemoguardrails.http import HTTPClient, http_call
 
 
 @action()
-async def get_service_status(
+async def fetch_with_cache(
+    url: str,
     cache=None,
     http_client: HTTPClient | None = None,
 ):
-    cached = await cache.get("service_status")
-    if cached is not None:
+    # Check cache first
+    cached = await cache.get(url)
+    if cached:
         return cached
 
-    response = await http_call(http_client, "GET", "https://status.example.com/api/status")
+    # Fetch and cache
+    response = await http_call(http_client, "GET", url)
     data = response.json()
-    await cache.set("service_status", data)
+    await cache.set(url, data)
 
     return data
 ```
