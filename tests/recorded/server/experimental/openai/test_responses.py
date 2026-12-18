@@ -29,6 +29,7 @@ from nemoguardrails.server.experimental.provider.contract_export import export_g
 from nemoguardrails.server.experimental.provider.sse import iter_sse_events
 from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_request_jsons
+from tests.recorded.server.experimental.openai.contract_audit import OPENAI_BASE_URL
 from tests.server.experimental.checkers import StaticChecker
 from tests.server.experimental.responses_proxy import responses_proxy as proxy
 
@@ -38,7 +39,6 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 
-BASE_URL = "https://api.openai.com/v1"
 MODEL = "gpt-5-nano-2025-08-07"
 INPUT = "Reply with exactly: Hello, recorded Responses!"
 ENDPOINT = RESPONSES_ENDPOINT
@@ -61,7 +61,7 @@ def responses_request(stream, *, model=MODEL):
 async def capture(api_key, request):
     async with httpx.AsyncClient(timeout=60) as client:
         return await client.post(
-            BASE_URL + "/responses",
+            OPENAI_BASE_URL + "/responses",
             json=request,
             headers={"authorization": f"Bearer {api_key}", "accept-encoding": "identity"},
         )

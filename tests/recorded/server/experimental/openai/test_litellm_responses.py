@@ -39,6 +39,7 @@ from nemoguardrails.server.experimental.provider.stream import StreamEventRole
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
 from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_request_jsons
+from tests.recorded.server.experimental.openai.contract_audit import GATEWAY_BASE_URL
 from tests.server.experimental.checkers import StaticChecker
 from tests.server.experimental.responses_proxy import responses_proxy
 
@@ -48,11 +49,10 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 
-BASE_URL = "https://inference-api.nvidia.com/v1"
 MODEL = "openai/openai/gpt-5-nano"
 INPUT = "Reply with exactly: Hello."
 ENDPOINT = LITELLM_RESPONSES_ENDPOINT
-proxy = partial(responses_proxy, endpoint=ENDPOINT, base_url=BASE_URL)
+proxy = partial(responses_proxy, endpoint=ENDPOINT, base_url=GATEWAY_BASE_URL)
 
 
 def responses_request(stream, *, model=MODEL):
@@ -69,7 +69,7 @@ def responses_request(stream, *, model=MODEL):
 async def capture(api_key, request):
     async with httpx.AsyncClient(timeout=60) as client:
         return await client.post(
-            BASE_URL + "/responses",
+            GATEWAY_BASE_URL + "/responses",
             json=request,
             headers={"authorization": f"Bearer {api_key}", "accept-encoding": "identity"},
         )

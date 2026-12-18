@@ -40,13 +40,13 @@ from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_c
 )
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_request_jsons
+from tests.recorded.server.experimental.openai.contract_audit import GATEWAY_BASE_URL
 from tests.server.experimental.checkers import StaticChecker
 from tests.server.experimental.conformance.openai.litellm.support import response_validator
 from tests.server.experimental.responses_proxy import responses_proxy
 
 pytestmark = [pytest.mark.recorded, pytest.mark.asyncio, pytest.mark.vcr(ignore_hosts=["recorded-responses.test"])]
 
-BASE_URL = "https://inference-api.nvidia.com/v1"
 PROMPT = "Reply with exactly: Hello."
 ROUTES = [
     pytest.param("openai/openai/gpt-4o-mini", id="openai-4o-mini"),
@@ -161,7 +161,7 @@ async def test_gateway_route_preserves_policy_and_wire(
     request = request_body(model, operation, stream)
     async with httpx.AsyncClient(timeout=60) as client:
         upstream = await client.post(
-            BASE_URL + "/" + operation,
+            GATEWAY_BASE_URL + "/" + operation,
             json=request,
             headers={"authorization": f"Bearer {nvidia_inference_key}", "accept-encoding": "identity"},
         )
@@ -222,7 +222,7 @@ async def test_gateway_route_preserves_policy_and_wire(
             dispatches,
             unknown_fields=unknown_fields,
             endpoint=endpoint,
-            base_url=BASE_URL,
+            base_url=GATEWAY_BASE_URL,
         ) as client:
             response = await client.post("/v1/" + operation, json=request)
         assert len(dispatches) == len(vcr.requests) == vcr.play_count == 1
@@ -291,7 +291,7 @@ async def test_gateway_route_preserves_policy_and_wire(
             dispatches,
             unknown_fields=unknown_fields,
             endpoint=endpoint,
-            base_url=BASE_URL,
+            base_url=GATEWAY_BASE_URL,
         ) as client:
             response = await client.post("/v1/" + operation, json=request)
         assert response.status_code == 400 and "content_blocked" in response.text

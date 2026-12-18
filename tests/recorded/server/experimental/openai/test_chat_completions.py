@@ -46,6 +46,7 @@ from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_c
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
 from tests.recorded.assertions import assert_request_payload
 from tests.recorded.cassette import cassette_request_jsons
+from tests.recorded.server.experimental.openai.contract_audit import GATEWAY_BASE_URL
 from tests.recorded.snapshots import snapshot
 from tests.server.experimental.checkers import StaticChecker
 
@@ -55,7 +56,6 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 
-NVIDIA_INFERENCE_BASE_URL = "https://inference-api.nvidia.com/v1"
 OPENAI_MODEL = "openai/openai/gpt-5-nano"
 INVALID_OPENAI_MODEL = "openai/openai/recorded-invalid-model"
 USER_MESSAGE = "Hello! Can you help me with a short greeting?"
@@ -100,7 +100,7 @@ async def recorded_proxy(api_key, checker, dispatched=None, *, unknown_fields) -
     async with httpx.AsyncClient() as upstream_client:
         dispatcher = ProviderTransport(
             UpstreamSettings(
-                base_url=NVIDIA_INFERENCE_BASE_URL,
+                base_url=GATEWAY_BASE_URL,
                 mount_path="/v1",
             ),
             upstream_client,
