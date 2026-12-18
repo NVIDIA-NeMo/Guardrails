@@ -230,6 +230,21 @@ Important: `build_notebook_docs.py` currently runs broad git staging and
 pre-commit commands. Use a clean worktree before running it. Coding agents
 should not run it unless explicitly asked.
 
+### Diagrams
+
+Prefer text-based diagram sources, such as Mermaid or PlantUML, for architecture
+diagrams and flows. Use native diagram rendering where the documentation platform
+supports it.
+
+When a destination requires rendered images, such as the README published on
+PyPI, commit the editable source alongside its SVG or PNG exports. Document the
+rendering command and required tooling, and update the source and exports
+together. Regenerate images from their sources rather than editing exports.
+
+Reuse existing diagram sources and rendering tools where practical. Avoid adding
+diagrams maintained only as raster images. Screenshots and other visuals that
+cannot reasonably be expressed as diagrams are exempt.
+
 ## Commit Signing
 
 Public contributions must satisfy the Developer Certificate of Origin (DCO).

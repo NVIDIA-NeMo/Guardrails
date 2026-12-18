@@ -26,6 +26,7 @@ Treat `docs/` as the source of truth for published product documentation and pro
 - Avoid hype, rhetorical questions, emoji, em dashes, and unnecessary bold text.
 - Use Fern components such as `<Tabs>`, `<Tab>`, `<Cards>`, `<Card>`, `<Badge>`, `<Note>`, `<Tip>`, and `<Warning>` consistently with nearby pages.
 - Do not duplicate the page title as a body H1 because Fern renders the title from frontmatter.
+- Follow [CONTRIBUTING.md's diagram guidance](../CONTRIBUTING.md#diagrams). Preserve editable sources, reuse existing diagrams, and regenerate required image exports when changing their sources.
 
 ## Agentic Documentation
 
