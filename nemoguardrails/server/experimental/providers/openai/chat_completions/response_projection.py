@@ -73,11 +73,12 @@ class ChatCompletionsChoiceProjection(PolicyModel, GuardedContentModel):
 class ChatCompletionsGuardedResponseProjection(PolicyModel, GuardedPayloadModel):
     """Require one guarded choice and retain reviewed provider-owned response fields.
 
-    The response is closed to OpenAI's fields: a member outside them could
-    carry generated text that output rails never inspect.
+    Unknown fields follow the selected policy. Their values are outside the
+    declared guarded output subject when unknown fields are allowed.
     """
 
     policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable",
         opaque=(
             "service_tier",
             "created",
@@ -88,6 +89,6 @@ class ChatCompletionsGuardedResponseProjection(PolicyModel, GuardedPayloadModel)
             "model",
             "metadata",
             "moderation",
-        )
+        ),
     )
     choices: Annotated[list[ChatCompletionsChoiceProjection], guarded(min_length=1, max_length=1)]

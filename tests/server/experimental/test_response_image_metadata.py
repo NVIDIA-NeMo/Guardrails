@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
 from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
 from nemoguardrails.server.experimental.provider.stream import UnsupportedProviderStream
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
@@ -78,9 +78,7 @@ def response_case(request):
 
 def validate_case(endpoint, shape, payload):
     if shape == "buffered":
-        return endpoint.guarded_response_model.validate_payload(
-            payload, unknown_content_fields=UnknownContentFieldPolicy.ALLOW
-        )
+        return endpoint.guarded_response_model.validate_payload(payload, unknown_fields=UnknownFieldPolicy.FORBID)
     prefix = b"event: " + shape.encode() + b"\n" if shape.startswith("response.") else b""
     event = ServerSentEvent.from_bytes(prefix + b"data: " + json.dumps(payload).encode() + b"\n\n")
     return endpoint.stream.classifier.classify_event(event)

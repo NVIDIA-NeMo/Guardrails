@@ -59,7 +59,9 @@ class ResponsesPromptCacheOptionsProjection(PolicyModel, GuardedContentModel):
     """Keep prompt caching compatible with foreground text generation."""
 
     policy: ClassVar[ObjectPolicy] = ObjectPolicy(
-        source="ResponsePromptCacheOptionsParam", opaque=("comparison_response_id", "mode", "ttl")
+        unknown_fields="configurable",
+        source="ResponsePromptCacheOptionsParam",
+        opaque=("comparison_response_id", "mode", "ttl"),
     )
     prewarm: Annotated[StrictFalse, constrained(reason="core_capability.cache_only_generation")] = False
 
@@ -68,10 +70,12 @@ class ResponsesGuardedRequestProjection(PolicyModel, GuardedRequestModel):
     """Inspect one string input without provider-managed history or tools.
 
     Provider controls are reviewed passthrough values, not inspected subjects.
-    Unknown root fields fail closed; no backend dialect is inferred here.
+    Unknown fields follow the selected validation policy; no backend dialect
+    is inferred here.
     """
 
     policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable",
         source="CreateResponse",
         opaque=(
             "max_output_tokens",
