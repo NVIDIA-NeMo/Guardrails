@@ -239,6 +239,23 @@ def test_v2_statement_next_to_other_statements_raises_parsing_error(content, lin
     assert exc_info.value.line == line
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "flow earlier\n  ...\n\nflow actual\n  $x = = 1\n",
+        "flow earlier\n  ...\n\nflow actual\n  $x = ` 1\n",
+    ],
+    ids=["unexpected-token", "unexpected-character"],
+)
+def test_v2_syntax_error_after_ellipsis_reports_its_line_in_the_content(content):
+    """A Colang 2.x syntax error after a `...` line reports the line and column it has in the content, not after expansion."""
+    with pytest.raises(ColangParsingError) as exc_info:
+        parse_colang_file("main.co", content=content, version="2.x")
+
+    assert (exc_info.value.line, exc_info.value.column) == (5, 8)
+    assert re.search(r"\bline 5\b", str(exc_info.value))
+
+
 def test_v2_docstring_comments_and_imports_load_next_to_flows():
     """A Colang 2.x docstring, comments, blank lines and imports load next to a flow."""
     content = '"""Rails for a test."""\n\nimport core\n\n# A comment.\nflow a\n  pass\n'
@@ -264,8 +281,9 @@ def test_v2_single_import_is_recorded():
         ('define user hi\n  "hi"\nimport\n', None, 3, "import"),
         ("define flow f\n", None, 1, "define flow f"),
         ("flow main\n  $x = = 1\n", V2_YAML, 2, "  $x = = 1"),
+        ("flow earlier\n  ...\n\nflow actual\n  $x = = 1\n", V2_YAML, 5, "  $x = = 1"),
     ],
-    ids=["v1-flow-element", "v1-import", "v1-define-without-body", "v2-syntax"],
+    ids=["v1-flow-element", "v1-import", "v1-define-without-body", "v2-syntax", "v2-syntax-after-ellipsis"],
 )
 @pytest.mark.usefixtures("parser_step_budget")
 def test_malformed_colang_raises_parsing_error_quoting_the_line(load, colang_content, yaml_content, line, line_text):

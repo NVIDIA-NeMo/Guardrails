@@ -20,6 +20,7 @@ import textwrap
 from typing import Any, List, Optional, Tuple
 
 import yaml
+from lark.exceptions import UnexpectedInput
 
 from nemoguardrails.colang.v2_x.lang.colang_ast import Flow, Import
 from nemoguardrails.colang.v2_x.lang.grammar.load import load_lark_parser
@@ -130,12 +131,19 @@ class ColangParser:
 
     def parse_content(self, content: str, print_tokens: bool = False, print_parsing_tree: bool = False) -> dict:
         """Parse the provided content and create element structure."""
+        expanded_content = self._apply_pre_parsing_expansions(content)
         if print_tokens:
-            tokens = list(self._lark_parser.lex(self._apply_pre_parsing_expansions(content)))
+            tokens = list(self._lark_parser.lex(expanded_content))
             for token in tokens:
                 print(token.__repr__())
 
-        tree = self.get_parsing_tree(self._apply_pre_parsing_expansions(content))
+        try:
+            tree = self.get_parsing_tree(expanded_content)
+        except UnexpectedInput as ex:
+            # Lark builds the error message from `line`, so updating it fixes the message too.
+            if isinstance(ex.line, int) and ex.line >= 1:
+                ex.line = self._original_line_number(content, ex.line)
+            raise
 
         if print_parsing_tree:
             print(tree.pretty())
@@ -143,7 +151,7 @@ class ColangParser:
         exclude_flows_from_llm = self._contains_exclude_from_llm_tag(content)
 
         transformer = ColangTransformer(
-            source=self._apply_pre_parsing_expansions(content),
+            source=expanded_content,
             include_source_mapping=self.include_source_mapping,
         )
         data = transformer.transform(tree)
