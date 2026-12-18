@@ -20,7 +20,7 @@ import pickle
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from nemoguardrails import Guardrails, Rail, RailsConfig
+from nemoguardrails import Guardrails, RailsConfig, input_rail, output_rail, tool_call_rail, tool_result_rail
 from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.rails.llm.options import RailStatus
 
@@ -42,9 +42,9 @@ def check_message_length(user_message, config):
 def test_directory_rail_uses_typed_settings_without_registration(tmp_path):
     (tmp_path / "rails").mkdir()
     (tmp_path / "rails/rail.py").write_text(
-        f"""from nemoguardrails import Rail
+        f"""from nemoguardrails import input_rail
 
-RAIL = Rail.input(
+RAIL = input_rail(
     "check message length",
     action="check_message_length",
     target="{__name__}:check_message_length",
@@ -72,10 +72,10 @@ RAIL = Rail.input(
 @pytest.mark.parametrize(
     ("factory", "selection"),
     [
-        (Rail.input, "input: {flows: [limit]}"),
-        (Rail.output, "output: {flows: [limit]}"),
-        (Rail.tool_call, "tool_call: {per_tool: {lookup: [limit]}}"),
-        (Rail.tool_result, "tool_result: {per_tool: {lookup: [limit]}}"),
+        (input_rail, "input: {flows: [limit]}"),
+        (output_rail, "output: {flows: [limit]}"),
+        (tool_call_rail, "tool_call: {per_tool: {lookup: [limit]}}"),
+        (tool_result_rail, "tool_result: {per_tool: {lookup: [limit]}}"),
     ],
 )
 def test_selected_rail_validates_missing_settings_against_its_model(factory, selection):
@@ -89,7 +89,7 @@ def test_selected_rail_validates_missing_settings_against_its_model(factory, sel
 
 
 def test_unused_rail_does_not_require_its_settings_but_validates_explicit_values():
-    rail = Rail.input("limit", config_key="message_length", config_schema=f"{__name__}:RequiredLimit")
+    rail = input_rail("limit", config_key="message_length", config_schema=f"{__name__}:RequiredLimit")
     RailsConfig.from_content(config={"rails": {"input": {"flows": []}}}, rail_manifests=[rail])
     with pytest.raises(ValidationError, match="max_chars"):
         RailsConfig.from_content(config={"rails": {"config": {"message_length": {}}}}, rail_manifests=[rail])
@@ -97,7 +97,7 @@ def test_unused_rail_does_not_require_its_settings_but_validates_explicit_values
 
 @pytest.mark.parametrize("settings", [{"max_chars": 0}, {"max_chars": True}, {"max_char": 12}])
 def test_invalid_settings_fail_during_configuration_loading(settings):
-    rail = Rail.input("limit", config_key="message_length", config_schema=f"{__name__}:MessageLengthConfig")
+    rail = input_rail("limit", config_key="message_length", config_schema=f"{__name__}:MessageLengthConfig")
     with pytest.raises(ValidationError, match="message_length"):
         RailsConfig.from_content(
             config={"rails": {"input": {"flows": ["limit"]}, "config": {"message_length": settings}}},
@@ -106,7 +106,7 @@ def test_invalid_settings_fail_during_configuration_loading(settings):
 
 
 def test_typed_settings_survive_an_in_memory_round_trip():
-    rail = Rail.input("limit", config_key="message_length", config_schema=f"{__name__}:RequiredLimit")
+    rail = input_rail("limit", config_key="message_length", config_schema=f"{__name__}:RequiredLimit")
     config = RailsConfig.from_content(
         yaml_content="rails: {input: {flows: [limit]}, config: {message_length: {max_chars: 1000}}}",
         rail_manifests=[rail],
@@ -116,19 +116,19 @@ def test_typed_settings_survive_an_in_memory_round_trip():
 
 
 def test_schema_reference_is_resolved_when_loading_the_configuration():
-    rail = Rail.input("limit", config_key="message_length", config_schema="builtins:str")
+    rail = input_rail("limit", config_key="message_length", config_schema="builtins:str")
     with pytest.raises(TypeError, match="limit.*Pydantic"):
         RailsConfig.from_content(yaml_content="rails: {input: {flows: [limit]}}", rail_manifests=[rail])
 
 
 def test_schema_and_key_must_be_provided_together():
     with pytest.raises(ValueError, match="config_key and config_schema"):
-        Rail.input("limit", config_key="message_length")
+        input_rail("limit", config_key="message_length")
     with pytest.raises(ValueError, match="config_key and config_schema"):
-        Rail.input("limit", config_schema=f"{__name__}:MessageLengthConfig")
+        input_rail("limit", config_schema=f"{__name__}:MessageLengthConfig")
 
 
 @pytest.mark.parametrize("key", ["message length", "class", "_private", "model_config", "model_dump"])
 def test_config_key_must_be_an_accessible_field(key):
     with pytest.raises(ValueError, match="config_key"):
-        Rail.input("limit", config_key=key, config_schema=f"{__name__}:MessageLengthConfig")
+        input_rail("limit", config_key=key, config_schema=f"{__name__}:MessageLengthConfig")

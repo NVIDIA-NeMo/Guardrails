@@ -22,7 +22,7 @@ from textwrap import dedent
 import pytest
 import yaml
 
-from nemoguardrails import Guardrails, Rail, RailsConfig
+from nemoguardrails import Guardrails, RailsConfig, input_rail, output_rail, tool_call_rail, tool_result_rail
 from nemoguardrails.actions import action
 from nemoguardrails.actions.rail_outcome import RailOutcome
 from nemoguardrails.exceptions import InvalidRailsConfigurationError
@@ -588,9 +588,9 @@ def test_input_factory_in_a_configuration_directory(tmp_path):
     (tmp_path / "rails").mkdir()
     (tmp_path / "rails" / "rail.py").write_text(
         dedent("""\
-            from nemoguardrails import Rail
+            from nemoguardrails import input_rail
 
-            RAIL = Rail.input("limit message length", action="check_length", bindings={"text": "user_message"})
+            RAIL = input_rail("limit message length", action="check_length", bindings={"text": "user_message"})
         """)
     )
     (tmp_path / "config.yml").write_text("models: []\nrails: {input: {flows: [limit message length]}}")
@@ -612,7 +612,7 @@ def test_input_factory_in_a_configuration_directory(tmp_path):
     assert (result.status, result.rail) == (RailStatus.BLOCKED, "limit message length")
 
 
-@pytest.mark.parametrize("factory", [Rail.input, Rail.output, Rail.tool_call, Rail.tool_result])
+@pytest.mark.parametrize("factory", [input_rail, output_rail, tool_call_rail, tool_result_rail])
 def test_action_name_defaults_to_the_exact_rail_name(factory):
     assert factory("check policy") == factory("check policy", action="check policy")
 
@@ -620,7 +620,7 @@ def test_action_name_defaults_to_the_exact_rail_name(factory):
 def test_rail_and_registered_function_can_share_a_name():
     config = RailsConfig.from_content(
         yaml_content="rails: {input: {flows: [check_length]}}",
-        rail_manifests=[Rail.input("check_length")],
+        rail_manifests=[input_rail("check_length")],
     )
     assert IORails.unsupported_reason(config) is None
     app = Guardrails(config, require_iorails=True)
@@ -636,7 +636,7 @@ def test_rail_and_registered_function_can_share_a_name():
 
 
 def test_input_rail_cannot_run_on_output_even_when_the_user_message_is_available():
-    rail = Rail.input("limit message length", action="check_length", bindings={"text": "user_message"})
+    rail = input_rail("limit message length", action="check_length", bindings={"text": "user_message"})
     config = RailsConfig.from_content(
         yaml_content="rails: {output: {flows: [limit message length]}}",
         rail_manifests=[rail],
@@ -650,8 +650,8 @@ def test_text_factories_use_message_parameters_and_support_rewrites():
     config = RailsConfig.from_content(
         config={"rails": {"input": {"flows": ["limit input"]}, "output": {"flows": ["mask reply"]}}},
         rail_manifests=[
-            Rail.input("limit input", action="limit_input"),
-            Rail.output("mask reply", action="mask_reply", transform_target="bot_message"),
+            input_rail("limit input", action="limit_input"),
+            output_rail("mask reply", action="mask_reply", transform_target="bot_message"),
         ],
     )
     app = Guardrails(config, require_iorails=True)
@@ -679,8 +679,8 @@ def test_tool_factories_bind_the_selected_call_and_result():
             }
         },
         rail_manifests=[
-            Rail.tool_call("allowed city", action="check_city"),
-            Rail.tool_result("public forecast", action="check_forecast"),
+            tool_call_rail("allowed city", action="check_city"),
+            tool_result_rail("public forecast", action="check_forecast"),
         ],
     )
     app = Guardrails(config, require_iorails=True)
@@ -714,7 +714,7 @@ def test_factory_uses_importable_default_until_an_action_is_registered(tmp_path,
         """)
     )
     monkeypatch.syspath_prepend(str(tmp_path))
-    rail = Rail.input("message policy", action="check_message", target="message_policy:check")
+    rail = input_rail("message policy", action="check_message", target="message_policy:check")
     config = RailsConfig.from_content(yaml_content="rails: {input: {flows: [message policy]}}", rail_manifests=[rail])
     app = Guardrails(config, require_iorails=True)
     assert app.check(message("hello")).content == "Default policy"

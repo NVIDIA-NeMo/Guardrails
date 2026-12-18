@@ -13,7 +13,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Application-facing declarations for custom Python rails."""
+"""Declare a custom rail for a configuration directory or the rail_manifests argument.
+
+Use name in the guardrails configuration. The action name defaults to the
+exact rail name. Set action when the registered name differs.
+An optional target supplies an importable default in module:function form.
+Set config_key and config_schema together to validate rails.config.<key> against
+an importable Pydantic model, for example "settings:MessageLengthConfig".
+Selected rails use the model defaults when the section is omitted. Required
+fields must be provided. Explicit settings are validated even for unused rails.
+Explicit bindings replace the default and map action parameters to request variables.
+"""
 
 from collections.abc import Mapping
 from keyword import iskeyword
@@ -75,105 +85,91 @@ def _manifest(
     )
 
 
-class Rail:
-    """Declare a custom rail for a configuration directory or the rail_manifests argument.
+def input_rail(
+    name: str,
+    *,
+    action: str | None = None,
+    bindings: Mapping[str, str] | None = None,
+    target: str | None = None,
+    config_key: str | None = None,
+    config_schema: str | None = None,
+    transform_target: Literal["user_message"] | None = None,
+) -> RailManifest:
+    """Pass the user message as user_message. Set transform_target to allow rewriting it."""
+    if bindings is None:
+        bindings = {"user_message": "user_message"}
+    return _manifest(
+        RailDirection.INPUT,
+        name,
+        action,
+        bindings,
+        target,
+        config_key=config_key,
+        config_schema=config_schema,
+        transform_target=transform_target,
+    )
 
-    Use name in the guardrails configuration. The action name defaults to the
-    exact rail name. Set action when the registered name differs.
-    An optional target supplies an importable default in module:function form.
-    Set config_key and config_schema together to validate rails.config.<key> against
-    an importable Pydantic model, for example "settings:MessageLengthConfig".
-    Selected rails use the model defaults when the section is omitted. Required
-    fields must be provided. Explicit settings are validated even for unused rails.
-    Explicit bindings replace the default and map action parameters to request variables.
-    """
 
-    @staticmethod
-    def input(
-        name: str,
-        *,
-        action: str | None = None,
-        bindings: Mapping[str, str] | None = None,
-        target: str | None = None,
-        config_key: str | None = None,
-        config_schema: str | None = None,
-        transform_target: Literal["user_message"] | None = None,
-    ) -> RailManifest:
-        """Pass the user message as user_message. Set transform_target to allow rewriting it."""
-        if bindings is None:
-            bindings = {"user_message": "user_message"}
-        return _manifest(
-            RailDirection.INPUT,
-            name,
-            action,
-            bindings,
-            target,
-            config_key=config_key,
-            config_schema=config_schema,
-            transform_target=transform_target,
-        )
+def output_rail(
+    name: str,
+    *,
+    action: str | None = None,
+    bindings: Mapping[str, str] | None = None,
+    target: str | None = None,
+    config_key: str | None = None,
+    config_schema: str | None = None,
+    transform_target: Literal["bot_message"] | None = None,
+) -> RailManifest:
+    """Pass the assistant response as bot_message. Set transform_target to allow rewriting it."""
+    if bindings is None:
+        bindings = {"bot_message": "bot_message"}
+    return _manifest(
+        RailDirection.OUTPUT,
+        name,
+        action,
+        bindings,
+        target,
+        config_key=config_key,
+        config_schema=config_schema,
+        transform_target=transform_target,
+    )
 
-    @staticmethod
-    def output(
-        name: str,
-        *,
-        action: str | None = None,
-        bindings: Mapping[str, str] | None = None,
-        target: str | None = None,
-        config_key: str | None = None,
-        config_schema: str | None = None,
-        transform_target: Literal["bot_message"] | None = None,
-    ) -> RailManifest:
-        """Pass the assistant response as bot_message. Set transform_target to allow rewriting it."""
-        if bindings is None:
-            bindings = {"bot_message": "bot_message"}
-        return _manifest(
-            RailDirection.OUTPUT,
-            name,
-            action,
-            bindings,
-            target,
-            config_key=config_key,
-            config_schema=config_schema,
-            transform_target=transform_target,
-        )
 
-    @staticmethod
-    def tool_call(
-        name: str,
-        *,
-        action: str | None = None,
-        bindings: Mapping[str, str] | None = None,
-        target: str | None = None,
-        config_key: str | None = None,
-        config_schema: str | None = None,
-    ) -> RailManifest:
-        """Pass the proposed call as tool_call for a named tool."""
-        if bindings is None:
-            bindings = {"tool_call": "tool_call"}
-        return _manifest(
-            RailDirection.TOOL_CALL, name, action, bindings, target, config_key=config_key, config_schema=config_schema
-        )
+def tool_call_rail(
+    name: str,
+    *,
+    action: str | None = None,
+    bindings: Mapping[str, str] | None = None,
+    target: str | None = None,
+    config_key: str | None = None,
+    config_schema: str | None = None,
+) -> RailManifest:
+    """Pass the proposed call as tool_call for a named tool."""
+    if bindings is None:
+        bindings = {"tool_call": "tool_call"}
+    return _manifest(
+        RailDirection.TOOL_CALL, name, action, bindings, target, config_key=config_key, config_schema=config_schema
+    )
 
-    @staticmethod
-    def tool_result(
-        name: str,
-        *,
-        action: str | None = None,
-        bindings: Mapping[str, str] | None = None,
-        target: str | None = None,
-        config_key: str | None = None,
-        config_schema: str | None = None,
-    ) -> RailManifest:
-        """Pass the returned result as tool_result for a named tool."""
-        if bindings is None:
-            bindings = {"tool_result": "tool_result"}
-        return _manifest(
-            RailDirection.TOOL_RESULT,
-            name,
-            action,
-            bindings,
-            target,
-            config_key=config_key,
-            config_schema=config_schema,
-        )
+
+def tool_result_rail(
+    name: str,
+    *,
+    action: str | None = None,
+    bindings: Mapping[str, str] | None = None,
+    target: str | None = None,
+    config_key: str | None = None,
+    config_schema: str | None = None,
+) -> RailManifest:
+    """Pass the returned result as tool_result for a named tool."""
+    if bindings is None:
+        bindings = {"tool_result": "tool_result"}
+    return _manifest(
+        RailDirection.TOOL_RESULT,
+        name,
+        action,
+        bindings,
+        target,
+        config_key=config_key,
+        config_schema=config_schema,
+    )
