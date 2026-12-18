@@ -163,6 +163,7 @@ class _OpenAIToolMessageSchema(_OpenAIChatMessageBase):
     content: _OpenAITextContentSchema
     role: Literal["tool"]
     tool_call_id: str
+    name: Optional[str] = None
 
 
 class _OpenAIFunctionMessageSchema(_OpenAIChatMessageBase):
