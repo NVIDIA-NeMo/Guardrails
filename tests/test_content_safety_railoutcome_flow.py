@@ -27,7 +27,7 @@ import json
 import textwrap
 
 from nemoguardrails import RailsConfig
-from nemoguardrails.library.content_safety.actions import detect_language
+from nemoguardrails.library.content_safety import actions as content_safety_actions
 from tests.utils import FakeLLMModel, TestChat
 
 SAFE_VERDICT = json.dumps({"User Safety": "safe"})
@@ -133,8 +133,9 @@ def test_unsafe_input_renders_multilingual_refusal_under_colang_2(monkeypatch):
     not exist, so the refusal was silently dropped and the caller saw an empty
     response.
     """
-    monkeypatch.setattr("nemoguardrails.library.content_safety.actions._detect_language", lambda text: "es")
+    # Patch and register the same module instance even if another test reimports it.
+    monkeypatch.setattr(content_safety_actions, "_detect_language", lambda text: "es")
     chat = _multilingual_v2_chat(UNSAFE_VERDICT)
-    chat.app.register_action(detect_language, name="DetectLanguageAction")
+    chat.app.register_action(content_safety_actions.detect_language, name="DetectLanguageAction")
     response = chat.app.generate(messages=[{"role": "user", "content": "an unsafe request"}])
     assert response["content"] == "No puedo responder."
