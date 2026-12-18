@@ -72,10 +72,10 @@ def response_case(request):
     return endpoint, shape, payload, target
 
 
-def validate(endpoint, shape, payload):
+def validate(endpoint, shape, payload, unknown_fields):
     if shape == "buffered":
-        return endpoint.guarded_response_model.validate_payload(payload, unknown_fields=UnknownFieldPolicy.ALLOW)
-    return endpoint.stream.classifier.classify_event(sse(payload))
+        return endpoint.guarded_response_model.validate_payload(payload, unknown_fields=unknown_fields)
+    return endpoint.stream.with_unknown_fields(unknown_fields).classifier.classify_event(sse(payload))
 
 
 def schema(endpoint, shape):
@@ -83,12 +83,12 @@ def schema(endpoint, shape):
 
 
 @pytest.mark.parametrize("value", ["absent", None, [], POPULATED])
-def test_valid_transformations_preserve_payload_and_export(response_case, value):
+def test_valid_transformations_preserve_payload_and_export(response_case, value, unknown_fields):
     endpoint, shape, payload, target = response_case
     if value != "absent":
         target["input_transformations"] = deepcopy(value)
     original = deepcopy(payload)
-    validate(endpoint, shape, payload)
+    validate(endpoint, shape, payload, unknown_fields)
     schema(endpoint, shape).validate(payload)
     assert payload == original
 
@@ -111,21 +111,24 @@ INVALID += [
 
 
 @pytest.mark.parametrize("value", INVALID)
-def test_malformed_transformations_reject_in_runtime_and_export(response_case, value):
+def test_malformed_transformations_reject_in_runtime_and_export(response_case, value, unknown_fields):
     endpoint, shape, payload, target = response_case
     target["input_transformations"] = value
     with pytest.raises((ValidationError, UnsupportedProviderStream)):
-        validate(endpoint, shape, payload)
+        validate(endpoint, shape, payload, unknown_fields)
     assert not schema(endpoint, shape).is_valid(payload)
 
 
 @pytest.mark.parametrize("unknown", ["unreviewed_metadata", "Input_Transformations"])
-def test_reviewed_transformations_do_not_open_other_fields(response_case, unknown):
+def test_transformation_siblings_follow_field_policy(response_case, unknown, unknown_fields):
     endpoint, shape, payload, target = response_case
     target["input_transformations"] = POPULATED
     target[unknown] = []
-    with pytest.raises((ValidationError, UnsupportedProviderStream)):
-        validate(endpoint, shape, payload)
+    if unknown == "unreviewed_metadata" and unknown_fields == UnknownFieldPolicy.ALLOW:
+        validate(endpoint, shape, payload, unknown_fields)
+    else:
+        with pytest.raises((ValidationError, UnsupportedProviderStream)):
+            validate(endpoint, shape, payload, unknown_fields)
     assert not schema(endpoint, shape).is_valid(payload)
 
 
@@ -161,7 +164,7 @@ def test_populated_transformations_preserve_stream_integrity(endpoint, failure):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", [RESPONSES_ENDPOINT, LITELLM_RESPONSES_ENDPOINT])
-async def test_populated_transformations_cannot_hide_changed_snapshot(endpoint, httpx_mock):
+async def test_populated_transformations_cannot_hide_changed_snapshot(endpoint, httpx_mock, unknown_fields):
     from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
     from tests.server.experimental.checkers import StaticChecker
     from tests.server.experimental.responses_proxy import responses_proxy
@@ -181,7 +184,7 @@ async def test_populated_transformations_cannot_hide_changed_snapshot(endpoint, 
         url="https://api.openai.com/v1/responses", headers={"content-type": "text/event-stream"}, content=wire
     )
     checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(100, 0)))
-    async with responses_proxy("test-key", checker, [], endpoint=endpoint) as client:
+    async with responses_proxy("test-key", checker, [], endpoint=endpoint, unknown_fields=unknown_fields) as client:
         response = await client.post("/v1/responses", json={"input": "question", "store": False, "stream": True})
     assert "unsupported_" in response.text
     assert "uninspected" not in response.text
