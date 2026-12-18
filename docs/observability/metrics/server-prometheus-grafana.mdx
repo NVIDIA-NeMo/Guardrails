@@ -22,9 +22,9 @@ Set `NEMO_GUARDRAILS_IORAILS_ENGINE=1` before starting the server; configuration
 
 | OpenTelemetry name | Prometheus name | Type | Description |
 |---|---|---|---|
-| `guardrails.nonstream.queued` | `guardrails_nonstream_queued` | Gauge | Requests buffered in the admission queue, not yet picked up by a worker. |
+| `guardrails.nonstream.queued` | `guardrails_nonstream_queued` | Gauge | Requests buffered in the admission queue, not yet picked up by a worker. A request counts here until a worker takes it, even when a worker is idle, so during a burst the gauge can briefly exceed `IORAILS_MAX_QUEUE`. |
 | `guardrails.nonstream.active` | `guardrails_nonstream_active` | Gauge | Requests currently executing on a worker. |
-| `guardrails.nonstream.rejections` | `guardrails_nonstream_rejections_total` | Counter | Submissions rejected with HTTP `503` because the admission queue exceeded its depth limit. |
+| `guardrails.nonstream.rejections` | `guardrails_nonstream_rejections_total` | Counter | Submissions rejected with HTTP `503` because every worker was busy and the queue was full. |
 
 Prometheus replaces dots with underscores and appends `_total` to counters.
 Every series also carries the `otel_scope_*` labels, and a `target_info` series carries `service_name`.
@@ -196,7 +196,10 @@ To connect an existing Grafana instance instead:
    The imported dashboard contains one time-series panel for queued requests, active requests, and rejection rate; it does not include the five-minute rejection total.
 
 A useful alert rule is any sustained non-zero rejection rate: it means the server is shedding load and clients are receiving HTTP `503` responses with a `Retry-After` header.
-`guardrails_nonstream_queued` approaching the queue depth (default `256`) is the leading indicator.
+`guardrails_nonstream_queued` staying near `IORAILS_MAX_QUEUE` (default `256`) is the leading indicator.
+Give that alert a duration, because during a burst the gauge can briefly exceed the limit before idle workers pick up the requests.
+If you set `IORAILS_MAX_QUEUE` to `0`, watch `guardrails_nonstream_active` approaching `IORAILS_MAX_WORKERS` instead.
+To change the limits, refer to [IORails Request Limits](/run-guardrailed-inference/using-fastapi-server/run-guardrails-server#iorails-request-limits) for the Guardrails API server and [Request Limits](/run-guardrailed-inference/using-hooks-server/run-hooks-server#request-limits) for the hooks server.
 
 ## The Hooks Server
 
