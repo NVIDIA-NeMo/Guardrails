@@ -165,6 +165,20 @@ models:
 
 The `rails` key configures guardrails that control LLM behavior.
 
+### Local Rail Manifests
+
+Pass a trusted configuration directory to `RailsConfig.from_path()`. The loader executes `rails/rail.py` and `rails/*/rail.py` in that directory and in each directory loaded through `import_paths`. Each file exports a manifest named `RAIL`. To skip discovery, add `rail.py` to the configuration directory’s `.railsignore` file.
+
+Loading a single YAML file skips neighboring manifests and `config.py`. You can supply manifests directly to `RailsConfig.from_path()` or `RailsConfig.from_content()` with `rail_manifests=[RAIL]`. See [Write a Custom Rail in Python](/configure-guardrails/custom-rails).
+
+Select each rail by name in `config.yml`.
+
+```yaml
+rails:
+  input:
+    flows: [check input length]
+```
+
 ### Rails Schema
 
 ```yaml

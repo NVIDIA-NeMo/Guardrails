@@ -9,28 +9,22 @@ content:
   type: "how_to"
 ---
 
-This section describes the different ways to register custom actions with the NeMo Guardrails library.
+Register a Python action so a Colang flow can call it by name and use its return value. The examples on this page use LLMRails.
 
-<Note>
-
-Custom actions run only on `LLMRails`.
-The IORails engine does not load or call them.
-For the other parts of a configuration that the IORails engine ignores, refer to [Migrating to 0.25: What IORails Ignores in a Configuration](/reference/0-25#what-iorails-ignores-in-a-configuration).
-
-</Note>
+On IORails, declare a [custom rail](/configure-guardrails/custom-rails) and select it in your guardrails configuration. A `target` can supply the function directly. Otherwise, register it on the instance or in a configuration directory’s `init(app)` hook. For built-in rails alone, register overrides directly on the instance.
 
 ## Registration Methods
 
 | Method | Description | Use Case |
 |--------|-------------|----------|
 | File-based | Actions in `actions.py` are auto-registered | Standard configurations |
-| Programmatic | Register via `LLMRails.register_action()` | Dynamic registration |
+| Programmatic | Call `register_action()` in Python or in `config.py` | Choose an implementation at runtime |
 | LangChain tools | Register LangChain tools as actions | Tool integration |
 | Actions server | Remote action execution | Distributed systems |
 
 ## File-Based Registration
 
-Actions defined in `actions.py` or the `actions/` package are automatically registered when the configuration is loaded.
+LLMRails discovers decorated actions in `actions.py` or the `actions/` package when it loads the configuration.
 
 ### Single File (`actions.py`)
 

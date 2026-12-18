@@ -8,16 +8,11 @@ content:
   type: "how_to"
 ---
 
-If `config.py` contains an `init` function, it is called during `LLMRails` initialization. Use it to set up shared resources and register action parameters.
+Use a synchronous `config.py` hook to supply application actions and shared resources once per instance. LLMRails runs the hook during construction. IORails runs the hook only when a trusted configuration directory selects a custom rail. It loads hooks from imported directories before the root directory. Loading a single YAML file skips neighboring Python files.
 
-<Note>
+If your configuration uses only built-in rails, IORails skips `config.py`. To replace a built-in action, register the replacement on the instance under the original action name.
 
-The `init` function and the action parameters it registers run only on `LLMRails`.
-The IORails engine does not import `config.py`, so `init()` has no effect on it.
-When `Guardrails` runs a configuration that has `config.py` on the IORails engine, it emits a `UserWarning`.
-For what to move into `config.yml`, refer to [Migrating to 0.25: What IORails Ignores in a Configuration](/reference/0-25#what-iorails-ignores-in-a-configuration).
-
-</Note>
+In embedded Python, you can make the same registration calls on `Guardrails` after construction and before startup or the first request.
 
 <Info>
 
@@ -39,6 +34,8 @@ def init(app: LLMRails):
     # Register as action parameter (available to all actions)
     app.register_action_param("db", db)
 ```
+
+To register a check in `init(app)` and select it as an input, output, or per-tool rail on IORails, see [Write a custom rail in Python](/configure-guardrails/custom-rails).
 
 ## Registering Action Parameters
 
@@ -79,7 +76,7 @@ async def call_external_service(query: str, api_client=None):
 
 ## Built-in Action Parameters
 
-In addition to parameters you register, the runtime automatically injects these built-in parameters into any action that declares them:
+In addition to parameters you register, the Colang runtime automatically injects these built-in parameters into any action that declares them:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|

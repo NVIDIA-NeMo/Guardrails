@@ -1,0 +1,272 @@
+---
+title: "Write a Custom Rail in Python"
+sidebar-title: "Custom Rails"
+description: "Add a Python policy to an IORails configuration and check a message or tool call locally."
+content:
+  type: "how_to"
+---
+
+A custom rail on IORails uses a Python function to allow, block, or rewrite a message. You can also allow or block calls and results for a named tool. Select the rail in `config.yml` and declare its Python function in `rail.py`.
+
+## Limit the Length of a User Message
+
+The [input validation action](/configure-guardrails/actions/creating-actions#input-validation-action) in the LLMRails guide blocks messages longer than 1,000 characters. Keep the same rail name and limit. On IORails, the function receives `user_message` directly and returns the decision that the Colang flow used to read.
+
+This example runs locally without a model or API key. Create these files in the same project.
+
+```text
+.
+├── check.py
+├── policies.py
+└── config/
+    ├── config.yml
+    └── rails/
+        └── rail.py
+```
+
+### Select the rail
+
+In `config/config.yml`, list the input rail by name. You can list several rails under `flows`.
+
+```yaml
+rails:
+  input:
+    flows:
+      - check input length
+```
+
+### Write the action
+
+In `policies.py`, return a `RailOutcome` for each message.
+
+```python
+from nemoguardrails.actions.rail_outcome import RailOutcome
+
+
+async def check_input_length(user_message: str) -> RailOutcome:
+    if len(user_message) > 1000:
+        return RailOutcome.block(reason="The input exceeds the length limit.")
+    return RailOutcome.allow()
+```
+
+### Declare the rail
+
+In `config/rails/rail.py`, match the rail name to `config.yml`. The `target` points to the function in `policies.py`, so you can skip `config.py` and `register_action()`.
+
+```python
+from nemoguardrails import input_rail
+
+RAIL = input_rail(
+    "check input length",
+    action="check_input_length",
+    target="policies:check_input_length",
+)
+```
+
+Load only trusted configuration directories. The loader executes `rails/rail.py` and `rails/*/rail.py` in each configuration directory, including imported directories, even when their rails are unselected.
+
+### Test the boundary
+
+Save this as `check.py` and run `python check.py` from the project directory. Pass the directory to `from_path()`. Loading a single YAML file skips neighboring Python files.
+
+```python
+from nemoguardrails import Guardrails, RailsConfig
+
+app = Guardrails(RailsConfig.from_path("config"), require_iorails=True)
+for size in (1000, 1001):
+    result = app.check([{"role": "user", "content": "a" * size}])
+    print(size, result.status.value)
+```
+
+```text
+1000 passed
+1001 blocked
+```
+
+## When to Register an Action
+
+| What your application supplies | What to do |
+| --- | --- |
+| An importable function | Set `target="module:function"` as shown above. |
+| A function or bound method created by the application | Omit `target` and call `register_action()` in `init(app)` or on the instance. |
+| A shared parameter | Call `register_action_param()` with the parameter name. This also works with an import target. |
+| A replacement for a built-in action | Keep the shipped manifest and rail name. Register the replacement on the instance under the original action name. |
+
+To supply the function through an existing registration, remove `target` from the declaration above and create `config/config.py`. Run the same `check.py` to verify both decisions.
+
+```python
+from policies import check_input_length
+
+
+def init(app):
+    app.register_action(check_input_length)
+```
+
+IORails runs directory hooks only when the configuration selects a local custom rail. It skips `config.py` and warns you for built-in rails alone. Registering a function never schedules a rail.
+
+For embedded Python, register functions and parameters after constructing `Guardrails`. Call `await app.startup()` to verify the bindings before serving requests. Otherwise, IORails resolves them on first use. Later registrations affect new requests. Requests in progress keep their original bindings.
+
+Registered parameters are shared by name across actions on the instance. An explicit manifest binding takes precedence. Use asynchronous actions for network or disk access.
+
+## Run Multiple Input Rails
+
+Call `input_rail()` once for each input rail. Pass the declarations together in `rail_manifests`. The names in `rails.input.flows` select which rails run.
+
+Add this function to `policies.py` alongside `check_input_length`.
+
+```python
+async def check_not_blank(user_message: str) -> RailOutcome:
+    if not user_message.strip():
+        return RailOutcome.block(reason="The message is blank.")
+    return RailOutcome.allow()
+```
+
+Save this example as `check_inputs.py` next to `policies.py` and run `python check_inputs.py`. Both actions have import targets, so you can run the checks without registering either function.
+
+```python
+from nemoguardrails import Guardrails, RailsConfig, input_rail
+
+config = RailsConfig.from_content(
+    yaml_content="""
+rails:
+  input:
+    flows: [check_not_blank, check input length]
+""",
+    rail_manifests=[
+        input_rail("check_not_blank", target="policies:check_not_blank"),
+        input_rail("check input length", action="check_input_length", target="policies:check_input_length"),
+    ],
+)
+app = Guardrails(config, require_iorails=True)
+
+for text in ("Where is my order?", "   ", "a" * 1001):
+    result = app.check([{"role": "user", "content": text}])
+    if result.rail:
+        print(result.status.value, result.rail)
+    else:
+        print(result.status.value)
+```
+
+```text
+passed
+blocked check_not_blank
+blocked check input length
+```
+
+To use the configuration directory instead, keep the original `config/rails/rail.py` and add `config/rails/blank/rail.py` for the second rail. Each file exports one `RAIL` value. In `config/config.yml`, set `flows: [check_not_blank, check input length]` under `rails.input` to match the two declarations.
+
+## Choose the Action Parameters
+
+By default, the action name matches the rail name exactly, including spaces. For example, `input_rail("check_input_length")` uses the action named `check_input_length`. The example above sets `action` because the configured name uses spaces and the function name uses underscores.
+
+Each factory creates a manifest. You can save it as `RAIL` in `rail.py` or pass it directly to `RailsConfig.from_content()` or `RailsConfig.from_path()` with `rail_manifests=[RAIL]`.
+
+To validate settings under `rails.config`, pass `config_key` and `config_schema` together, for example `config_key="message_length", config_schema="settings:MessageLengthConfig"`. The schema points to an importable Pydantic model. For several directions in one manifest, use a full [RailManifest](/reference/rail-manifests). Give each manifest a unique name and declare each action name in only one manifest.
+
+| Factory | Select in your guardrails configuration | Default action parameter |
+| --- | --- | --- |
+| `input_rail()` | `rails.input.flows` | `user_message` |
+| `output_rail()` | `rails.output.flows` | `bot_message` |
+| `tool_call_rail()` | `rails.tool_call.per_tool` | `tool_call` |
+| `tool_result_rail()` | `rails.tool_result.per_tool` | `tool_result` |
+
+Omit `bindings` if your function uses the default parameter name. An explicit mapping replaces the default. Each key names a function parameter and each value names a request variable. For example, `bindings={"call": "tool_call", "result": "tool_result"}` passes both the original call and its result to a tool result action.
+
+To rewrite text, set `transform_target="user_message"` on `input_rail()` or `transform_target="bot_message"` on `output_rail()`. See [Rail Outcomes](/configure-guardrails/actions/rail-outcomes).
+
+## Migrate an Existing Colang Rail
+
+LLMRails uses a Colang flow to call the action and interpret its result. IORails reads the decision directly from the action. If you already return a `RailOutcome`, keep that decision and bind any request values the function used to read from Colang context.
+
+If the action returns a boolean, move the flow's decision into Python. See [Migrate a Custom Rail from Colang](/reference/0-25#migrate-a-custom-rail-from-colang) for an output rail that preserves its refusal message and an example using a LangChain runnable.
+
+## Check Tool Call Arguments and Tool Results
+
+Suppose a support assistant can look up the delivery status of the order already selected by the application. Your application checks the model’s proposed call and executes it only if the requested field is `delivery_status`. It then checks the tool result and forwards it to the model only if it matches one of the three allowed status values.
+
+Add these entries under `rails` in `config/config.yml`. Each `per_tool` list applies to the named tool and can contain multiple rails. Per-tool rails support allow and block decisions on IORails.
+
+```yaml
+  tool_call:
+    per_tool:
+      look_up_order: [delivery status only]
+  tool_result:
+    per_tool:
+      look_up_order: [known delivery status]
+```
+
+Save the two checks in `delivery_policy.py` next to `check.py`. The two manifests below import them directly, so this example needs no additional registration.
+
+```python
+from nemoguardrails.actions.rail_outcome import RailOutcome
+
+
+def check_order_field(call):
+    if call.function.arguments == {"field": "delivery_status"}:
+        return RailOutcome.allow()
+    return RailOutcome.block(reason="This tool accepts only the delivery_status field.")
+
+
+def check_delivery_status(result):
+    if result.content in ("Preparing", "Shipped", "Delivered"):
+        return RailOutcome.allow()
+    return RailOutcome.block(reason="Expected one of Preparing, Shipped, or Delivered.")
+```
+
+In `config/rails/order_field/rail.py`, pass the proposed tool call to `check_order_field()`.
+
+```python
+from nemoguardrails import tool_call_rail
+
+RAIL = tool_call_rail(
+    name="delivery status only",
+    action="check_order_field",
+    target="delivery_policy:check_order_field",
+    bindings={"call": "tool_call"},
+)
+```
+
+In `config/rails/delivery_status/rail.py`, pass the returned result to `check_delivery_status()`.
+
+```python
+from nemoguardrails import tool_result_rail
+
+RAIL = tool_result_rail(
+    name="known delivery status",
+    action="check_delivery_status",
+    target="delivery_policy:check_delivery_status",
+    bindings={"result": "tool_result"},
+)
+```
+
+Append the following to `check.py` and run it again. Check both decisions for each policy. Both sample results belong to the permitted call.
+
+```python
+import json
+
+from nemoguardrails.rails.llm.options import RailType
+
+
+def proposed_call(field):
+    call = {
+        "id": "lookup",
+        "type": "function",
+        "function": {"name": "look_up_order", "arguments": json.dumps({"field": field})},
+    }
+    return {"role": "assistant", "content": None, "tool_calls": [call]}
+
+
+for field, expected in [("delivery_status", "passed"), ("staff_notes", "blocked")]:
+    result = app.check([proposed_call(field)], rail_types=[RailType.TOOL_CALL])
+    print(f"Request {field}: {result.status.value}")
+    assert result.status.value == expected
+
+for content, expected in [("Shipped", "passed"), ("Shipped. Extra details.", "blocked")]:
+    history = [
+        proposed_call("delivery_status"),
+        {"role": "tool", "tool_call_id": "lookup", "content": content},
+    ]
+    result = app.check(history, rail_types=[RailType.TOOL_RESULT])
+    print(f"Return {content!r}: {result.status.value}")
+    assert result.status.value == expected
+```
