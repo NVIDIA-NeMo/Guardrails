@@ -283,7 +283,7 @@ An instance starts when the first request for its configuration arrives, and log
 A variable set to an empty value, or only to whitespace, logs a warning and keeps the default.
 Any other value outside that range, such as `abc`, `-1`, or `0` for the workers or streams, stops the configuration from loading.
 Every request that uses the configuration then fails.
-The error response names the variable but not its value.
+A `/v1/checks` error response names the variable but not its value, and a chat completion error names only the configuration.
 The server logs the value, followed by an error and a traceback:
 
 ```text
