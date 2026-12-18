@@ -117,7 +117,7 @@ If your application has its own startup and shutdown hooks, call `await rails.st
 
 ### Migrate a Custom Rail from Colang
 
-In 0.25.0, use LLMRails for custom actions. The examples below require a version of NeMo Guardrails that exports `Rail`.
+In 0.25.0, use LLMRails for custom actions. The examples below require a version of the NVIDIA NeMo Guardrails library that exports `input_rail()` and `output_rail()`.
 
 Keep the rail name in `config.yml`. Replace the Colang flow with a rail declaration. The Python action now receives the request values it needs and returns a `RailOutcome`. You can keep existing registration calls when the function already has that signature and behavior.
 
@@ -136,10 +136,10 @@ define flow check_output_terms
     stop
 ```
 
-Keep `check_output_terms` in `rails.output.flows`. The following standalone example uses the same configuration in memory. `Rail.output()` passes the assistant's reply as `bot_message`. The action returns the original refusal in the block outcome.
+Keep `check_output_terms` in `rails.output.flows`. The following standalone example uses the same configuration in memory. `output_rail()` passes the assistant's reply as `bot_message`. The action returns the original refusal in the block outcome.
 
 ```python
-from nemoguardrails import Guardrails, Rail, RailsConfig
+from nemoguardrails import Guardrails, RailsConfig, output_rail
 from nemoguardrails.actions.rail_outcome import RailOutcome
 
 
@@ -153,7 +153,7 @@ async def check_blocked_terms(bot_message: str) -> RailOutcome:
 
 config = RailsConfig.from_content(
     yaml_content="rails: {output: {flows: [check_output_terms]}}",
-    rail_manifests=[Rail.output("check_output_terms", action="check_blocked_terms")],
+    rail_manifests=[output_rail("check_output_terms", action="check_blocked_terms")],
 )
 app = Guardrails(config, require_iorails=True)
 app.register_action(check_blocked_terms)
@@ -176,7 +176,7 @@ The [Runnable as Action example](/integration-with-third-party-libraries/langcha
 Install `langchain-core` and copy the `CheckKeywordsRunnable` class and its import from that example into your script. Append the following code. The wrapper translates the boolean into a rail decision and keeps the action name. This check runs locally without a model or API key.
 
 ```python
-from nemoguardrails import Guardrails, Rail, RailsConfig
+from nemoguardrails import Guardrails, RailsConfig, input_rail
 from nemoguardrails.actions.rail_outcome import RailOutcome
 
 checker = CheckKeywordsRunnable()
@@ -189,7 +189,7 @@ async def check_keywords(user_message: str, keywords: str) -> RailOutcome:
 
 config = RailsConfig.from_content(
     yaml_content="rails: {input: {flows: [check proprietary keywords]}}",
-    rail_manifests=[Rail.input("check proprietary keywords", action="check_keywords")],
+    rail_manifests=[input_rail("check proprietary keywords", action="check_keywords")],
 )
 app = Guardrails(config, require_iorails=True)
 app.register_action(check_keywords)
