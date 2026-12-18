@@ -130,6 +130,8 @@ flow bot say $text $volume=1.0
     await UtteranceBotAction(script=$text, intensity=$volume)
 ```
 
+Positional arguments bind to input parameters in declaration order. Supplying more positional arguments than the flow declares raises a `ColangRuntimeError` in the state machine, which the runtime converts into an internal `ColangError` event. For example, `bot say "Hi" 0.5` is valid for this flow, but `bot say "Hi" 0.5 2` is rejected.
+
 Note how we can abstract and simplify the action handling with flows using a simpler name. This allows us to wrap most actions and events into flows that are made readily available through the [Colang Standard Library (CSL)](the-standard-library#the-standard-library). See also section [Internal Events ](defining-flows#internal-events-defining-flows) where the underlying flow event mechanics are explained in more detail.
 
 ## Flow and Action Lifetime
