@@ -49,6 +49,9 @@ These parameters attach custom HTTP headers and query-string parameters to the r
 Use them for multi-tenant routing, request attribution, API versioning, or a custom authentication scheme.
 Refer to [Custom HTTP Headers](/configure-guardrails/yaml-schema/model-configuration#custom-http-headers) and [Model-Level Query Parameters](/configure-guardrails/yaml-schema/model-configuration#model-level-query-parameters).
 
+If you set `Expect: 100-continue`, the built-in `aiohttp` client forwards the header and sends the JSON body immediately, even when you stream the response.
+Some providers wait for the body without sending an interim response. A provider that rejects the request based on its headers can still receive the model input.
+
 For migration recipes between the built-in path and the LangChain path, see [Migrating to 0.22](/reference/0-22).
 
 ## LangChain-Backed Providers
