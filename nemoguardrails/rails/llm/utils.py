@@ -49,7 +49,7 @@ def get_history_cache_key(messages: List[dict]) -> str:
                 # Use the content directly without json.dumps
                 key_items.append(msg["content"])
         elif msg["role"] == "assistant":
-            key_items.append(msg.get("content") or "")
+            key_items.append(msg.get("content") or msg.get("refusal") or "")
             if msg.get("tool_calls"):
                 calls = []
                 for call in msg["tool_calls"]:

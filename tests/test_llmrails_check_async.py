@@ -288,6 +288,51 @@ class TestContentListStatus:
         assert result.content != str(original)
 
     @check_entry_points
+    def test_unchanged_refusal_only_assistant_message_passes(self, entry_point):
+        """An output check of a refusal-only assistant message passes with the refusal text as its content."""
+        rails = self._rails("output", "$unchanged = True")
+        result = run_check(rails, entry_point, [{"role": "assistant", "refusal": "No."}], rail_types=[RailType.OUTPUT])
+        assert result.status == RailStatus.PASSED
+        assert result.content == "No."
+
+    @check_entry_points
+    @pytest.mark.parametrize("direction", ["input", "output"])
+    def test_empty_messages_pass_without_running_rails(self, entry_point, direction):
+        """An empty message list passes with empty content for a requested rail type, as it does without one."""
+        rails = self._rails(direction, "$unchanged = True")
+        result = run_check(rails, entry_point, [], rail_types=[RailType(direction)])
+        assert result.status == RailStatus.PASSED
+        assert result.content == ""
+
+    @check_entry_points
+    @pytest.mark.parametrize("messages", [pytest.param(["hi"], id="string"), pytest.param([None], id="none")])
+    def test_message_that_is_not_a_dict_raises_value_error(self, entry_point, messages):
+        """A message that is not a dict raises a ValueError naming it, not an AttributeError."""
+        rails = self._rails("input", "$unchanged = True")
+        with pytest.raises(ValueError, match=r"messages\[0\] must be a dict"):
+            run_check(rails, entry_point, messages)
+
+    @check_entry_points
+    def test_input_check_runs_with_function_call_only_last_message(self, entry_point):
+        """An input check passes when the last message is a function_call-only assistant message it doesn't read."""
+        rails = self._rails("input", "$unchanged = True")
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": None, "function_call": {"name": "lookup", "arguments": "{}"}},
+        ]
+        result = run_check(rails, entry_point, messages, rail_types=[RailType.INPUT])
+        assert result.status == RailStatus.PASSED
+        assert result.content == "hi"
+
+    @check_entry_points
+    def test_function_call_only_assistant_message_is_rejected(self, entry_point):
+        """An output check of an assistant message with only a function_call raises instead of passing unchecked."""
+        rails = self._rails("output", "$unchanged = True")
+        message = {"role": "assistant", "content": None, "function_call": {"name": "lookup", "arguments": "{}"}}
+        with pytest.raises(ValueError, match="only a 'function_call'"):
+            run_check(rails, entry_point, [message], rail_types=[RailType.OUTPUT])
+
+    @check_entry_points
     @pytest.mark.parametrize("direction,role", [("input", "user"), ("output", "assistant")])
     def test_blocking_takes_precedence(self, entry_point, direction, role):
         rails = self._rails(direction, "bot refuse to respond\n  stop")
