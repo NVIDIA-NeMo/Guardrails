@@ -17,11 +17,18 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Protocol, TypeAlias, cast
 
 from fastapi import Request
 
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from nemoguardrails.server.experimental.provider.inspection import (
+    INPUT_CHECKS,
+    OUTPUT_CHECKS,
+    CheckKind,
+    InspectionCheck,
+    InspectionContext,
+)
 
 
 class InvalidContentChecker(TypeError):
@@ -67,45 +74,44 @@ class StreamBufferingPolicy:
             raise TypeError("The stream release policy must be a boolean.")
 
 
-@dataclass(frozen=True, slots=True)
-class ContentInspectionPolicy:
-    """Record whether a checker examines input and output content."""
+class OutputContextRequirement(str, Enum):
+    NONE = "none"
+    USER_TEXT = "user_text"
 
-    inspect_input: bool
-    inspect_output: bool
+
+def validate_output_context(requirement: OutputContextRequirement, context: InspectionContext) -> None:
+    if requirement == OutputContextRequirement.NONE:
+        return
+    if not any(message.role == "user" and isinstance(message.content, str) for message in context.messages):
+        raise UnsupportedContentCheckerConfiguration("The configured output checks require user text context.")
+
+
+@dataclass(frozen=True, slots=True)
+class InspectionPolicy:
+    checks: frozenset[CheckKind]
     stream_buffering: StreamBufferingPolicy | None = None
+    output_context: OutputContextRequirement = OutputContextRequirement.NONE
 
     def __post_init__(self) -> None:
-        """Reject non-boolean inspection flags."""
+        if not isinstance(self.checks, frozenset) or any(not isinstance(kind, CheckKind) for kind in self.checks):
+            raise TypeError("Inspection checks must be a frozenset of CheckKind values.")
+        if not isinstance(self.output_context, OutputContextRequirement):
+            raise TypeError("Output context requirements must be an OutputContextRequirement.")
+        if not self.inspect_output and self.output_context != OutputContextRequirement.NONE:
+            raise ValueError("Output context requirements require output inspection.")
+        if self.stream_buffering is not None:
+            if not isinstance(self.stream_buffering, StreamBufferingPolicy):
+                raise TypeError("Stream buffering must be a StreamBufferingPolicy.")
+            if CheckKind.OUTPUT_TEXT not in self.checks:
+                raise ValueError("Text stream buffering requires output text inspection.")
 
-        if not isinstance(self.inspect_input, bool) or not isinstance(self.inspect_output, bool):
-            raise TypeError("Content inspection flags must be booleans.")
-        if self.stream_buffering is not None and not isinstance(self.stream_buffering, StreamBufferingPolicy):
-            raise TypeError("Stream buffering must be a StreamBufferingPolicy.")
-        if not self.inspect_output and self.stream_buffering is not None:
-            raise ValueError("Stream buffering requires output inspection.")
+    @property
+    def inspect_input(self) -> bool:
+        return bool(self.checks & INPUT_CHECKS)
 
-
-@dataclass(frozen=True, slots=True)
-class InputContentCheck:
-    """Carry a provider input subject to one checker."""
-
-    message: GuardedMessage
-
-
-@dataclass(frozen=True, slots=True)
-class OutputContentCheck:
-    """Carry generated text and its effective input context to one checker.
-
-    Buffered and streaming execution currently supply one projected user input
-    subject as context for assistant-output checks. This carrier does not
-    itself enforce the role. Supporting other roles or multiple input subjects
-    requires coordinated changes to bindings, checker semantics, and execution;
-    changing provider metadata alone does not extend that capability.
-    """
-
-    input_message: GuardedMessage
-    output_content: str
+    @property
+    def inspect_output(self) -> bool:
+        return bool(self.checks & OUTPUT_CHECKS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,28 +162,15 @@ class ContentCheckFailed:
 ContentCheckDecision: TypeAlias = ContentAllowed | ContentBlocked | ContentCheckFailed
 
 
-class ContentChecker(Protocol):
-    """Inspect provider-neutral input and output content."""
+class InspectionChecker(Protocol):
+    def inspection_policy(self) -> InspectionPolicy: ...
 
-    def inspection_policy(self) -> ContentInspectionPolicy:
-        """Return which input and output checks are enabled."""
-
-        ...
-
-    async def check_input(self, check: InputContentCheck) -> ContentCheckDecision:
-        """Inspect one input message."""
-
-        ...
-
-    async def check_output(self, check: OutputContentCheck) -> ContentCheckDecision:
-        """Inspect output text with its input context."""
-
-        ...
+    async def inspect(self, check: InspectionCheck) -> ContentCheckDecision: ...
 
 
 ContentCheckerResolver: TypeAlias = Callable[
     [Request, str, str, str],
-    ContentChecker | Awaitable[ContentChecker],
+    InspectionChecker | Awaitable[InspectionChecker],
 ]
 
 
@@ -185,21 +178,22 @@ ContentCheckerResolver: TypeAlias = Callable[
 class _ResolvedContentChecker:
     """Bind one checker to the policy validated for its execution."""
 
-    checker: ContentChecker
-    policy: ContentInspectionPolicy
+    policy: InspectionPolicy
+    inspect: Callable[[InspectionCheck], Awaitable[ContentCheckDecision]]
 
 
 def validate_content_checker(checker: object) -> _ResolvedContentChecker:
-    """Validate one statically bound checker before operation execution."""
+    """Resolve the policy once, at registration or request resolution."""
 
-    for method_name in ("inspection_policy", "check_input", "check_output"):
-        if not callable(getattr(checker, method_name, None)):
-            raise InvalidContentChecker(f"The content checker must define callable {method_name}().")
-    validated = cast(ContentChecker, checker)
-    policy = validated.inspection_policy()
-    if not isinstance(policy, ContentInspectionPolicy):
-        raise InvalidContentChecker("The content checker must return a ContentInspectionPolicy.")
-    return _ResolvedContentChecker(validated, policy)
+    if not callable(getattr(checker, "inspection_policy", None)):
+        raise InvalidContentChecker("The content checker must define callable inspection_policy().")
+    inspector = cast(InspectionChecker, checker)
+    policy = inspector.inspection_policy()
+    if not isinstance(policy, InspectionPolicy):
+        raise InvalidContentChecker("The content checker must return an InspectionPolicy.")
+    if not callable(getattr(checker, "inspect", None)):
+        raise InvalidContentChecker("The content checker must define callable inspect().")
+    return _ResolvedContentChecker(policy, inspector.inspect)
 
 
 def validate_content_check_decision(decision: object) -> ContentCheckDecision:

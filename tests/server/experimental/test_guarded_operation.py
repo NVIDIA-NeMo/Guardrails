@@ -18,15 +18,15 @@
 import pytest
 
 from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, InspectionView, RequestInspection
 
 
 def project_input(payload):
-    return GuardedMessage("user", payload["input"])
+    return RequestInspection.user_text(payload["input"])
 
 
 def project_output(payload):
-    return GuardedMessage("assistant", payload["output"])
+    return InspectionView.assistant_text(payload["output"])
 
 
 def test_buffered_operation_accepts_private_dotted_name_and_projections():
@@ -36,10 +36,11 @@ def test_buffered_operation_accepts_private_dotted_name_and_projections():
         name="test.chat.completions",
         input_projection=project_input,
         output_projection=project_output,
+        capabilities=TEXT_CHECKS,
     )
 
-    assert operation.input_projection({"input": "question"}).content == "question"
-    assert operation.output_projection({"output": "answer"}).content == "answer"
+    assert operation.input_projection({"input": "question"}).input_view.messages[0].content == "question"
+    assert operation.output_projection({"output": "answer"}).messages[0].content == "answer"
 
 
 @pytest.mark.parametrize("name", ["", ".chat", "chat.", "chat-completions", "chat completions"])
@@ -48,10 +49,14 @@ def test_buffered_operation_rejects_invalid_names(name):
 
     with pytest.raises(ValueError, match="dotted identifier"):
         BufferedGuardedOperation(
-            name=name,
-            input_projection=project_input,
-            output_projection=project_output,
+            name=name, input_projection=project_input, output_projection=project_output, capabilities=TEXT_CHECKS
         )
+
+
+@pytest.mark.parametrize("capabilities", [set(TEXT_CHECKS), frozenset({"input"})])
+def test_buffered_operation_rejects_invalid_capabilities(capabilities):
+    with pytest.raises(TypeError, match="frozenset of CheckKind"):
+        BufferedGuardedOperation("test.operation", project_input, project_output, capabilities)
 
 
 @pytest.mark.parametrize("field", ["input_projection", "output_projection"])
@@ -66,4 +71,4 @@ def test_buffered_operation_rejects_non_callable_projections(field):
     values[field] = object()
 
     with pytest.raises(TypeError, match=f"{field.removesuffix('_projection')} projection"):
-        BufferedGuardedOperation(**values)
+        BufferedGuardedOperation(**values, capabilities=TEXT_CHECKS)

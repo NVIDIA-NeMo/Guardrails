@@ -21,8 +21,9 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
-from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
+from nemoguardrails.server.experimental._content_checker import InspectionPolicy, StreamBufferingPolicy
 from nemoguardrails.server.experimental._provider_transport import ProviderTransport
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
 from tests.server.experimental.checkers import StaticChecker
@@ -72,7 +73,9 @@ async def proxy(checker, body, *, streaming=False, endpoint=None):
 
 
 def checker_for(inspect):
-    return StaticChecker(ContentInspectionPolicy(inspect, inspect, StreamBufferingPolicy(1, 0) if inspect else None))
+    return StaticChecker(
+        InspectionPolicy(TEXT_CHECKS if inspect else frozenset(), StreamBufferingPolicy(1, 0) if inspect else None)
+    )
 
 
 def assert_native_error(response, status, code):

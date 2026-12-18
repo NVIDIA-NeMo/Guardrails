@@ -27,12 +27,13 @@ from nemoguardrails.server.experimental import _application, _runtime
 from nemoguardrails.server.experimental._application import create_proxy_application
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
-    ContentInspectionPolicy,
+    InspectionPolicy,
 )
 from nemoguardrails.server.experimental._runtime import get_runtime
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
 from nemoguardrails.server.experimental.rails import ConfigEntry
 from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
+from tests.server.experimental.checkers import enabled_checks
 
 
 class StaticStream(httpx.AsyncByteStream):
@@ -80,20 +81,15 @@ class TrackingTransport(httpx.AsyncBaseTransport):
 
 class StaticChecker:
     def __init__(self, *, inspect_input=False, inspect_output=False, events=None):
-        self.policy = ContentInspectionPolicy(inspect_input, inspect_output)
+        self.policy = InspectionPolicy(enabled_checks(inspect_input, inspect_output))
         self.events = events
 
     def inspection_policy(self):
         return self.policy
 
-    async def check_input(self, _check):
+    async def inspect(self, check):
         if self.events is not None:
-            self.events.append("input")
-        return ContentAllowed()
-
-    async def check_output(self, _check):
-        if self.events is not None:
-            self.events.append("output")
+            self.events.append(check.kind.value)
         return ContentAllowed()
 
 

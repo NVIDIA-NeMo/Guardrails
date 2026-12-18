@@ -23,11 +23,12 @@ from fastapi import FastAPI
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental._http_kernel import GuardedOperationPath
 from nemoguardrails.server.experimental._provider_routes import include_provider_routes
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, CheckKind
 from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
@@ -39,13 +40,10 @@ from tests.server.experimental.checkers import StaticChecker
 
 class PassthroughChecker:
     def inspection_policy(self):
-        return ContentInspectionPolicy(False, False)
+        return InspectionPolicy(frozenset())
 
-    async def check_input(self, _check):
-        raise AssertionError("input inspection is disabled")
-
-    async def check_output(self, _check):
-        raise AssertionError("output inspection is disabled")
+    async def inspect(self, check):
+        raise AssertionError("inspection is disabled")
 
 
 async def resolve_passthrough_checker(_request, _provider_type, _provider_instance_id, _operation_name):
@@ -110,7 +108,7 @@ async def test_composition_rejects_upstream_aliases_before_checks_or_dispatch(st
 
     provider = create_openai_chat_integration(base_url=f"https://provider.example{base_path}", mount_path=mount_path)
     checker = StaticChecker(
-        ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)), ContentBlocked("blocked by review checker")
+        InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)), ContentBlocked("blocked by review checker")
     )
     requests = []
 
@@ -204,7 +202,7 @@ async def test_composed_path_rejections_do_not_read_the_body(mount_path, method,
     async def respond(_request):
         raise AssertionError("Rejected paths must not reach the upstream.")
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS))
     provider = create_openai_chat_integration(base_url="https://provider.example/v1", mount_path=mount_path)
     _, upstream, client = create_composed_app((provider,), respond, checker=checker)
     try:
@@ -226,14 +224,13 @@ async def test_composed_instance_uses_its_declared_dialect_under_inspection(stre
 
     class Checker:
         def inspection_policy(self):
-            return ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0))
+            return InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0))
 
-        async def check_input(self, check):
-            assert check.message.content == "hello"
-            return ContentAllowed()
-
-        async def check_output(self, check):
-            outputs.append(check.output_content)
+        async def inspect(self, check):
+            if check.kind == CheckKind.INPUT_TEXT:
+                assert check.text == "hello"
+            else:
+                outputs.append(check.text)
             return ContentAllowed()
 
     provider = create_openai_chat_integration(
@@ -378,12 +375,9 @@ async def test_buffered_only_endpoint_is_composed_without_a_stream_dispatcher():
 async def test_dialects_of_one_protocol_can_coexist_without_widening_each_other(streaming):
     class Checker:
         def inspection_policy(self):
-            return ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0))
+            return InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0))
 
-        async def check_input(self, _check):
-            return ContentAllowed()
-
-        async def check_output(self, _check):
+        async def inspect(self, check):
             return ContentAllowed()
 
     standard = create_openai_chat_integration(instance_id="standard", base_url="https://standard.example/v1")
@@ -551,7 +545,7 @@ async def test_outer_asgi_mount_preserves_guards_and_provider_paths(
     """Strip the ASGI root once while retaining provider ownership and raw suffixes."""
 
     provider = create_openai_chat_integration(base_url="https://provider.example/v1", mount_path=provider_mount)
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
 
     async def resolve_checker(_request, _provider_type, _provider_instance_id, _operation_name):
         return checker

@@ -30,10 +30,11 @@ from jsonschema import Draft202012Validator
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.sse import iter_sse_events
 from nemoguardrails.server.experimental.provider.stream import StreamEventRole
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
@@ -97,7 +98,7 @@ async def validate_inventory(upstream, request):
         assert set(payload["tool_usage"]) == {"image_gen", "web_search"}
         parsed = ENDPOINT.guarded_response_model.validate_payload(payload)
         Draft202012Validator(document["response"]).validate(payload)
-        return parsed.locate_guarded_message(payload).message.content
+        return parsed.locate_guarded_message(payload).text
 
     assert ENDPOINT.stream is not None
     adapter = ENDPOINT.stream.create_adapter()
@@ -153,7 +154,9 @@ async def test_gateway_responses_preserve_policy_and_wire(
     for inspected in (True, False):
         vcr.rewind()
         checker = StaticChecker(
-            ContentInspectionPolicy(inspected, inspected, StreamBufferingPolicy(1, 0) if inspected else None)
+            InspectionPolicy(
+                TEXT_CHECKS if inspected else frozenset(), StreamBufferingPolicy(1, 0) if inspected else None
+            )
         )
         dispatches = []
         async with proxy(nvidia_inference_key, checker, dispatches) as client:
@@ -173,7 +176,7 @@ async def test_gateway_responses_preserve_policy_and_wire(
 
 @pytest.mark.vcr("test_gateway_responses_preserve_policy_and_wire[buffered].yaml", record_mode="none")
 async def test_gateway_recorded_buffered_block_withholds_output(nvidia_inference_key, vcr):
-    checker = StaticChecker(ContentInspectionPolicy(True, True), output_decisions=[ContentBlocked("blocked by test")])
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS), output_decisions=[ContentBlocked("blocked by test")])
     dispatches = []
     async with proxy(nvidia_inference_key, checker, dispatches) as client:
         response = await client.post("/v1/responses", json=responses_request(False))
@@ -203,7 +206,7 @@ async def test_gateway_recorded_stream_releases_only_approved_prefix(nvidia_infe
     assert vcr.play_count == 1
     vcr.rewind()
     checker = StaticChecker(
-        ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)),
+        InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)),
         output_decisions=[ContentAllowed()] * allowed_windows + [ContentBlocked("blocked by test")],
     )
     dispatches = []

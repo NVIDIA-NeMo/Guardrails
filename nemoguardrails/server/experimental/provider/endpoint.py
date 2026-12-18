@@ -16,9 +16,10 @@
 """Declare provider endpoints handled by the guarded JSON pipeline."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from nemoguardrails.server.experimental._http_paths import GuardedOperationPath
+from nemoguardrails.server.experimental.provider.inspection import INPUT_CHECKS, OUTPUT_CHECKS, CheckKind
 from nemoguardrails.server.experimental.provider.payload import (
     GuardedPayloadModel,
     GuardedRequestModel,
@@ -26,6 +27,26 @@ from nemoguardrails.server.experimental.provider.payload import (
 )
 from nemoguardrails.server.experimental.provider.stream import StreamBinding
 from nemoguardrails.server.experimental.provider.transport import ProviderApiRevisionBinding
+
+
+def _projection_capabilities(
+    model: type[GuardedPayloadModel], kind: CheckKind, *, custom: bool
+) -> frozenset[CheckKind]:
+    """Only the built-in text projection has a known capability by construction."""
+    if not custom and not model.has_guarded_text_binding():
+        direction = "request" if kind == CheckKind.INPUT_TEXT else "response"
+        raise ValueError(f"The guarded {direction} projection must declare its inspection binding.")
+    if not custom and model.locate_guarded_message is GuardedPayloadModel.locate_guarded_message:
+        return frozenset({kind})
+    allowed = INPUT_CHECKS if kind == CheckKind.INPUT_TEXT else OUTPUT_CHECKS
+    declared = model.inspection_capabilities
+    if not isinstance(declared, frozenset) or any(
+        not isinstance(item, CheckKind) or item not in allowed for item in declared
+    ):
+        raise ValueError(
+            f"{model.__name__} must declare inspection_capabilities for its custom {kind.value} projection."
+        )
+    return declared
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,9 +66,10 @@ class GuardedJsonEndpoint:
     api_revision: ProviderApiRevisionBinding | None = None
     stream: StreamBinding | None = None
     operation_paths: tuple[GuardedOperationPath, ...] = ()
+    inspection_capabilities: frozenset[CheckKind] = field(init=False)
 
     def __post_init__(self) -> None:
-        """Validate the route, projections, and shared capability profile."""
+        """Validate the route, projections, and executable inspection capabilities."""
         if not self.provider_operation_id.strip():
             raise ValueError("A provider operation ID must not be blank.")
         if self.contract_name is not None and re.fullmatch(r"[a-z][a-z0-9_]*", self.contract_name) is None:
@@ -67,12 +89,19 @@ class GuardedJsonEndpoint:
         ):
             raise ValueError("A guarded endpoint route and method must belong to one guarded operation path.")
         object.__setattr__(self, "operation_paths", operation_paths)
-        if not self.guarded_request_model.has_guarded_text_binding():
-            raise ValueError("The guarded request projection must declare its guarded text location.")
-        if not self.guarded_request_model.has_response_mode_binding():
+        request = self.guarded_request_model
+        response = self.guarded_response_model
+        inputs = _projection_capabilities(
+            request, CheckKind.INPUT_TEXT, custom=request.project_request is not GuardedRequestModel.project_request
+        )
+        outputs = _projection_capabilities(
+            response,
+            CheckKind.OUTPUT_TEXT,
+            custom=response.project_response is not GuardedPayloadModel.project_response,
+        )
+        object.__setattr__(self, "inspection_capabilities", inputs | outputs)
+        if not request.has_response_mode_binding():
             raise ValueError("The guarded request projection must declare its provider response mode.")
-        if not self.guarded_response_model.has_guarded_text_binding():
-            raise ValueError("The guarded response projection must declare its guarded text location.")
         request_contract = validate_payload_projection_contract(self.guarded_request_model, "request")
         response_contract = validate_payload_projection_contract(self.guarded_response_model, "response")
         if request_contract.profile != response_contract.profile:

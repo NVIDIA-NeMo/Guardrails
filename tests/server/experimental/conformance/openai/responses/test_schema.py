@@ -92,7 +92,7 @@ def test_official_response_example_catches_fields_omitted_from_schema(endpoint):
     assert "store" not in INVENTORY["schema_fields"]["Response"]
     assert payload["store"] is True
     parsed = endpoint.guarded_response_model.validate_payload(payload)
-    assert parsed.locate_guarded_message(payload).message.content == payload["output"][0]["content"][0]["text"]
+    assert parsed.locate_guarded_message(payload).text == payload["output"][0]["content"][0]["text"]
     assert payload == INVENTORY["text_response_example"]
 
 

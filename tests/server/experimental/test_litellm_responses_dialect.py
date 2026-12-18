@@ -65,7 +65,7 @@ def test_native_metadata_is_shared_and_preserves_the_original_payload(name, valu
     original = deepcopy(payload)
     RESPONSES_ENDPOINT.guarded_response_model.validate_payload(payload)
     projection = LITELLM_RESPONSES_ENDPOINT.guarded_response_model.validate_payload(payload)
-    assert projection.locate_guarded_message(payload).message.content == "answer"
+    assert projection.locate_guarded_message(payload).text == "answer"
     assert payload == original
     exported = export_guard_contract(LITELLM_RESPONSES_ENDPOINT)
     assert exported["response"]["properties"][name][EXTENSION]["classification"] == "opaque"

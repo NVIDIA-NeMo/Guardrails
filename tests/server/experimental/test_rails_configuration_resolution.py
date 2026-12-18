@@ -27,14 +27,15 @@ from nemoguardrails import RailsConfig
 from nemoguardrails.server.experimental._application import create_proxy_application
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
     UnsupportedContentCheckerConfiguration,
 )
 from nemoguardrails.server.experimental._runtime import ServerRuntime
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS, CheckKind
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
 from nemoguardrails.server.experimental.rails import ConfigEntry
-from nemoguardrails.server.experimental.rails._adapter import LegacyGuardrailsChecker
+from nemoguardrails.server.experimental.rails._adapter import GuardrailsChecker
 from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
 
 
@@ -81,9 +82,10 @@ def config_entry(tmp_path, config_id="policy"):
 def checker(*, inspect_output=False, streaming=False):
     value = MagicMock()
     stream_buffering = StreamBufferingPolicy(1, 0) if streaming and inspect_output else None
-    value.inspection_policy.return_value = ContentInspectionPolicy(False, inspect_output, stream_buffering)
-    value.check_input = AsyncMock(return_value=ContentAllowed())
-    value.check_output = AsyncMock(return_value=ContentAllowed())
+    value.inspection_policy.return_value = InspectionPolicy(
+        frozenset({CheckKind.OUTPUT_TEXT}) if inspect_output else frozenset(), stream_buffering
+    )
+    value.inspect = AsyncMock(return_value=ContentAllowed())
     return value
 
 
@@ -141,7 +143,7 @@ def test_resolver_reads_buffered_body_and_preserves_forwarded_bytes(tmp_path, mo
     checkers = {entry.id: checker(inspect_output=True, streaming=stream) for entry in entries}
     for value in checkers.values():
         policy = value.inspection_policy.return_value
-        value.inspection_policy.return_value = ContentInspectionPolicy(True, True, policy.stream_buffering)
+        value.inspection_policy.return_value = InspectionPolicy(TEXT_CHECKS, policy.stream_buffering)
     get_checker = MagicMock(side_effect=checkers.__getitem__)
     monkeypatch.setattr(GuardrailsRepository, "get", get_checker)
     resolved_bodies = []
@@ -179,8 +181,10 @@ def test_resolver_reads_buffered_body_and_preserves_forwarded_bytes(tmp_path, mo
     assert [request.content for request in transport.requests] == bodies
     assert [call.args[0] for call in get_checker.call_args_list] == ["first", "second"]
     for value in checkers.values():
-        value.check_input.assert_awaited_once()
-        value.check_output.assert_awaited()
+        kinds = [call.args[0].kind for call in value.inspect.await_args_list]
+        assert kinds[0] == CheckKind.INPUT_TEXT
+        assert kinds.count(CheckKind.INPUT_TEXT) == 1
+        assert CheckKind.OUTPUT_TEXT in kinds
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -353,7 +357,7 @@ def test_resolver_failure_logs_identity_without_sensitive_details(
 def test_tool_rails_fail_before_upstream(tmp_path, monkeypatch, rail_type, flow, per_tool, stream):
     section = {"per_tool": {"unused": [], "lookup": [flow]}} if per_tool else {"flows": [flow]}
     config = RailsConfig.from_content(config={"models": [], "rails": {rail_type: section}})
-    resolved_checker = LegacyGuardrailsChecker(MagicMock(config=config))
+    resolved_checker = GuardrailsChecker(MagicMock(config=config))
     monkeypatch.setattr(GuardrailsRepository, "get", MagicMock(return_value=resolved_checker))
     transport = RecordingTransport()
     application = create_proxy_application(
@@ -394,9 +398,9 @@ def test_empty_per_tool_flows_do_not_enable_unsupported_rails(rail_type):
     """Treat a tool entry without flows as unconfigured, as the core does."""
 
     config = RailsConfig.from_content(config={"models": [], "rails": {rail_type: {"per_tool": {"lookup": []}}}})
-    resolved_checker = LegacyGuardrailsChecker(MagicMock(config=config))
+    resolved_checker = GuardrailsChecker(MagicMock(config=config))
 
-    assert resolved_checker.inspection_policy() == ContentInspectionPolicy(False, False)
+    assert resolved_checker.inspection_policy() == InspectionPolicy(frozenset())
 
 
 def test_resolved_checker_policy_controls_each_request_representation(tmp_path, monkeypatch):

@@ -20,19 +20,15 @@ import anyio
 import pytest
 
 from nemoguardrails.server.experimental import _stream_cleanup
-from nemoguardrails.server.experimental._buffered_kernel import (
-    OperationBlocked,
-    OperationCheckFailed,
-    OperationModificationUnsupported,
-    OperationProjectionFailed,
-)
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
     StreamBufferingPolicy,
+    UnsupportedContentModification,
 )
 from nemoguardrails.server.experimental._guarded_stream import (
+    StreamInspection,
     StreamProcessingFailed,
     StreamUpstreamFailed,
     UnsupportedStreamInspection,
@@ -40,7 +36,17 @@ from nemoguardrails.server.experimental._guarded_stream import (
     validate_streaming_policy,
 )
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
+from nemoguardrails.server.experimental._inspection import (
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
+)
 from nemoguardrails.server.experimental._json_payload import parse_json_object
+from nemoguardrails.server.experimental.provider.inspection import (
+    InspectionContext,
+    InspectionMessage,
+)
 from nemoguardrails.server.experimental.provider.stream import (
     ClassifiedStreamAdapter,
     GuardedStreamEvent,
@@ -50,7 +56,7 @@ from nemoguardrails.server.experimental.provider.stream import (
     StreamShapeCoverage,
     UnsupportedProviderStream,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from tests.server.experimental.checkers import resolved_stream_checker
 
 _CONTRACT = StreamProjectionContract(
     projection_id="test.stream",
@@ -69,7 +75,7 @@ class StaticChecker:
         self.decisions = list(decisions)
         self.calls = []
 
-    async def check_output(self, check):
+    async def inspect(self, check):
         self.calls.append(check)
         decision = self.decisions.pop(0) if self.decisions else ContentAllowed()
         if isinstance(decision, Exception):
@@ -163,9 +169,10 @@ async def collect(source, checker, hooks, policy=StreamBufferingPolicy(1, 0), **
             chunk
             async for chunk in guard_provider_stream(
                 source,
-                checker=checker,
-                streaming_policy=policy,
-                input_message=GuardedMessage("user", "question"),
+                inspection=StreamInspection(
+                    resolved_stream_checker(checker, policy),
+                    InspectionContext((InspectionMessage("user", "question"),)),
+                ),
                 adapter=ClassifiedStreamAdapter(Classifier(), hooks),
                 render_outcome=render_outcome,
                 **limits,
@@ -190,7 +197,7 @@ async def test_guarded_stream_checks_windows_before_releasing_original_events():
     result = await collect(source, checker, hooks, StreamBufferingPolicy(chunk_size=2, context_size=1))
 
     assert result == b"".join(events)
-    assert [call.output_content for call in checker.calls] == ["one two ", "two three"]
+    assert [call.text for call in checker.calls] == ["one two ", "two three"]
     assert hooks.finished is True
     assert source.closed is True
 
@@ -208,7 +215,7 @@ async def test_zero_context_does_not_retain_the_previous_window():
     )
 
     assert result == b"".join(events)
-    assert [call.output_content for call in checker.calls] == ["one two ", "three four"]
+    assert [call.text for call in checker.calls] == ["one two ", "three four"]
 
 
 class KeepaliveClassifier(Classifier):
@@ -235,9 +242,10 @@ async def test_keepalive_prefix_is_released_before_reading_the_next_event():
 
     stream = guard_provider_stream(
         source(),
-        checker=checker,
-        streaming_policy=StreamBufferingPolicy(2, 0),
-        input_message=GuardedMessage("user", "question"),
+        inspection=StreamInspection(
+            resolved_stream_checker(checker, StreamBufferingPolicy(2, 0)),
+            InspectionContext((InspectionMessage("user", "question"),)),
+        ),
         adapter=ClassifiedStreamAdapter(KeepaliveClassifier(), Hooks()),
         render_outcome=render_outcome,
     )
@@ -261,9 +269,10 @@ async def test_keepalives_preserve_pending_payload_order_and_bounds(prefix):
             part
             async for part in guard_provider_stream(
                 source,
-                checker=checker,
-                streaming_policy=StreamBufferingPolicy(2, 0),
-                input_message=GuardedMessage("user", "question"),
+                inspection=StreamInspection(
+                    resolved_stream_checker(checker, StreamBufferingPolicy(2, 0)),
+                    InspectionContext((InspectionMessage("user", "question"),)),
+                ),
                 adapter=ClassifiedStreamAdapter(KeepaliveClassifier(), Hooks()),
                 render_outcome=render_outcome,
                 max_event_bytes=128,
@@ -310,10 +319,11 @@ async def test_stream_check_failure_is_distinct_from_provider_drift(decision):
 
 
 @pytest.mark.asyncio
-async def test_stream_replacement_is_rejected_without_releasing_pending_text():
+@pytest.mark.parametrize("decision", [ContentAllowed(replacement="changed"), UnsupportedContentModification("changed")])
+async def test_stream_replacement_is_rejected_without_releasing_pending_text(decision):
     event = stream_event({"text": "answer"})
 
-    result = await collect(Source([event]), StaticChecker([ContentAllowed(replacement="changed")]), Hooks())
+    result = await collect(Source([event]), StaticChecker([decision]), Hooks())
 
     assert event not in result
     assert b'"code": "modification_unsupported"' in result
@@ -366,9 +376,10 @@ async def test_manual_adapter_contract_mismatch_fails_closed():
             chunk
             async for chunk in guard_provider_stream(
                 Source([stream_event({"text": "answer"})]),
-                checker=StaticChecker(),
-                streaming_policy=StreamBufferingPolicy(1, 0),
-                input_message=GuardedMessage("user", "question"),
+                inspection=StreamInspection(
+                    resolved_stream_checker(StaticChecker(), StreamBufferingPolicy(1, 0)),
+                    InspectionContext((InspectionMessage("user", "question"),)),
+                ),
                 adapter=ClassifiedStreamAdapter(MismatchedClassifier(), hooks),
                 render_outcome=render_outcome,
             )
@@ -395,9 +406,9 @@ async def test_cancelling_downstream_iteration_closes_the_upstream_source():
     source = Source([b"first", b"second"])
     stream = guard_provider_stream(
         source,
-        checker=StaticChecker(),
-        streaming_policy=None,
-        input_message=GuardedMessage("user", "question"),
+        inspection=StreamInspection(
+            resolved_stream_checker(StaticChecker(), None), InspectionContext((InspectionMessage("user", "question"),))
+        ),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
     )
@@ -460,17 +471,15 @@ async def test_end_validation_failure_withholds_pending_window():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("role", "limits"),
-    [("assistant", {}), ("user", {"max_event_bytes": 0}), ("user", {"max_pending_bytes": -1})],
-)
-async def test_rejected_arguments_raise_and_close_source(role, limits):
+@pytest.mark.parametrize("limits", [{"max_event_bytes": 0}, {"max_pending_bytes": -1}])
+async def test_rejected_arguments_raise_and_close_source(limits):
     source = Source([stream_event({"text": "answer"})])
     stream = guard_provider_stream(
         source,
-        checker=StaticChecker(),
-        streaming_policy=StreamBufferingPolicy(1, 0),
-        input_message=GuardedMessage(role, "question"),
+        inspection=StreamInspection(
+            resolved_stream_checker(StaticChecker(), StreamBufferingPolicy(1, 0)),
+            InspectionContext((InspectionMessage("user", "question"),)),
+        ),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
         **limits,
@@ -514,7 +523,7 @@ async def test_lone_surrogate_text_is_checked_and_relayed_unchanged(events, text
     result = await collect(Source(events), checker, Hooks(), policy=StreamBufferingPolicy(len(events), 0))
 
     assert result == b"".join(events)
-    assert [call.output_content for call in checker.calls] == [text]
+    assert [call.text for call in checker.calls] == [text]
 
 
 @pytest.mark.asyncio
