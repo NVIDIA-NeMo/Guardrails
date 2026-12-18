@@ -27,8 +27,8 @@ import pytest_asyncio
 from nemoguardrails.exceptions import LLMServerError, StreamingCapacityExceededError, StreamingNotSupportedError
 from nemoguardrails.guardrails.guardrails_types import RailDirection, RailResult
 from nemoguardrails.guardrails.iorails import (
+    DEFAULT_MAX_STREAMS,
     REFUSAL_MESSAGE,
-    STREAM_MAX_CONCURRENCY,
     IORails,
     _is_stream_error_chunk,
     _stream_error_payload,
@@ -605,7 +605,7 @@ class TestStreamAsyncConcurrency:
             await asyncio.sleep(0)
 
         # Semaphore should be released even after early exit
-        assert iorails_input_only._stream_semaphore._value == STREAM_MAX_CONCURRENCY
+        assert iorails_input_only._stream_semaphore._value == DEFAULT_MAX_STREAMS
 
     @pytest.mark.asyncio
     async def test_a_caller_cancelled_while_the_stream_closes_stays_cancelled(self, iorails_input_only):

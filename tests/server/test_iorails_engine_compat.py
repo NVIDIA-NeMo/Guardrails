@@ -478,6 +478,19 @@ def test_result_violation_index_counts_request_messages_under_iorails_alias(tool
     assert [violation["index"] for violation in response.json()["tool_violations"]] == [2]
 
 
+def test_check_with_an_invalid_limit_keeps_the_value_out_of_the_response(
+    tool_rails_alias, stubbed_main_model, monkeypatch
+):
+    """/v1/checks answers 422 naming an invalid IORAILS_MAX_* variable without echoing its value to the client."""
+    monkeypatch.setenv("IORAILS_MAX_QUEUE", "private-value")
+
+    response = _post_check(tool_call_turn(wire_tool_call()), ["tool_call"], tools=[WEATHER_TOOL])
+
+    assert response.status_code == 422
+    assert "IORAILS_MAX_QUEUE must be an integer of at least 0" in response.text
+    assert "private-value" not in response.text
+
+
 @pytest.mark.parametrize("rail_types", [None, ["tool_result"]], ids=["auto_detection", "tool_result"])
 def test_check_with_unread_tools_returns_422_under_iorails_alias(tool_rails_alias, stubbed_main_model, rail_types):
     """IORails refuses tools on a check that runs no tool_call rails with a 422, rather than ignoring them."""
