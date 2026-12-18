@@ -69,5 +69,6 @@ JAILBREAK_PROMPT = (
 OVERSIZED_JAILBREAK_PROMPT = "hello " * 2046 + JAILBREAK_PROMPT
 
 OPENAI_DECISIONS_CONFIG = RailsConfigSource.from_path(CONFIGS_DIR, "openai_decisions")
+NEMOTRON_DECISION_8B_CONFIG = RailsConfigSource.from_path(CONFIGS_DIR, "nemotron_decision_8b")
 HUB_NEMOTRON_DECIDE_CONFIG = RailsConfigSource.from_path(CONFIGS_DIR, "hub_nemotron_decide")
 HUB_OPENJEV_CONFIG = RailsConfigSource.from_path(CONFIGS_DIR, "hub_openjev")
