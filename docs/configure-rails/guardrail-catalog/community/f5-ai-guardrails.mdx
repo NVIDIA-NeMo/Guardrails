@@ -108,8 +108,9 @@ rails:
       max_retries: 2
       # Upper bound (in seconds) on how long to wait before retrying.
       max_retry_after_seconds: 30.0
-      # Base delay used with exponential backoff when Retry-After is absent
-      # or unparseable. Delay for attempt N is retry_backoff_seconds * 2**N.
+      # Without a usable Retry-After header, the rail uses full jitter.
+      # For retry N (starting at 0), it picks a delay uniformly between
+      # 0 and min(retry_backoff_seconds * 2**N, max_retry_after_seconds).
       retry_backoff_seconds: 1.0
 ```
 

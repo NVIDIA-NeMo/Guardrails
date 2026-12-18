@@ -23,6 +23,7 @@ from nemoguardrails.actions import action
 from nemoguardrails.actions.actions import ActionResult
 from nemoguardrails.guardrails.tool_schema import Tool, ToolResult
 from nemoguardrails.library.regex.actions import (
+    _regex_outcome,
     detect_regex_pattern,
     detect_tool_call_regex_pattern,
     detect_tool_result_regex_pattern,
@@ -703,15 +704,20 @@ async def test_regex_action_accepts_extra_kwargs():
 
 @pytest.mark.unit
 def test_regex_output_verdict_blocks_on_match():
-    from nemoguardrails.actions.rail_outcome import RailOutcome
-
-    matched = RailOutcome.block(
-        metadata={"is_match": True, "text": "fight club", "detections": ["\\bfight\\s+club\\b"]}
+    matched = _regex_outcome(
+        "output",
+        {"is_match": True, "text": "fight club", "detections": ["\\bfight\\s+club\\b"]},
     )
-    no_match = RailOutcome.allow(metadata={"is_match": False, "text": "hello", "detections": []})
+    no_match = _regex_outcome("output", {"is_match": False, "text": "hello", "detections": []})
 
     assert matched.is_blocked is True
+    assert matched.metadata == {
+        "is_match": True,
+        "detections": ["\\bfight\\s+club\\b"],
+        "source": "output",
+    }
     assert no_match.is_blocked is False
+    assert no_match.metadata == {"is_match": False, "detections": [], "source": "output"}
 
 
 @pytest.mark.unit
@@ -970,7 +976,8 @@ async def test_tool_call_pattern_matches_each_string_and_the_json_text(arguments
         config=_tool_patterns_config(TOOL_PATTERNS),
     )
 
-    assert (result.is_blocked, result.metadata["detections"]) == (bool(detections), detections)
+    assert result.is_blocked is bool(detections)
+    assert result.metadata == {"is_match": bool(detections), "detections": detections, "source": "tool_call"}
 
 
 @pytest.mark.unit
@@ -1009,7 +1016,12 @@ async def test_tool_result_pattern_matches_raw_text_of_content_parts(content):
         config=_tool_patterns_config(TOOL_PATTERNS),
     )
 
-    assert (result.is_blocked, result.metadata["detections"]) == (True, [r"ssn:\s*\d{3}-\d{2}-\d{4}"])
+    assert result.is_blocked is True
+    assert result.metadata == {
+        "is_match": True,
+        "detections": [r"ssn:\s*\d{3}-\d{2}-\d{4}"],
+        "source": "tool_result",
+    }
 
 
 @pytest.mark.unit
@@ -1024,6 +1036,7 @@ async def test_tool_result_allows_content_parts_without_a_match():
     )
 
     assert result.is_blocked is False
+    assert result.metadata == {"is_match": False, "detections": [], "source": "tool_result"}
 
 
 @pytest.mark.unit

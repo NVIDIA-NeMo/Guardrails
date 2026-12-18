@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import json
+import logging
 from typing import Any, Dict, Optional
 
 import pytest
@@ -21,6 +22,7 @@ import pytest
 from nemoguardrails import RailsConfig
 from nemoguardrails.actions.actions import ActionResult, action
 from nemoguardrails.http import HTTPResponse
+from nemoguardrails.library.clavata.actions import clavata_check
 from nemoguardrails.library.clavata.request import (
     CreateJobResponse,
     Job,
@@ -390,6 +392,37 @@ async def test_clavata_empty_labels(monkeypatch, http_client):
     chat >> "Hi! I want to talk about something that matches the policy."
     # Block given the policy matched
     await chat.bot_async("I cannot respond to that request.")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_clavata_policy_without_labels_logs_fallback(monkeypatch, caplog, http_client):
+    monkeypatch.setenv("CLAVATA_API_KEY", "test_api_key")
+    config = RailsConfig.from_content(
+        yaml_content="""
+            models: []
+            rails:
+              config:
+                clavata:
+                  policies:
+                    AnimalSoundsPolicy: 00000000-0000-0000-0000-000000000000
+        """,
+        colang_content="",
+    )
+    mock_response = create_clavata_response(labels={"SomeLabel": True})
+    add_clavata_response(http_client, mock_response)
+    caplog.set_level(logging.DEBUG, logger="nemoguardrails.library.clavata.actions")
+
+    result = await clavata_check(
+        text="policy match",
+        policy="AnimalSoundsPolicy",
+        config=config,
+        http_client=http_client,
+    )
+
+    assert result.is_blocked is True
+    assert result.metadata == {"policy_matched": True}
+    assert "falling back to whole-policy matching" in caplog.text
 
 
 @pytest.mark.unit

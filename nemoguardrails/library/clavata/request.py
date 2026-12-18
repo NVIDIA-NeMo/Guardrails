@@ -43,7 +43,6 @@ from .errs import (
 log = logging.getLogger(__name__)
 
 
-_CLAVATA_API_KEY = os.environ.get("CLAVATA_API_KEY")
 _CLAVATA_RETRY_POLICY = RetryPolicy(
     max_attempts=3,
     retryable_methods=frozenset({"POST"}),
@@ -64,7 +63,7 @@ class AuthHeader:
         """
         Converts the auth token into request headers.
         """
-        api_key = self.api_key or _CLAVATA_API_KEY
+        api_key = self.api_key or os.environ.get("CLAVATA_API_KEY")
         if api_key is None:
             raise ClavataPluginConfigurationError(
                 "CLAVATA_API_KEY environment variable is not set. "
@@ -156,14 +155,7 @@ class ClavataClient:
     ):
         self.base_endpoint = base_endpoint
         self.http_client = http_client
-
-        # API key can be passed or set in the environment variable CLAVATA_API_KEY
-        self.api_key = api_key or os.environ.get("CLAVATA_API_KEY")
-        if self.api_key is None:
-            raise ClavataPluginConfigurationError(
-                "CLAVATA_API_KEY environment variable is not set. "
-                "An API_KEY is required to make a request to the Clavata API."
-            )
+        self.api_key = api_key
 
     def _get_full_endpoint(self, endpoint: str) -> str:
         return f"{self.base_endpoint}{endpoint}"
@@ -203,27 +195,25 @@ class ClavataClient:
                 )
 
             if response.status_code != 200:
-                raise ClavataPluginAPIError(
-                    f"Clavata call failed with status code {response.status_code}.\nDetails: {response.text}"
-                )
+                raise ClavataPluginAPIError(f"Clavata call failed with status code {response.status_code}.")
 
             try:
-                parsed_response = response.json()
-            except HTTPResponseDecodeError as e:
-                raise ClavataPluginValueError(
-                    f"Failed to parse Clavata response as JSON. Status: {response.status_code}, "
-                    f"Content: {response.text}"
-                ) from e
-
-            try:
-                return response_model.model_validate(parsed_response)
+                return response_model.model_validate(response.json())
+            except HTTPResponseDecodeError:
+                message = f"Failed to parse Clavata response as JSON. Status: {response.status_code}"
             except ValidationError as e:
-                raise ClavataPluginValueError(f"Invalid response format from Clavata API. Details: {e}") from e
+                message = f"Invalid response format from Clavata API. Validation errors: {e.error_count()}"
+
+            # Raise outside the handlers so response data cannot leak through the exception chain.
+            raise ClavataPluginValueError(message)
 
         except ClavataPluginError:
             raise
         except Exception as e:
-            raise ClavataPluginAPIError(f"Failed to make Clavata API request. Error: {e}") from e
+            error_type = type(e).__name__
+
+        # Raise outside the handler to keep transport details out of the exception chain.
+        raise ClavataPluginAPIError(f"Failed to make Clavata API request. Error: {error_type}")
 
     async def create_job(self, text: str, policy_id: str) -> Job:
         """

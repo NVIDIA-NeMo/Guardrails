@@ -34,8 +34,9 @@ class RegexDetectionResult(TypedDict):
 
 
 def _regex_outcome(source: str, result: RegexDetectionResult) -> RailOutcome:
-    metadata = dict(result)
-    metadata["source"] = source
+    # the checked text is deliberately excluded: outcome metadata reaches
+    # processing logs and tracing exporters
+    metadata = {"is_match": result["is_match"], "detections": result["detections"], "source": source}
     if result["is_match"] and source == "retrieval":
         return RailOutcome.transform([(TransformTarget.RELEVANT_CHUNKS, "")], metadata=metadata)
     if result["is_match"]:
@@ -110,10 +111,10 @@ async def detect_regex_pattern(
         config: The rails configuration object.
 
     Returns:
-        RailOutcome with RegexDetectionResult fields in metadata:
+        RailOutcome with the following metadata fields:
             - is_match (bool): Whether any pattern matched.
-            - text (str): The original text that was checked.
             - detections (List[str]): List of pattern strings that matched.
+            - source (str): The source of the checked text.
     """
     if source not in ("input", "output", "retrieval"):
         raise ValueError("source must be one of 'input', 'output', or 'retrieval'")
@@ -173,7 +174,7 @@ async def detect_tool_call_regex_pattern(
             `$argument=` on the flow. Absent, the full arguments dict is checked.
 
     Returns:
-        RailOutcome with RegexDetectionResult fields in metadata (see detect_regex_pattern).
+        RailOutcome with is_match, detections, and source in metadata.
     """
     if source != "tool_call":
         raise ValueError("source must be 'tool_call'")
@@ -207,7 +208,7 @@ async def detect_tool_result_regex_pattern(
         config: The rails configuration object.
 
     Returns:
-        RailOutcome with RegexDetectionResult fields in metadata (see detect_regex_pattern).
+        RailOutcome with is_match, detections, and source in metadata.
     """
     if source != "tool_result":
         raise ValueError("source must be 'tool_result'")

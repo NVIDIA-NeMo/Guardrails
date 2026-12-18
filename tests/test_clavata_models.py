@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import asyncio
+import traceback
 
 import pytest
 from pydantic import ValidationError
@@ -24,6 +25,7 @@ from nemoguardrails.library.clavata.actions import LabelResult, PolicyResult
 from nemoguardrails.library.clavata.errs import (
     ClavataPluginAPIError,
     ClavataPluginAPIRateLimitError,
+    ClavataPluginConfigurationError,
     ClavataPluginValueError,
 )
 from nemoguardrails.library.clavata.request import (
@@ -409,6 +411,41 @@ class TestClavataClientTransport:
         assert request.timeout is None
 
     @pytest.mark.asyncio
+    async def test_clavata_client_reads_environment_api_key_for_each_request(self, monkeypatch):
+        response = CreateJobResponse(
+            job=Job(
+                status="JOB_STATUS_COMPLETED",
+                results=[Result(report=Report(result="OUTCOME_FALSE", sectionEvaluationReports=[]))],
+            )
+        )
+        transport = RecordingHTTPClient(
+            [
+                HTTPResponse(status_code=200, content=response.model_dump_json().encode()),
+                HTTPResponse(status_code=200, content=response.model_dump_json().encode()),
+            ]
+        )
+        monkeypatch.setenv("CLAVATA_API_KEY", "first-key")
+        client = ClavataClient("https://clavata.example", http_client=transport)
+
+        await client.create_job("first", "policy-id")
+        monkeypatch.setenv("CLAVATA_API_KEY", "rotated-key")
+        await client.create_job("second", "policy-id")
+
+        assert transport.requests[0].headers == {"Authorization": "Bearer first-key"}
+        assert transport.requests[1].headers == {"Authorization": "Bearer rotated-key"}
+
+    @pytest.mark.asyncio
+    async def test_clavata_client_requires_api_key_when_request_starts(self, monkeypatch):
+        monkeypatch.delenv("CLAVATA_API_KEY", raising=False)
+        transport = RecordingHTTPClient()
+        client = ClavataClient("https://clavata.example", http_client=transport)
+
+        with pytest.raises(ClavataPluginConfigurationError, match="CLAVATA_API_KEY environment variable is not set"):
+            await client.create_job("hello", "policy-id")
+
+        assert transport.requests == []
+
+    @pytest.mark.asyncio
     async def test_clavata_client_closes_owned_shared_client(self, monkeypatch):
         response = CreateJobResponse(
             job=Job(
@@ -432,17 +469,17 @@ class TestClavataClientTransport:
         ("response", "error", "message"),
         [
             (
-                HTTPResponse(status_code=503, content=b"unavailable"),
+                HTTPResponse(status_code=503, content=b"private-payload"),
                 ClavataPluginAPIError,
                 "Clavata call failed with status code 503",
             ),
             (
-                HTTPResponse(status_code=200, content=b"not-json"),
+                HTTPResponse(status_code=200, content=b"private-payload"),
                 ClavataPluginValueError,
                 "Failed to parse Clavata response as JSON",
             ),
             (
-                HTTPResponse(status_code=200, content=b'{"unexpected":true}'),
+                HTTPResponse(status_code=200, content=b'{"echo":"private-payload"}'),
                 ClavataPluginValueError,
                 "Invalid response format from Clavata API",
             ),
@@ -451,18 +488,20 @@ class TestClavataClientTransport:
     async def test_clavata_client_preserves_response_failure_type(self, response, error, message):
         transport = RecordingHTTPClient([response])
 
-        with pytest.raises(error, match=message):
+        with pytest.raises(error, match=message) as exc:
             await ClavataClient(
                 "https://clavata.example",
                 api_key="test-key",
                 http_client=transport,
             ).create_job("hello", "policy-id")
 
-    @pytest.mark.asyncio
-    async def test_clavata_client_does_not_retry_ambiguous_transport_failure(self):
-        transport = RecordingHTTPClient([HTTPConnectionError("connection lost")])
+        assert "private-payload" not in "".join(traceback.format_exception(exc.value))
 
-        with pytest.raises(ClavataPluginAPIError):
+    @pytest.mark.asyncio
+    async def test_clavata_client_does_not_retry_or_expose_transport_failure(self):
+        transport = RecordingHTTPClient([HTTPConnectionError("connection lost: private-payload")])
+
+        with pytest.raises(ClavataPluginAPIError, match="HTTPConnectionError") as exc:
             await ClavataClient(
                 "https://clavata.example",
                 api_key="test-key",
@@ -470,6 +509,7 @@ class TestClavataClientTransport:
             ).create_job("hello", "policy-id")
 
         assert len(transport.requests) == 1
+        assert "private-payload" not in "".join(traceback.format_exception(exc.value))
 
     @pytest.mark.asyncio
     async def test_clavata_client_preserves_rate_limit_error(self, zero_sleep_clavata_retry):

@@ -34,7 +34,7 @@ import pytest
 
 from nemoguardrails import Guardrails
 from nemoguardrails.guardrails.compiled_rail import RailCompilationError, RailDependencies, compile_rail
-from nemoguardrails.guardrails.iorails import REFUSAL_MESSAGE, IORails
+from nemoguardrails.guardrails.iorails import INTERNAL_ERROR_MESSAGE, REFUSAL_MESSAGE, IORails
 from nemoguardrails.llm.models.openai_chat import OpenAIChatModel
 from nemoguardrails.manifests import RailDirection as SurfaceDirection
 from nemoguardrails.rails.llm.config import RailsConfig
@@ -290,6 +290,27 @@ async def test_iorails_blocks_injection_without_removable_ranges():
     )
 
     assert await _iorails_reply(config_dict, BENIGN_INPUT, "no removable ranges") == REFUSAL_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_iorails_fails_closed_on_malformed_inline_yara_rule(caplog):
+    config_dict = _local_config(
+        LocalRail(
+            rail_id="injection_detection_reject",
+            flow="injection detection",
+            direction="output",
+            rails_config={
+                "injection_detection": {
+                    "injections": ["test"],
+                    "action": "reject",
+                    "yara_rules": {"test": "rule test condition: true"},
+                }
+            },
+        )
+    )
+
+    assert await _iorails_reply(config_dict, BENIGN_INPUT, BENIGN_OUTPUT) == INTERNAL_ERROR_MESSAGE
+    assert "YARA compilation failed" in caplog.text
 
 
 BLOAT_LIMIT = 40
