@@ -65,9 +65,9 @@ class F5GuardrailsRailConfig(RailConfigBaseModel):
         ge=0.0,
         description=(
             "Base delay (in seconds) used with exponential backoff when a 429 "
-            "response has no usable Retry-After header. The delay for attempt N "
-            "(zero-indexed) is retry_backoff_seconds * 2**N, still clamped to "
-            "max_retry_after_seconds."
+            "response has no usable Retry-After header. For retry N (starting at 0), "
+            "the delay is sampled uniformly between 0 and "
+            "min(retry_backoff_seconds * 2**N, max_retry_after_seconds)."
         ),
     )
 

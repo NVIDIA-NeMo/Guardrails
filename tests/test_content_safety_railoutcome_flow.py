@@ -27,6 +27,7 @@ import json
 import textwrap
 
 from nemoguardrails import RailsConfig
+from nemoguardrails.library.content_safety.actions import detect_language
 from tests.utils import FakeLLMModel, TestChat
 
 SAFE_VERDICT = json.dumps({"User Safety": "safe"})
@@ -94,6 +95,7 @@ def _multilingual_v2_chat(verdict):
                     enabled: True
                     refusal_messages:
                       en: "Refusal in English."
+                      es: "No puedo responder."
             prompts:
               - task: content_safety_check_input $model=content_safety
                 content: |
@@ -124,13 +126,15 @@ def _multilingual_v2_chat(verdict):
     return chat
 
 
-def test_unsafe_input_renders_multilingual_refusal_under_colang_2():
+def test_unsafe_input_renders_multilingual_refusal_under_colang_2(monkeypatch):
     """The multilingual refusal must reach the user under the Colang 2 runtime.
 
     `bot $var` parses in Colang 2 as a call to a flow named `bot`, which does
     not exist, so the refusal was silently dropped and the caller saw an empty
     response.
     """
+    monkeypatch.setattr("nemoguardrails.library.content_safety.actions._detect_language", lambda text: "es")
     chat = _multilingual_v2_chat(UNSAFE_VERDICT)
+    chat.app.register_action(detect_language, name="DetectLanguageAction")
     response = chat.app.generate(messages=[{"role": "user", "content": "an unsafe request"}])
-    assert response["content"] == "Refusal in English."
+    assert response["content"] == "No puedo responder."
