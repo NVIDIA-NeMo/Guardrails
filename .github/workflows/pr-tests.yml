@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   changes:
-    uses: ./.github/workflows/_code-changes.yml
+    uses: $/.github/workflows/_code-changes.yml
     permissions:
       pull-requests: read
   pr-tests-matrix:
@@ -24,7 +24,7 @@ jobs:
           - os: Ubuntu
             image: ubuntu-latest
       fail-fast: false
-    uses: ./.github/workflows/_test.yml
+    uses: $/.github/workflows/_test.yml
     with:
       os: ${{ matrix.os }}
       image: ${{ matrix.image }}

@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - uses: ./.github/actions/setup-uv
+      - uses: $/.github/actions/setup-uv
         with:
           enable-cache: "false"
       - name: Test description validation

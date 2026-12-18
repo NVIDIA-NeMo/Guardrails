@@ -23,7 +23,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install latest uv
-        uses: ./.github/actions/setup-uv
+        uses: $/.github/actions/setup-uv
         with:
           version: latest
           cache-suffix: latest

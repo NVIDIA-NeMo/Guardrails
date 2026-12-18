@@ -49,7 +49,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: ./.github/actions/setup-uv
+      - uses: $/.github/actions/setup-uv
       - run: uv sync --locked --group dev
 
       - name: Set up Node.js
