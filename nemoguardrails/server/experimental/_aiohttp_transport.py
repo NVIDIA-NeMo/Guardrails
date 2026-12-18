@@ -33,6 +33,9 @@ _IDLE_CONNECTIONS = 20
 _MAX_RESPONSE_FIELD_SIZE = 16 * 1024
 
 
+# On aiohttp >=3.14.4, _create_connection sees a reservation in _acquired
+# and _release returns (protocol, release time) pairs to per-origin _conns
+# queues. The pool and disconnect tests run with locked and upgraded dependencies.
 class _GatewayConnector(aiohttp.TCPConnector):
     """Count fallback sockets and idle connections across all providers."""
 

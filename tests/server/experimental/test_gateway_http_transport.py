@@ -582,3 +582,28 @@ async def test_gateway_recovers_abandoned_fallback_after_abort_failure(monkeypat
             assert (await client.get(url, timeout=2)).content == b"ok"
         finally:
             await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_gateway_does_not_replay_get_after_pooled_connection_drops():
+    connections = []
+
+    async def reply(request):
+        connections.append(request.transport)
+        if len(connections) > 1:
+            request.transport.close()
+        return web.Response(body=b"ok")
+
+    app = web.Application()
+    app.router.add_get("/", reply)
+    async with TestServer(app) as upstream:
+        runtime = ServerRuntime.create((), None)
+        url = str(upstream.make_url("/"))
+        try:
+            assert (await runtime.http_client.get(url)).content == b"ok"
+            with pytest.raises(httpx.NetworkError):
+                await runtime.http_client.get(url)
+            assert len(connections) == 2
+            assert connections[0] is connections[1]
+        finally:
+            await runtime.close()
