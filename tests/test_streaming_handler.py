@@ -436,6 +436,31 @@ async def test_multiple_stop_tokens():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (["Hello ", "worldSTOP ignored"], ["Hello ", "world"]),
+        (["Hello", "STOP ignored"], ["Hello"]),
+        (["HelloSTOP"], ["Hello"]),
+    ],
+)
+async def test_stop_token_finishes_stream_once(chunks, expected):
+    handler = StreamingHandler()
+    handler.stop = ["STOP"]
+    for chunk in chunks:
+        await handler.push_chunk(chunk)
+    await handler.push_chunk(END_OF_STREAM)
+
+    async def consume():
+        return [chunk async for chunk in handler]
+
+    assert await asyncio.wait_for(consume(), timeout=2) == expected
+    assert handler.completion == "".join(expected)
+    await handler.finish()
+    assert handler.queue.empty()
+
+
+@pytest.mark.asyncio
 async def test_stop_none_does_not_raise():
     handler = StreamingHandler()
     consumer = StreamingConsumer(handler)
