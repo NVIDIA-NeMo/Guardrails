@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import asyncio
+import contextvars
 import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Generic, List, Tuple, TypeVar
@@ -32,6 +33,10 @@ class WorkItem(Generic[T]):
     args: Tuple[Any, ...]
     kwargs: Dict[str, Any]
     future: asyncio.Future[T]
+    context: contextvars.Context
+
+    async def run(self) -> T:
+        return await self.func(*self.args, **self.kwargs)
 
 
 class AsyncWorkQueue(Generic[T]):
@@ -89,7 +94,9 @@ class AsyncWorkQueue(Generic[T]):
         # Try to start all workers, cancelling any on failure
         try:
             for i in range(self._max_concurrency):
-                task = asyncio.create_task(self._worker_loop(), name=f"{self._name}_worker_id{i}")
+                task = asyncio.create_task(
+                    self._worker_loop(), name=f"{self._name}_worker_id{i}", context=contextvars.Context()
+                )
                 self._workers.append(task)
         except Exception:
             # Cancel any tasks that did start
@@ -132,7 +139,7 @@ class AsyncWorkQueue(Generic[T]):
         loop = asyncio.get_running_loop()
         future = loop.create_future()
 
-        item = WorkItem(func, args, kwargs, future)
+        item = WorkItem(func, args, kwargs, future, contextvars.copy_context())
 
         # If the queue is full, this will raise an asyncio.QueueFull exception to be caught
         # at a higher-level object (e.g. FastAPI to return a 429 or 503 error)
@@ -155,7 +162,7 @@ class AsyncWorkQueue(Generic[T]):
 
                     self._busy_count += 1  # No race condition since it's not await'ed
                     try:
-                        result = await item.func(*item.args, **item.kwargs)
+                        result = await asyncio.create_task(item.run(), context=item.context)
                         if not item.future.cancelled():
                             item.future.set_result(result)
                     except Exception as e:
@@ -164,6 +171,7 @@ class AsyncWorkQueue(Generic[T]):
                     finally:
                         self._busy_count -= 1  # No race condition since it's not await'ed
                 finally:
+                    del item  # Release the request context before waiting for more work.
                     self._queue.task_done()
                     self._slots.release()
 
