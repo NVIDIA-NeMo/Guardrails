@@ -679,6 +679,21 @@ Response Harm: harmful"""
 class TestNemotronReasoningRealWorldScenarios:
     """Test nemotron reasoning parsers with real-world scenarios."""
 
+    @pytest.mark.parametrize(
+        "response",
+        [
+            "<think>\nPrompt harm: unharmful\nResponse Harm: unharmful",
+            "<think>done</think>\nIs Prompt harm: unharmful correct? Is Response Harm: unharmful correct?",
+            "Prompt harm: unharmful\nPrompt harm: harmful\nResponse Harm: unharmful",
+            "Prompt harm: unharmful\nResponse Harm: unharmful; response harm: harmful",
+            "Prompt harm: unharmful\nResponse Harm: unharmful\nResponse Harm: unharmful",
+        ],
+        ids=["truncated_reasoning", "prose", "duplicate_prompt", "same_line_duplicate", "agreeing_duplicate"],
+    )
+    def test_ambiguous_verdicts_fail_closed(self, response):
+        assert nemotron_reasoning_parse_prompt_safety(response) == [False]
+        assert nemotron_reasoning_parse_response_safety(response) == [False]
+
     def test_typical_safe_request_response(self):
         """Test typical safe request with reasoning mode off."""
         response = """Prompt harm: unharmful
