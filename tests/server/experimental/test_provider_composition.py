@@ -32,7 +32,10 @@ from nemoguardrails.server.experimental.provider.integration import UpstreamSett
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
+from nemoguardrails.server.experimental.providers.openai.integration import (
+    create_openai_chat_integration,
+    create_openai_integration,
+)
 from tests.server.experimental.chat_fixtures import stream_event
 from tests.server.experimental.checkers import StaticChecker
 
@@ -101,6 +104,14 @@ def create_composed_app(providers, handler, *, checker=None):
         ("/v1", "/chat/completions%3Fignored"),
         ("/v1", "/chat/completions%23ignored"),
         ("/%761", "/chat/completions"),
+        ("/proxy/v1", "/chat/completions"),
+        ("/proxy/v1", "/proxy/v1/chat/completions"),
+        ("/proxy/v1", "/responses"),
+        ("/proxy/v1", "/proxy/v1/responses"),
+        ("/v1beta/openai", "/chat/completions"),
+        ("/v1beta/openai", "/v1beta/openai/chat/completions"),
+        ("/v1beta/openai", "/responses"),
+        ("/v1beta/openai", "/v1beta/openai/responses"),
         ("/proxy/v1", "/proxy/v1/v1/chat/completions"),
         ("/v1/chat", "/completions"),
     ],
@@ -108,7 +119,7 @@ def create_composed_app(providers, handler, *, checker=None):
 async def test_composition_rejects_upstream_aliases_before_checks_or_dispatch(streaming, mount_path, base_path, alias):
     """Keep alternate spellings of a guarded destination out of the catch-all."""
 
-    provider = create_openai_chat_integration(base_url=f"https://provider.example{base_path}", mount_path=mount_path)
+    provider = create_openai_integration(base_url=f"https://provider.example{base_path}", mount_path=mount_path)
     checker = StaticChecker(
         ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)), ContentBlocked("blocked by review checker")
     )
