@@ -62,6 +62,12 @@ class ProviderRoutePlan:
             )
             for path in local_paths
         )
+        if dispatcher.base_path:
+            # The configured base may already supply the API version under a different name.
+            for path in declared_paths:
+                version, _, suffix = path.route_path[1:].partition("/")
+                if suffix and (version == "{api_version}" or (version.startswith("v") and version[1:].isdigit())):
+                    upstream_paths += (replace(path, route_path=f"{dispatcher.base_path}/{suffix}"),)
         return cls(provider, mount_path, dispatcher, HttpRouteOwnership(local_paths, upstream_paths, map_upstream_path))
 
 
