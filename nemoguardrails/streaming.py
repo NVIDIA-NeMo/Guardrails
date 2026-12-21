@@ -64,6 +64,7 @@ class StreamingHandler(AsyncIterator):
         # The queue where the chunks are gathered for when the handler also acts as an AsyncIterator
         self.queue = asyncio.Queue()
         self.streaming_finished_event = asyncio.Event()
+        self._end_of_stream_sent = False
 
         # When printing is enabled, the handler will print the processed chunks in green.
         self.enable_print = enable_print
@@ -252,6 +253,12 @@ class StreamingHandler(AsyncIterator):
                 self._notify_buffer_ready()
 
         else:
+            if chunk is END_OF_STREAM:
+                # The producer can set streaming_finished_event without sending a sentinel.
+                if self._end_of_stream_sent:
+                    return
+                self._end_of_stream_sent = True
+
             prev_completion = self.completion
 
             if isinstance(chunk, str):
@@ -259,17 +266,11 @@ class StreamingHandler(AsyncIterator):
                 # Check if the completion contains one of the stop chunks
                 for stop_chunk in self.stop:
                     if stop_chunk in self.completion:
-                        # Make sure the stop chunk is not included
-                        self.completion = self.completion.split(stop_chunk)[0]
-
-                        # If the current chunk does add something new to the final completion
-                        # We push that as well.
-                        if len(self.completion) > len(prev_completion):
-                            self.current_chunk = self.completion[len(prev_completion) :]
-                            await self.push_chunk(END_OF_STREAM)
-                        # And we stop the streaming
-                        self.streaming_finished_event.set()
-                        self.top_k_nonempty_lines_event.set()
+                        # Let the final flush strip the suffix and append the retained text once.
+                        retained = self.completion.split(stop_chunk, 1)[0]
+                        self.current_chunk = retained[len(prev_completion) :]
+                        self.completion = prev_completion
+                        await self.push_chunk(END_OF_STREAM)
                         return
 
             if self.pipe_to:
