@@ -459,6 +459,20 @@ async def test_stop_token_finishes_stream_once(chunks, expected):
     await handler.finish()
     assert handler.queue.empty()
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial_stop", ["S", "ST", "STO"])
+async def test_prefix_remainder_holds_split_stop_token(partial_stop):
+    handler = StreamingHandler()
+    handler.set_pattern(prefix="Bot: ")
+    handler.stop = ["STOP"]
+    await handler.push_chunk(f"Bot: Hello{partial_stop}")
+    await handler.push_chunk(f"{'STOP'[len(partial_stop):]} ignored")
+    await handler.push_chunk(END_OF_STREAM)
+    async def consume():
+            return [chunk async for chunk in handler]
+    assert await asyncio.wait_for(consume(), timeout=2) == ["Hello"]
+    assert handler.completion == "Hello"
+
 
 @pytest.mark.asyncio
 async def test_stop_none_does_not_raise():
