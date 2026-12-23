@@ -349,12 +349,12 @@ class StreamingHandler(AsyncIterator):
             if isinstance(chunk, str):
                 self.current_chunk += chunk
             if self.current_chunk.startswith(self.prefix):
-                self.current_chunk = self.current_chunk[len(self.prefix) :]
+                remainder = self.current_chunk[len(self.prefix):]
                 self.prefix = None
+                self.current_chunk = ""
                 # If we're left with something, we "forward it".
-                if self.current_chunk:
-                    await self._process(self.current_chunk)
-                    self.current_chunk = ""
+                if remainder:
+await self.push_chunk(remainder, metadata)
         # Process suffix/stop tokens: accumulate and check whether the current chunk ends with one.
         elif self.suffix or self.stop:
             if isinstance(chunk, str):
