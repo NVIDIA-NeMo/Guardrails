@@ -26,6 +26,7 @@ These tests verify the async work queue implementation including:
 """
 
 import asyncio
+from contextvars import ContextVar
 from typing import Any
 
 import pytest
@@ -39,6 +40,31 @@ REJECTION_TIMEOUT = 5
 
 class TestBasicFunctionality:
     """Tests for basic AsyncWorkQueue functionality."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lazy_start", [True, False])
+    async def test_submissions_have_isolated_contexts(self, lazy_start):
+        request = ContextVar[str | None]("request", default=None)
+        queue = AsyncWorkQueue(name="test_queue", max_queue_size=1, max_concurrency=1)
+
+        async def handle():
+            seen = request.get()
+            request.set("worker")
+            return seen
+
+        if not lazy_start:
+            await queue.start()
+        try:
+            for value in ("first", "second"):
+                token = request.set(value)
+                try:
+                    assert await queue.submit(handle) == value
+                    assert request.get() == value
+                finally:
+                    request.reset(token)
+            assert await queue.submit(handle) is None
+        finally:
+            await queue.stop()
 
     @pytest.mark.asyncio
     async def test_submit_with_args_only(self):
