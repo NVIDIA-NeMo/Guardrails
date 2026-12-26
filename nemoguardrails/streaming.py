@@ -349,7 +349,7 @@ class StreamingHandler(AsyncIterator):
             if isinstance(chunk, str):
                 self.current_chunk += chunk
             if self.current_chunk.startswith(self.prefix):
-                remainder = self.current_chunk[len(self.prefix):]
+                remainder = self.current_chunk[len(self.prefix) :]
                 self.prefix = None
                 self.current_chunk = ""
                 # If we're left with something, we "forward it".
