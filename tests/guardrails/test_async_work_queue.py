@@ -40,6 +40,7 @@ REJECTION_TIMEOUT = 5
 
 class TestBasicFunctionality:
     """Tests for basic AsyncWorkQueue functionality."""
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("lazy_start", [True, False])
     async def test_submissions_have_isolated_contexts(self, lazy_start):
@@ -64,7 +65,6 @@ class TestBasicFunctionality:
             assert await queue.submit(handle) is None
         finally:
             await queue.stop()
-
 
     @pytest.mark.asyncio
     async def test_submit_with_args_only(self):
