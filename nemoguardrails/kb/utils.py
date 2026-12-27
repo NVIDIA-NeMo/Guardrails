@@ -13,9 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 from typing import List
 
 import yaml
+
+# A line that opens or closes a fenced code block, such as "```python" or "~~~". CommonMark allows up to
+# three spaces before it. The lookahead leaves out inline code such as "```code```".
+_CODE_FENCE = re.compile(r" {0,3}(`{3,}(?!.*`)|~{3,})(.*)")
 
 
 def split_markdown_in_topic_chunks(content: str, max_chunk_size: int = 400) -> List[dict]:
@@ -85,11 +90,24 @@ def split_markdown_in_topic_chunks(content: str, max_chunk_size: int = 400) -> L
         chunk_body_lines = []
         chunk_size = 0
 
+    # The marker that opened the current code block, or None outside of code blocks.
+    open_fence = None
+
     i = 0
     while i < len(lines):
         line = lines[i]
 
-        if line.startswith("#"):
+        fence = _CODE_FENCE.match(line)
+        if fence:
+            marker, info = fence.groups()
+            if open_fence is None:
+                open_fence = marker
+            elif marker.startswith(open_fence) and not info.strip():
+                # The same character, at least as long, with no text after it: this closes the block.
+                open_fence = None
+
+        # Inside a code block, a line starting with "#" is code (e.g. a comment), not a heading.
+        if line.startswith("#") and open_fence is None:
             # If we have a chunk up to this point, we need to record it
             if chunk_body_lines:
                 _record_chunk()
