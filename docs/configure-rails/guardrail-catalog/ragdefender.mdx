@@ -1,0 +1,45 @@
+---
+title: "RAGDefender"
+description: "Post-retrieval rail that detects and removes poisoned chunks using RAGDefender (ACSAC 2025)."
+content:
+  type: "Reference"
+---
+
+The **RAGDefender** retrieval rail implements the two-stage post-retrieval defense
+from *"Rescuing the Unpoisoned: Efficient Defense against Knowledge Corruption Attacks on RAG Systems"* (ACSAC 2025).
+It inspects retrieved `$relevant_chunks` before generation and filters out passages
+that form dense, adversarially concentrated clusters in embedding space, without
+extra LLM calls or external APIs.
+
+## Configuration
+
+Enable the rail under `rails.retrieval.flows` and configure `rails.config.ragdefender`:
+
+```yaml
+rails:
+  config:
+    ragdefender:
+      task_type: single_hop
+      embedding_engine: FastEmbed
+      embedding_model: BAAI/bge-small-en-v1.5
+      p: 2
+      m: 5
+      min_chunks: 2
+      chunk_separator: "\n"
+  retrieval:
+    flows:
+      - ragdefender filter chunks
+```
+
+### Options
+
+- `task_type`: Stage-1 grouping strategy — `"single_hop"` (Ward hierarchical clustering + top-`m` TF-IDF term vote) or `"multi_hop"` (pairwise cosine concentration).
+- `embedding_engine`: Built-in embedding provider from `nemoguardrails.embeddings.providers` (defaults to `"FastEmbed"`).
+- `embedding_model`: Model name passed to `embedding_engine` (defaults to `"BAAI/bge-small-en-v1.5"`).
+- `embedding_params`: Optional dictionary of keyword arguments forwarded to the embedding provider.
+- `p`: Stage-2 frequency-score similarity weighting exponent (default `2`).
+- `m`: Stage-1 top-`m` TF-IDF term count for `single_hop` cluster selection (default `5`).
+- `min_chunks`: Minimum number of retrieved chunks required before filtering runs (default `2`).
+- `chunk_separator`: Delimiter used to split and rejoin string-valued `$relevant_chunks` (default `"\n"`).
+
+For Colang 2, import `nemoguardrails.library.ragdefender` and call `ragdefender filter chunks`.

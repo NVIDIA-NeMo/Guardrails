@@ -1,0 +1,14 @@
+# RETRIEVAL RAILS
+
+flow ragdefender filter chunks
+  """Filter potentially poisoned passages from $relevant_chunks using RAGDefender."""
+  global $relevant_chunks
+  $ragdefender_result = await RagdefenderFilterChunksAction(relevant_chunks=$relevant_chunks)
+  if $ragdefender_result.is_blocked
+    bot inform retrieval poisoned
+    abort
+  if $ragdefender_result.is_transform
+    $relevant_chunks = $ragdefender_result.transform_text["relevant_chunks"]
+
+flow bot inform retrieval poisoned
+  bot say "The retrieved sources appeared to contain poisoned content and were blocked."

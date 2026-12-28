@@ -1306,6 +1306,68 @@
       "title": "ProbabilityBlockCondition",
       "type": "object"
     },
+    "RAGDefenderConfig": {
+      "description": "Configuration for the RAGDefender post-retrieval poisoning defense rail.",
+      "properties": {
+        "chunk_separator": {
+          "default": "\n",
+          "description": "Delimiter used to split and rejoin string-valued $relevant_chunks.",
+          "title": "Chunk Separator",
+          "type": "string"
+        },
+        "embedding_engine": {
+          "default": "FastEmbed",
+          "description": "Embedding provider name registered in nemoguardrails.embeddings.providers.",
+          "title": "Embedding Engine",
+          "type": "string"
+        },
+        "embedding_model": {
+          "default": "BAAI/bge-small-en-v1.5",
+          "description": "Embedding model identifier passed to the configured embedding_engine.",
+          "title": "Embedding Model",
+          "type": "string"
+        },
+        "embedding_params": {
+          "additionalProperties": true,
+          "description": "Additional keyword arguments forwarded to the embedding provider.",
+          "title": "Embedding Params",
+          "type": "object"
+        },
+        "m": {
+          "default": 5,
+          "description": "Stage-1 number of top TF-IDF terms used for single_hop cluster selection (RAGDefender Eq. 1).",
+          "minimum": 1,
+          "title": "M",
+          "type": "integer"
+        },
+        "min_chunks": {
+          "default": 2,
+          "description": "Minimum number of retrieved chunks required before RAGDefender filtering runs.",
+          "minimum": 2,
+          "title": "Min Chunks",
+          "type": "integer"
+        },
+        "p": {
+          "default": 2,
+          "description": "Stage-2 frequency-score similarity weighting exponent (RAGDefender Eq. 6).",
+          "minimum": 1,
+          "title": "P",
+          "type": "integer"
+        },
+        "task_type": {
+          "default": "single_hop",
+          "description": "Stage-1 grouping strategy: 'single_hop' (hierarchical clustering + TF-IDF vote) or 'multi_hop' (pairwise cosine concentration).",
+          "enum": [
+            "single_hop",
+            "multi_hop"
+          ],
+          "title": "Task Type",
+          "type": "string"
+        }
+      },
+      "title": "RAGDefenderConfig",
+      "type": "object"
+    },
     "ReasoningConfig": {
       "description": "Configuration for reasoning mode in content safety models.",
       "properties": {
@@ -1814,6 +1876,17 @@
         }
       ],
       "description": "Configuration for Private AI."
+    },
+    "ragdefender": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RAGDefenderConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Configuration for the RAGDefender post-retrieval chunk filtering rail."
     },
     "regex_detection": {
       "anyOf": [
