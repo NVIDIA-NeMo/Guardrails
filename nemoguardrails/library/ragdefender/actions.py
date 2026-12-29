@@ -30,18 +30,17 @@ from nemoguardrails.library.ragdefender.rail_config import RAGDefenderConfig
 log = logging.getLogger(__name__)
 
 
-def _normalize_chunks(relevant_chunks: Union[str, list[str], None], separator: str) -> tuple[list[str], bool]:
-    """Return ``(chunks, was_list)`` from string or list ``relevant_chunks``."""
+def _normalize_chunks(relevant_chunks: Union[str, list[str], None], separator: str) -> list[str]:
+    """Return normalized non-empty chunks from string or list ``relevant_chunks``."""
     if relevant_chunks is None:
-        return [], False
+        return []
     if isinstance(relevant_chunks, list):
-        return [str(chunk) for chunk in relevant_chunks if str(chunk).strip()], True
+        return [str(chunk) for chunk in relevant_chunks if str(chunk).strip()]
     if not isinstance(relevant_chunks, str):
         raise ValueError("relevant_chunks must be a string or list of strings.")
     if not relevant_chunks.strip():
-        return [], False
-    chunks = [chunk for chunk in relevant_chunks.split(separator) if chunk.strip()]
-    return chunks, False
+        return []
+    return [chunk for chunk in relevant_chunks.split(separator) if chunk.strip()]
 
 
 @action(is_system_action=True)
@@ -50,7 +49,13 @@ async def ragdefender_filter_chunks(
     config: Optional[RailsConfig] = None,
     context: Optional[dict[str, Any]] = None,
 ) -> RailOutcome:
-    """Filter potentially poisoned passages from ``relevant_chunks`` using RAGDefender."""
+    """Filter potentially poisoned passages from ``relevant_chunks`` using RAGDefender.
+
+    Accepts ``relevant_chunks`` as a separator-delimited string or a list of strings.
+    When chunks are removed, ``TransformTarget.RELEVANT_CHUNKS`` is always emitted as a
+    ``chunk_separator``-joined string (per ``TransformSpec.text``), and
+    ``metadata["removed_indices"]`` indexes the normalized non-empty chunk list.
+    """
     if config is None:
         raise ValueError("RailsConfig is required for ragdefender_filter_chunks.")
 
@@ -62,7 +67,7 @@ async def ragdefender_filter_chunks(
     if raw_chunks is None and context is not None:
         raw_chunks = context.get("relevant_chunks")
 
-    chunks, _ = _normalize_chunks(raw_chunks, cfg.chunk_separator)
+    chunks = _normalize_chunks(raw_chunks, cfg.chunk_separator)
     if len(chunks) < cfg.min_chunks:
         return RailOutcome.allow(
             metadata={

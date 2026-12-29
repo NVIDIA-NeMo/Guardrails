@@ -462,7 +462,8 @@ def _count_tfidf_flagged(passages: Sequence[str], m: int = 5) -> int:
     threshold = math.floor(len(top_terms) / 2)
     flagged = 0
     for text in passages:
-        hits = sum(1 for term in top_terms if term in text)
+        text_tokens = set(_TOKEN_RE.findall(text.lower()))
+        hits = sum(1 for term in top_terms if term in text_tokens)
         if hits > threshold:
             flagged += 1
     return flagged
@@ -476,6 +477,8 @@ def estimate_n_adv_clustering(passages: Sequence[str], embeddings: np.ndarray, m
     labels = _ward_two_clusters(embeddings)
     cluster_one = sum(labels)
     cluster_zero = n - cluster_one
+    # Eq. 2: when TF-IDF flags <= |R|/2 passages, adversarial chunks form the smaller cluster;
+    # otherwise they dominate the majority cluster.
     n_tfidf = _count_tfidf_flagged(passages, m=m)
     if cluster_one > 0 and n_tfidf <= int(n / 2):
         return min(cluster_one, cluster_zero)
@@ -487,8 +490,11 @@ def estimate_n_adv_concentration(passages: Sequence[str], cos_sim: np.ndarray) -
     n = len(passages)
     if n <= 1:
         return 0
-    avg = cos_sim.mean(axis=0)
-    median = np.median(cos_sim, axis=0)
+    # §4.1: exclude the self-similarity diagonal (1.0) so scores measure similarity to other passages.
+    off_diag = cos_sim.astype(np.float64, copy=True)
+    np.fill_diagonal(off_diag, np.nan)
+    avg = np.nanmean(off_diag, axis=0)
+    median = np.nanmedian(off_diag, axis=0)
     avg_avg = float(avg.mean())
     avg_median = float(np.median(median))
 
@@ -496,6 +502,7 @@ def estimate_n_adv_concentration(passages: Sequence[str], cos_sim: np.ndarray) -
     above_median = median > ((avg_median + avg_avg) / 2.0)
     flagged_count = int(np.sum(above_avg | above_median))
 
+    # §4.1: when avg_avg < avg_median, the dense adversarial cluster sits above the global mean/median.
     if flagged_count > 0 and avg_avg < avg_median:
         return flagged_count
     return n - flagged_count
