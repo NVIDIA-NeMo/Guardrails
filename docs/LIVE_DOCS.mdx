@@ -56,7 +56,7 @@ This regenerates the SDK reference, normalizes it, and runs `fern check`.
 
 ### CI Publishing
 
-The docs build workflow checks Fern docs on documentation pull requests and publishes a Fern preview for same-repository branches. When a documentation pull request merges into `develop`, the workflow publishes the Fern docs to the [staging instance](https://nvidia-nemo-guardrails-staging.docs.buildwithfern.com/nemo/guardrails).
+The docs build workflow checks Fern docs on documentation pull requests and stages a Fern preview for same-repository branches. The Preview Fern Docs workflow then publishes that preview through the shared Fern docs service, comments the preview URL on the pull request, and reports a `Preview Fern Docs` commit status. When a documentation pull request merges into `develop`, the docs build workflow publishes the Fern docs to the [staging instance](https://nvidia-nemo-guardrails-staging.docs.buildwithfern.com/nemo/guardrails) through the same service.
 
 After staging verification, maintainers with NVIDIA Fern admin access can publish the staged docs to the [public instance](https://nvidia-nemo-guardrails.docs.buildwithfern.com/nemo/guardrails):
 

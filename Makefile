@@ -1,6 +1,6 @@
 .PHONY: help install
 .PHONY: test test-parallel test-serial test-benchmark test-watch test-coverage test-profile test-hooks-agents test-relay-plugin record-cassettes rewrite-cassettes replay-cassettes snapshot-cassettes check-record-test-env warm-fastembed-cache
-.PHONY: test-docs-scripts docs-fern-node-dependencies docs-fern docs-fern-strict docs-fern-live docs-fern-preview-watch docs-fern-generate-openapi docs-fern-generate-references docs-fern-generate-sdk docs-fern-fix-empty-links docs-fern-publish-staging docs-fern-publish-public
+.PHONY: test-docs-scripts docs-fern-node-dependencies docs-fern docs-fern-strict docs-fern-live docs-fern-preview-watch docs-fern-generate-openapi docs-fern-generate-references docs-fern-generate-sdk docs-fern-fix-empty-links docs-fern-stage docs-fern-publish-staging docs-fern-publish-public
 .PHONY: pre-commit pre-commit-install
 
 .DEFAULT_GOAL := help
@@ -128,6 +128,11 @@ docs-fern-strict: docs-fern-generate-references
 docs-fern-live: docs-fern-generate-references
 	FERN_VERSION=$$(node -p "require('./fern/fern.config.json').version") && cd fern && npx --yes "fern-api@$${FERN_VERSION}" docs dev
 
+# CI stages a self-contained tree in which the Git-ref versions are path versions, then the shared Fern
+# docs service publishes it.
+docs-fern-stage: docs-fern-generate-references
+	node scripts/stage-fern-docs.mjs "$(FERN_STAGE_DIR)"
+
 docs-fern-publish-staging: docs-fern-generate-references
 	node scripts/run-fern-with-ref-sdk.mjs generate --docs --instance "$(FERN_STAGING_INSTANCE)"
 
@@ -199,6 +204,7 @@ help:
 		'  docs-fern             Check Fern docs using the pinned Fern CLI' \
 		'  docs-fern-strict      Check Fern docs using the pinned Fern CLI' \
 		'  docs-fern-live        Serve Fern docs locally' \
+		'  docs-fern-stage       Stage the Fern docs tree, with Git-ref versions as path versions, in FERN_STAGE_DIR' \
 		'  docs-fern-publish-staging Publish Fern docs to the staging instance' \
 		'  docs-fern-publish-public Publish Fern docs to the public instance' \
 		'  docs-fern-preview-watch Watch and publish Fern preview for the current branch' \

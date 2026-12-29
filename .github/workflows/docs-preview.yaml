@@ -1,0 +1,193 @@
+name: Preview Fern Docs
+
+run-name: "Preview Fern Docs #${{ inputs.pr_number }}"
+
+# An organization automation dispatches this workflow on develop after the
+# docs-build run of a pull request succeeds. That run stages the docs tree as
+# the fern-preview-tree artifact. The inputs are hints: the verify job checks
+# the run and the pull request before the preview job uses them, and no pull
+# request code runs in this workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: ID of the successful docs-build run of the pull request
+        required: true
+        type: string
+      pr_number:
+        description: Pull request number
+        required: true
+        type: string
+      sha:
+        description: Full commit SHA of the pull request head that the run built
+        required: true
+        type: string
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify docs build run
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: read
+    outputs:
+      run-verified: ${{ steps.run.outputs.verified }}
+    env:
+      RUN_ID: ${{ inputs.run_id }}
+      PR_NUMBER: ${{ inputs.pr_number }}
+      HEAD_SHA: ${{ inputs.sha }}
+    steps:
+      - name: Validate dispatch inputs
+        run: |
+          if [[ ! "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]; then
+            echo "::error::Input run_id must be a positive integer workflow run ID."
+            exit 1
+          fi
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]{0,17}$ ]]; then
+            echo "::error::Input pr_number must be a positive integer pull request number."
+            exit 1
+          fi
+          if [[ ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Input sha must be a full 40-character lowercase commit SHA."
+            exit 1
+          fi
+
+      - name: Verify the docs build run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e \
+            --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" \
+            '.path == ".github/workflows/docs-build.yaml" and .event == "pull_request" and
+             .status == "completed" and .conclusion == "success" and
+             .repository.full_name == $repo and .head_repository.full_name == $repo and
+             .head_sha == $sha'; then
+            echo "::error::Run $RUN_ID is not a successful docs-build pull request run of $HEAD_SHA in this repository."
+            exit 1
+          fi
+          echo "verified=true" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Verify the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" | jq -e \
+            --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" --argjson number "$PR_NUMBER" \
+            '.number == $number and .state == "open" and .head.sha == $sha and
+             .head.repo.full_name == $repo and .base.repo.full_name == $repo and
+             .base.ref == "develop"'; then
+            echo "::error::Pull request #$PR_NUMBER is not an open same-repository pull request into develop at $HEAD_SHA."
+            exit 1
+          fi
+
+  preview:
+    name: Publish Fern preview
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      id-token: write
+      issues: write
+      pull-requests: write
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+    steps:
+      - name: Download staged Fern docs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: fern-preview-tree
+          path: ${{ runner.temp }}/fern-preview
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.run_id }}
+
+      # The shared Fern docs service publishes the preview with the Fern CLI
+      # version it pins for this repository.
+      - name: Publish Fern preview
+        uses: NVIDIA-NeMo/FW-CI-templates/.github/actions/fern-docs@30217dcbdce2bea88e205ab918cbc2b3d397b4c1 # main
+        with:
+          url: ${{ secrets.OIDC_EXCHANGE_URL }}
+          command: preview
+          directory: ${{ runner.temp }}/fern-preview
+          pr-number: ${{ inputs.pr_number }}
+          sha: ${{ inputs.sha }}
+          log-file: ${{ runner.temp }}/fern-preview.log
+
+      - name: Read preview URL
+        id: preview
+        run: |
+          set -euo pipefail
+          URL=$(sed -n 's/^.*Published docs to \(https:\/\/[^ ]*\) (.*/\1/p' "$RUNNER_TEMP/fern-preview.log")
+          HOST="nvidia-preview-pr-${PR_NUMBER}.docs.buildwithfern.com"
+          [[ "$URL" == "https://$HOST" || "$URL" == "https://$HOST/"* ]]
+          PATH_PART=${URL#"https://$HOST"}
+          [[ "$PATH_PART" =~ ^(/[a-zA-Z0-9/_-]*)?$ ]]
+          echo "url=$URL" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Comment preview URL
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+        with:
+          script: |
+            const issueNumber = Number(process.env.PR_NUMBER);
+            const previewUrl = process.env.PREVIEW_URL;
+            const marker = '<!-- guardrails-fern-preview -->';
+            const body = `${marker}\nStaged Fern docs preview: ${previewUrl}`;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber,
+            });
+            const existing = comments.find((comment) => comment.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                body,
+              });
+            }
+
+  # This run belongs to develop, so report its result on the pull request
+  # commit, where the docs-build run showed the preview job before.
+  report:
+    name: Report Fern preview
+    needs: [verify, preview]
+    if: always() && needs.verify.outputs.run-verified == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Report the preview on the pull request commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ inputs.sha }}
+          CONTEXT: ${{ github.workflow }}
+          STATE: >-
+            ${{ contains(needs.*.result, 'cancelled') && 'error'
+            || contains(needs.*.result, 'failure') && 'failure' || 'success' }}
+        run: |
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$STATE" -f context="$CONTEXT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
