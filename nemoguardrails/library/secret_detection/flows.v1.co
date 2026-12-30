@@ -1,0 +1,60 @@
+define bot refuse to respond
+  "I'm sorry, I can't respond to that."
+
+# INPUT RAILS
+
+define subflow detect secrets on input
+  """Block user input if it contains detected secrets or credentials."""
+  $response = execute detect_secrets(source="input", text=$user_message)
+
+  if $response.is_blocked
+    bot refuse to respond
+    stop
+
+
+define subflow mask secrets on input
+  """Mask any detected secrets or credentials in the user input."""
+  $response = execute mask_secrets(source="input", text=$user_message)
+
+  if $response.is_transform
+    $user_message = $response.transform_text["user_message"]
+
+
+# OUTPUT RAILS
+
+define subflow detect secrets on output
+  """Block bot output if it contains detected secrets or credentials."""
+  $response = execute detect_secrets(source="output", text=$bot_message)
+
+  if $response.is_blocked
+    bot refuse to respond
+    stop
+
+
+define subflow mask secrets on output
+  """Mask any detected secrets or credentials in the bot output."""
+  $response = execute mask_secrets(source="output", text=$bot_message)
+
+  if $response.is_transform
+    $bot_message = $response.transform_text["bot_message"]
+
+
+# RETRIEVAL RAILS
+
+define subflow detect secrets on retrieval
+  """Block if retrieved chunks contain detected secrets or credentials."""
+  $response = execute detect_secrets(source="retrieval", text=$relevant_chunks)
+
+  if $response.is_blocked
+    $block_message = $config.bot_messages["refuse to respond"][0]
+    $skip_output_rails = True
+    create event BotMessage(text=$block_message)
+    stop
+
+
+define subflow mask secrets on retrieval
+  """Mask any detected secrets or credentials in the retrieved chunks."""
+  $response = execute mask_secrets(source="retrieval", text=$relevant_chunks)
+
+  if $response.is_transform
+    $relevant_chunks = $response.transform_text["relevant_chunks"]

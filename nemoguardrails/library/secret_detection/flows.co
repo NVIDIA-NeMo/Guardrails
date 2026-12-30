@@ -1,0 +1,58 @@
+# INPUT RAILS
+
+flow detect secrets on input
+  """Block user input if it contains detected secrets or credentials."""
+  $response = await DetectSecretsAction(source="input", text=$user_message)
+
+  if $response.is_blocked
+    bot refuse to respond
+    abort
+
+
+flow mask secrets on input
+  """Mask any detected secrets or credentials in the user input."""
+  $response = await MaskSecretsAction(source="input", text=$user_message)
+
+  if $response.is_transform
+    global $user_message
+    $user_message = $response.transform_text["user_message"]
+
+
+# OUTPUT RAILS
+
+flow detect secrets on output
+  """Block bot output if it contains detected secrets or credentials."""
+  $response = await DetectSecretsAction(source="output", text=$bot_message)
+
+  if $response.is_blocked
+    bot refuse to respond
+    abort
+
+
+flow mask secrets on output
+  """Mask any detected secrets or credentials in the bot output."""
+  $response = await MaskSecretsAction(source="output", text=$bot_message)
+
+  if $response.is_transform
+    global $bot_message
+    $bot_message = $response.transform_text["bot_message"]
+
+
+# RETRIEVAL RAILS
+
+flow detect secrets on retrieval
+  """Block if retrieved chunks contain detected secrets or credentials."""
+  $response = await DetectSecretsAction(source="retrieval", text=$relevant_chunks)
+
+  if $response.is_blocked
+    bot refuse to respond
+    abort
+
+
+flow mask secrets on retrieval
+  """Mask any detected secrets or credentials in the retrieved chunks."""
+  $response = await MaskSecretsAction(source="retrieval", text=$relevant_chunks)
+
+  if $response.is_transform
+    global $relevant_chunks
+    $relevant_chunks = $response.transform_text["relevant_chunks"]
