@@ -23,9 +23,9 @@ from typing import Annotated, ClassVar, Literal, cast
 from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError, ValidationInfo, model_validator
 from typing_extensions import Self
 
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, JsonObject, UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import GuardedMessage, JsonObject, UnknownFieldPolicy
 
-_UNKNOWN_CONTENT_FIELDS_CONTEXT = "unknown_content_fields"
+_UNKNOWN_FIELDS_CONTEXT = "unknown_content_fields"
 
 
 def _require_boolean(value: object) -> object:
@@ -162,20 +162,35 @@ class GuardedProjectionModel(BaseModel):
         cls,
         document: object,
         *,
-        unknown_content_fields: UnknownContentFieldPolicy = UnknownContentFieldPolicy.FORBID,
+        unknown_fields: UnknownFieldPolicy | None = None,
+        unknown_content_fields: UnknownFieldPolicy | None = None,
     ) -> Self:
         """Validate a provider payload with the requested unknown-field policy.
 
         FORBID is the default. ALLOW opens only objects whose policy declares
         configurable unknown fields, and is reserved for trusted configuration.
+        The legacy keyword unknown_content_fields remains available for existing bindings.
         """
-        return cls.model_validate(document, context={_UNKNOWN_CONTENT_FIELDS_CONTEXT: unknown_content_fields})
+        if unknown_fields is not None and unknown_content_fields is not None:
+            raise TypeError("Specify only one of unknown_fields and unknown_content_fields")
+        selected = unknown_fields if unknown_fields is not None else unknown_content_fields
+        if selected is None:
+            selected = UnknownFieldPolicy.FORBID
+        return cls.model_validate(document, context=projection_validation_context(selected))
 
 
-def unknown_content_field_policy(info: ValidationInfo) -> UnknownContentFieldPolicy:
+def projection_validation_context(unknown_fields: UnknownFieldPolicy) -> dict[str, UnknownFieldPolicy]:
+    """Carry one trusted unknown-member policy through nested model validation."""
+    return {_UNKNOWN_FIELDS_CONTEXT: UnknownFieldPolicy(unknown_fields)}
+
+
+def unknown_field_policy(info: ValidationInfo) -> UnknownFieldPolicy:
     """Return the unknown-field policy requested for a validation, closed by default."""
-    policy = (info.context or {}).get(_UNKNOWN_CONTENT_FIELDS_CONTEXT, UnknownContentFieldPolicy.FORBID)
-    return UnknownContentFieldPolicy(policy)
+    policy = (info.context or {}).get(_UNKNOWN_FIELDS_CONTEXT, UnknownFieldPolicy.FORBID)
+    return UnknownFieldPolicy(policy)
+
+
+unknown_content_field_policy = unknown_field_policy
 
 
 class GuardedContentModel(GuardedProjectionModel):

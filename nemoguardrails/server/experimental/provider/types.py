@@ -22,11 +22,15 @@ from typing import Any, Literal
 JsonObject = dict[str, Any]
 
 
-class UnknownContentFieldPolicy(str, Enum):
-    """Control whether unreviewed fields may accompany guarded content."""
+class UnknownFieldPolicy(str, Enum):
+    """Control how configurable objects handle unreviewed JSON fields."""
 
     ALLOW = "allow"
     FORBID = "forbid"
+
+
+# Compatibility for existing provider bindings.
+UnknownContentFieldPolicy = UnknownFieldPolicy
 
 
 @dataclass(frozen=True, slots=True)

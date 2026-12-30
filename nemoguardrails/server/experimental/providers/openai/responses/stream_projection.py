@@ -58,7 +58,9 @@ class ResponsesSnapshotMessageProjection(ResponsesAssistantMessageProjection):
 class ResponsesLifecycleResponseProjection(PolicyModel, GuardedContentModel):
     """Describe a full response snapshot without demanding a message before generation."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="Response", opaque=RESPONSE_METADATA_FIELDS)
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable", source="Response", opaque=RESPONSE_METADATA_FIELDS
+    )
     input_transformations: InputTransformations = None
     image: Annotated[ResponseImageProjection | None, constrained()] = None
     output: Annotated[list[ResponsesReasoningItemProjection | ResponsesSnapshotMessageProjection], guarded()]
@@ -87,7 +89,9 @@ class ResponsesTextEventProjection(ResponsesIndexedEventProjection):
 class ResponsesTextDeltaEventProjection(ResponsesTextEventProjection):
     """Only this event introduces new guarded assistant text."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseTextDeltaEvent", opaque=("obfuscation",))
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable", source="ResponseTextDeltaEvent", opaque=("obfuscation",)
+    )
     type: Annotated[Literal["response.output_text.delta"], constrained()]
     delta: Annotated[str, guarded("assistant", replaceable=False)]
     logprobs: Annotated[list[Any] | None, constrained(reason="provider_integrity.token_logprobs", max_length=0)] = None
@@ -96,7 +100,7 @@ class ResponsesTextDeltaEventProjection(ResponsesTextEventProjection):
 class ResponsesTextDoneEventProjection(ResponsesTextEventProjection):
     """Repeat the accumulated text rather than introducing a second text source."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseTextDoneEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseTextDoneEvent")
     type: Annotated[Literal["response.output_text.done"], constrained()]
     text: Annotated[str, guarded("assistant", replaceable=False)]
     logprobs: Annotated[list[Any] | None, constrained(reason="provider_integrity.token_logprobs", max_length=0)] = None
@@ -105,7 +109,7 @@ class ResponsesTextDoneEventProjection(ResponsesTextEventProjection):
 class ResponsesContentPartAddedEventProjection(ResponsesTextEventProjection):
     """A reviewed text part snapshot, including its initial empty state."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseContentPartAddedEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseContentPartAddedEvent")
     type: Annotated[Literal["response.content_part.added"], constrained()]
     part: Annotated[ResponsesSnapshotTextProjection, guarded()]
 
@@ -113,7 +117,7 @@ class ResponsesContentPartAddedEventProjection(ResponsesTextEventProjection):
 class ResponsesContentPartDoneEventProjection(ResponsesTextEventProjection):
     """The final snapshot of the single text part."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseContentPartDoneEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseContentPartDoneEvent")
     type: Annotated[Literal["response.content_part.done"], constrained()]
     part: Annotated[ResponsesSnapshotTextProjection, guarded()]
 
@@ -121,7 +125,7 @@ class ResponsesContentPartDoneEventProjection(ResponsesTextEventProjection):
 class ResponsesMessageAddedEventProjection(ResponsesIndexedEventProjection):
     """The assistant item is a snapshot, not opaque output."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseOutputItemAddedEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseOutputItemAddedEvent")
     type: Annotated[Literal["response.output_item.added"], constrained()]
     item: Annotated[ResponsesSnapshotMessageProjection, guarded()]
 
@@ -129,7 +133,7 @@ class ResponsesMessageAddedEventProjection(ResponsesIndexedEventProjection):
 class ResponsesMessageDoneEventProjection(ResponsesIndexedEventProjection):
     """The completed assistant item must agree with previously observed deltas."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseOutputItemDoneEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseOutputItemDoneEvent")
     type: Annotated[Literal["response.output_item.done"], constrained()]
     item: Annotated[ResponsesSnapshotMessageProjection, guarded()]
 
@@ -137,7 +141,7 @@ class ResponsesMessageDoneEventProjection(ResponsesIndexedEventProjection):
 class ResponsesReasoningAddedEventProjection(ResponsesIndexedEventProjection):
     """Allow only the reviewed, non-plaintext reasoning item."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseOutputItemAddedEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseOutputItemAddedEvent")
     type: Annotated[Literal["response.output_item.added"], constrained()]
     item: Annotated[ResponsesReasoningItemProjection, constrained()]
 
@@ -145,7 +149,7 @@ class ResponsesReasoningAddedEventProjection(ResponsesIndexedEventProjection):
 class ResponsesReasoningDoneEventProjection(ResponsesIndexedEventProjection):
     """Preserve completed reasoning metadata without inspecting encrypted values."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseOutputItemDoneEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseOutputItemDoneEvent")
     type: Annotated[Literal["response.output_item.done"], constrained()]
     item: Annotated[ResponsesReasoningItemProjection, constrained()]
 
@@ -159,48 +163,50 @@ class ResponsesLifecycleEventProjection(ResponsesEventProjection):
 class ResponsesCreatedEventProjection(ResponsesLifecycleEventProjection):
     """Creation is a nonterminal snapshot."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseCreatedEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseCreatedEvent")
     type: Annotated[Literal["response.created"], constrained()]
 
 
 class ResponsesInProgressEventProjection(ResponsesLifecycleEventProjection):
     """Progress is a nonterminal snapshot."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseInProgressEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseInProgressEvent")
     type: Annotated[Literal["response.in_progress"], constrained()]
 
 
 class ResponsesQueuedEventProjection(ResponsesLifecycleEventProjection):
     """Queue metadata does not make background execution an accepted request mode."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseQueuedEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseQueuedEvent")
     type: Annotated[Literal["response.queued"], constrained()]
 
 
 class ResponsesCompletedEventProjection(ResponsesLifecycleEventProjection):
     """Successful native completion carries a final verified snapshot."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseCompletedEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseCompletedEvent")
     type: Annotated[Literal["response.completed"], constrained()]
 
 
 class ResponsesFailedEventProjection(ResponsesLifecycleEventProjection):
     """Failure may still contain text and therefore remains a checked snapshot."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseFailedEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseFailedEvent")
     type: Annotated[Literal["response.failed"], constrained()]
 
 
 class ResponsesIncompleteEventProjection(ResponsesLifecycleEventProjection):
     """An incomplete response is terminal, but its partial text is not opaque."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseIncompleteEvent")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResponseIncompleteEvent")
     type: Annotated[Literal["response.incomplete"], constrained()]
 
 
 class ResponsesErrorEventProjection(ResponsesEventProjection):
     """A provider error is terminal diagnostic data, not assistant output."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResponseErrorEvent", opaque=("code", "param"))
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable", source="ResponseErrorEvent", opaque=("code", "param")
+    )
     type: Annotated[Literal["error"], constrained()]
     message: Annotated[str, constrained()]

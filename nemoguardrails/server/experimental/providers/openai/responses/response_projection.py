@@ -31,7 +31,7 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
 class InputTransformationProjection(PolicyModel):
     """Describe withheld reasoning input without accepting another content channel."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="InputTransformation")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="InputTransformation", unknown_fields="forbid")
     id: Annotated[str, constrained(strict=True)]
     action: Annotated[Literal["removed"], constrained()]
     reason: Annotated[
@@ -47,7 +47,7 @@ InputTransformations = Annotated[list[InputTransformationProjection] | None, con
 class ResponseImageProjection(PolicyModel):
     """Accept the effective image policy without opening an image content channel."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ResolvedImageOptions")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ResolvedImageOptions")
     context_compression: Annotated[Literal["enabled", "disabled"], constrained()]
 
 
@@ -138,7 +138,9 @@ RESPONSE_METADATA_FIELDS = (
 class ResponsesGuardedResponseProjection(PolicyModel, GuardedPayloadModel):
     """Keep provider output ordering and select one reviewed text-bearing item."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="Response", opaque=RESPONSE_METADATA_FIELDS)
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable", source="Response", opaque=RESPONSE_METADATA_FIELDS
+    )
     input_transformations: InputTransformations = None
     image: Annotated[ResponseImageProjection | None, constrained()] = None
     output: Annotated[list[ResponsesReasoningItemProjection | ResponsesAssistantMessageProjection], guarded()]

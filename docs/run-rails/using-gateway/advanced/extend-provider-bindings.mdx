@@ -9,7 +9,10 @@ content:
 Each provider binding defines which fields and values the gateway accepts and
 which text reaches Rails checks. Use the built-in binding for its documented
 request and response shapes. Customize it in Python when you need stricter
-request values or your upstream gateway adds metadata that the binding rejects.
+request values or want to classify gateway metadata in the reviewed inventory.
+The built-in HTTP integrations already preserve unknown members by default;
+declaring metadata makes it available to strict audits and deployments using
+`unknown_fields: forbid`.
 
 This guide restricts `reasoning_effort` and allows a diagnostic
 `gateway_trace_id` on buffered Chat Completions responses and streamed chunks.
@@ -115,8 +118,8 @@ class CustomGuardedResponse(CustomResponseProjection):
 
 This allows the root-level name `gateway_trace_id` without requiring it or
 constraining its value. Use this allowance only for diagnostic metadata.
-Assistant text at `choices[0].message.content` remains the checked
-subject, and other unknown root fields remain rejected.
+Assistant text at `choices[0].message.content` remains the checked subject.
+Other unknown root fields remain rejected during strict inventory validation.
 
 Rebuilding the text location and payload contract binds the full inherited and
 customized model declarations. An exported YAML file alone cannot change them.
@@ -171,6 +174,21 @@ and `[DONE]` retain their existing roles. The unchanged OpenAI lifecycle hooks
 still enforce completion and ordering. Reuse them only when your upstream gateway
 follows those protocol semantics; other event formats need corresponding rules and hooks.
 
+## Apply the Field Policy to Custom Bindings
+
+The OpenAI factories default to `unknown_fields="allow"`, including when you
+replace an endpoint as shown below. If you construct a `ProviderIntegration`
+directly, it defaults to `"forbid"`. New `ObjectPolicy` declarations also reject
+unknown fields by default. Set `ObjectPolicy(unknown_fields="configurable")` on
+each object that should follow the instance setting. Subclasses inherit their
+parent's policy unless they override it.
+
+The classifier built above supports the instance setting. If you supply your
+own classifier, implement `with_unknown_fields(policy)` to return an independently
+configured classifier. Without this method, the classifier keeps its own
+validation rules even when the instance selects `forbid`. Test both buffered
+and streaming responses when you change a custom binding.
+
 ## Select the Customized Endpoint
 
 After copying `proxy-example` as described in the quickstart, create
@@ -186,7 +204,7 @@ from nemoguardrails.server.experimental.application import ConfigEntry, create_p
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
 
 integration = replace(
-    create_openai_chat_integration(base_url="https://gateway.example/v1"),
+    create_openai_chat_integration(base_url="https://gateway.example/v1", unknown_fields="forbid"),
     endpoints=(CUSTOM_ENDPOINT,),
 )
 app = create_proxy_application(
@@ -198,7 +216,9 @@ app = create_proxy_application(
 Replace `https://gateway.example/v1` with your upstream gateway's API base, then run
 `uvicorn custom_app:app --host 127.0.0.1 --port 8000` from that directory.
 This app guards only Chat Completions. Responses requests pass through without
-Rails checks.
+Rails checks. It selects strict field-inventory checking, so other unreviewed
+members are rejected. Omit `unknown_fields` to use the forward-compatible default
+while retaining the explicit request-value and content constraints.
 
 Send the quickstart's
 [buffered Chat Completions request](/run-guardrailed-inference/using-gateway/quickstart#chat-completions)

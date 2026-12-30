@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Declare guarded text, closed content boundaries, and opaque stream metadata.
+"""Declare guarded text, declared content constraints, and opaque stream metadata.
 
 These handwritten models own per-event field policy. The classifier binds them
 to event roles; handwritten hooks enforce ordering and terminal-state behavior.
@@ -35,9 +35,11 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
 
 
 class ChatCompletionsStreamDeltaProjection(PolicyModel, GuardedContentModel):
-    """Accept assistant text or metadata-only deltas within a closed boundary."""
+    """Accept assistant text or metadata-only deltas under the selected field policy."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ChatCompletionStreamResponseDelta")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable", source="ChatCompletionStreamResponseDelta"
+    )
 
     audio: Annotated[None, disabled("core_capability.audio_content")] = None
     content: Annotated[str | None, guarded("assistant")] = None
@@ -64,13 +66,15 @@ class ChatCompletionsStreamErrorDetailsProjection(PolicyModel, GuardedContentMod
 class ChatCompletionsStreamErrorProjection(PolicyModel, GuardedProjectionModel):
     """Accept only an error envelope, never an error mixed with generated content."""
 
-    policy: ClassVar[ObjectPolicy] = ObjectPolicy(source="ErrorResponse")
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable", source="ErrorResponse")
 
     error: Annotated[ChatCompletionsStreamErrorDetailsProjection, constrained()]
 
 
 class ChatCompletionsStreamChoiceProjection(PolicyModel, GuardedContentModel):
-    """Require integer choice zero and reject unreviewed choice-level content."""
+    """Require integer choice zero and disable token log probabilities."""
+
+    policy: ClassVar[ObjectPolicy] = ObjectPolicy(unknown_fields="configurable")
 
     delta: Annotated[ChatCompletionsStreamDeltaProjection, guarded()]
     finish_reason: Annotated[Any, opaque()] = None
@@ -84,6 +88,7 @@ class ChatCompletionsStreamPayloadProjection(PolicyModel, GuardedProjectionModel
     """Allow one text choice or an empty usage chunk, preserving root metadata."""
 
     policy: ClassVar[ObjectPolicy] = ObjectPolicy(
+        unknown_fields="configurable",
         source="CreateChatCompletionStreamResponse",
         opaque=("created", "id", "model", "moderation", "obfuscation", "service_tier", "system_fingerprint", "usage"),
     )
