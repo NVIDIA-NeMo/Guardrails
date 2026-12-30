@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
     from nemoguardrails.decisions.model import DecisionModel
     from nemoguardrails.http import HTTPClient
+    from nemoguardrails.local_execution import LocalExecutor
     from nemoguardrails.logging.explain import LLMCallInfo
     from nemoguardrails.manifests import RailCatalog
 
@@ -82,6 +83,7 @@ class RailDependencies:
     model_caches: Optional[Mapping[str, Any]] = None
     http_client: Optional["HTTPClient"] = None
     tracer: Optional["Tracer"] = None
+    local_executor: Optional["LocalExecutor"] = None
     decision_models: Mapping[str, "DecisionModel"] = field(default_factory=dict)
 
 
@@ -309,6 +311,7 @@ class CompiledRail:
             "llm_task_manager": self._deps.llm_task_manager,
             "config": self._deps.config,
             "http_client": self._deps.http_client,
+            "local_executor": self._deps.local_executor,
             "model_caches": self._deps.model_caches,
             "events": messages_to_events(messages),
         }

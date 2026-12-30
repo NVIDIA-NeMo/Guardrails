@@ -34,6 +34,8 @@ from nemoguardrails.http import (
     http_call,
 )
 from nemoguardrails.http.composition import ensure_retrying_http_client
+from nemoguardrails.library.hf_classifier.pool import BatchPolicy, PipelinePool
+from nemoguardrails.local_execution import LocalExecutor
 
 if TYPE_CHECKING:
     from nemoguardrails.rails.llm.config import (
@@ -139,6 +141,7 @@ def _build_ssl_config(config: RemoteHFClassifierConfig) -> HTTPTLSConfig:
 
 _pipelines: Dict[str, Any] = {}
 _pipelines_lock = threading.Lock()
+_pipeline_creation_lock = threading.Lock()
 _HTTP_ONLY_PARAMS = frozenset(
     {
         "timeout",
@@ -206,8 +209,12 @@ def _get_or_create_pipeline(
     model_name: str,
     task: Literal["text-classification", "token-classification"],
     parameters: Dict[str, Any],
+    num_instances: int = 1,
+    instance: int = 0,
 ) -> Any:
     cache_key = _pipeline_cache_key(model_name, task, parameters)
+    if num_instances > 1:
+        cache_key = f"replica:{num_instances}:{instance}:{cache_key}"
 
     hit = _check_cached(cache_key, model_name)
     if hit is not None:
@@ -246,7 +253,10 @@ def _get_or_create_pipeline(
             from nemoguardrails.library.hf_classifier.chunking import ChunkedTextClassificationPipeline
 
             kwargs.setdefault("pipeline_class", ChunkedTextClassificationPipeline)
-        pipe = pipeline(task=task, model=model_name, **kwargs)
+        # HF loaders can temporarily modify process-wide initialization state.
+        # Serialize construction only; independent pipelines still infer in parallel.
+        with _pipeline_creation_lock:
+            pipe = pipeline(task=task, model=model_name, **kwargs)
     except BaseException as exc:
         loading.error = exc
         loading.ready.set()
@@ -273,6 +283,20 @@ def _get_or_create_pipeline(
     return pipe
 
 
+def _pipeline_pool_key(config: LocalHFClassifierConfig) -> str:
+    return f"pool:{config.num_instances}:{_pipeline_cache_key(config.model, config.task, config.parameters)}"
+
+
+def _get_pipeline_pool(config: LocalHFClassifierConfig) -> PipelinePool:
+    key = _pipeline_pool_key(config)
+    with _pipelines_lock:
+        pool = _pipelines.get(key)
+        if pool is None:
+            pool = PipelinePool(config.num_instances)
+            _pipelines[key] = pool
+        return pool
+
+
 class LocalBackend(ClassifierBackend):
     """Local HF Transformers pipeline backend.
 
@@ -280,24 +304,64 @@ class LocalBackend(ClassifierBackend):
     ``text-classification`` and ``token-classification`` tasks.
     """
 
-    def __init__(self, config: LocalHFClassifierConfig) -> None:
+    def __init__(self, config: LocalHFClassifierConfig, local_executor: LocalExecutor | None = None) -> None:
         self._config = config
+        self._local_executor = local_executor
 
     async def classify(self, text: str) -> List[ClassificationResult]:
-        loop = asyncio.get_running_loop()
-
-        def _run():
+        def _run_batch(texts: list[str], instance: int) -> list[Any]:
             pipe = _get_or_create_pipeline(
                 self._config.model,
                 self._config.task,
                 self._config.parameters,
+                self._config.num_instances,
+                instance,
             )
-            return pipe(text)
+            if len(texts) == 1:
+                return [pipe(texts[0])]
 
-        raw = await loop.run_in_executor(None, _run)
+            def classify_individually() -> list[Any]:
+                outputs = []
+                for text in texts:
+                    try:
+                        outputs.append(pipe(text))
+                    except Exception as exc:
+                        outputs.append(exc)
+                return outputs
 
-        # Transformers may wrap results in an extra list for single-text input
-        if raw and isinstance(raw[0], list):
+            tokenizer = getattr(pipe, "tokenizer", None)
+            if tokenizer is not None and getattr(tokenizer, "pad_token_id", None) is None:
+                return classify_individually()
+            try:
+                outputs = pipe(texts, batch_size=len(texts))
+                if not isinstance(outputs, list) or len(outputs) != len(texts):
+                    raise RuntimeError("HF pipeline returned a result count that did not match the request batch.")
+            except Exception:
+                # Keep a malformed input from failing other requests in the same batch.
+                outputs = classify_individually()
+            return outputs
+
+        pool = _get_pipeline_pool(self._config)
+        policy = BatchPolicy(
+            size=self._config.request_batch_size,
+            wait_seconds=self._config.request_batch_wait_ms / 1000,
+            max_bytes=self._config.request_batch_max_bytes,
+        )
+
+        def submit():
+            return pool.submit(text, _run_batch, policy)
+
+        raw = (
+            await self._local_executor.submit(submit, flush=pool.flush)
+            if self._local_executor is not None
+            else await asyncio.wrap_future(submit())
+        )
+
+        # Transformers returns per-text dicts for some batched pipeline versions,
+        # while scalar calls and other versions wrap each result in a list.
+        if isinstance(raw, dict):
+            raw = [raw]
+        elif raw and isinstance(raw[0], list):
             raw = raw[0]
 
         results: List[ClassificationResult] = []
@@ -510,11 +574,14 @@ def get_backend(
     config: HFClassifierConfig,
     name: str = "",
     http_client: HTTPClient | None = None,
+    local_executor: LocalExecutor | None = None,
 ) -> ClassifierBackend:
-    """Get or create a cached backend instance from classifier config."""
+    """Cache standalone backends; injected runtime resources stay caller-owned."""
     cls = _BACKENDS.get(config.engine)
     if cls is None:
         raise ValueError(f"Unknown hf_classifier engine: '{config.engine}'. Supported: {', '.join(_BACKENDS)}")
+    if config.engine == "local" and local_executor is not None:
+        return LocalBackend(config, local_executor=local_executor)
     if http_client is not None and config.engine != "local":
         return cls(config, http_client=http_client)
     if http_client is not None:

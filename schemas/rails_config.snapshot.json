@@ -1004,11 +1004,39 @@
           "title": "Model",
           "type": "string"
         },
+        "num_instances": {
+          "default": 1,
+          "description": "Maximum independent local model/tokenizer instances in the shared pool. Each instance requires its own model memory; increase only after measuring your hardware.",
+          "minimum": 1,
+          "title": "Num Instances",
+          "type": "integer"
+        },
         "parameters": {
           "additionalProperties": true,
           "description": "Forwarded as kwargs to transformers.pipeline() (e.g. device, dtype, trust_remote_code, token, revision, aggregation_strategy).",
           "title": "Parameters",
           "type": "object"
+        },
+        "request_batch_max_bytes": {
+          "default": 4096,
+          "description": "Maximum combined UTF-8 input size in one request batch; larger requests bypass batching.",
+          "minimum": 1,
+          "title": "Request Batch Max Bytes",
+          "type": "integer"
+        },
+        "request_batch_size": {
+          "default": 1,
+          "description": "Maximum independent short requests grouped into one local HF pipeline call; 1 disables request batching.",
+          "minimum": 1,
+          "title": "Request Batch Size",
+          "type": "integer"
+        },
+        "request_batch_wait_ms": {
+          "default": 2,
+          "description": "Maximum time to wait for more requests before dispatching a partial batch.",
+          "minimum": 0,
+          "title": "Request Batch Wait Ms",
+          "type": "integer"
         },
         "task": {
           "default": "text-classification",
