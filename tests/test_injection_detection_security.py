@@ -386,3 +386,20 @@ async def test_unsupported_buffered_streaming_fails_closed(action, parallel):
 
     assert len(output) == 1
     assert json.loads(output[0])["error"]["code"] == "rail_execution_failure"
+
+
+def test_injection_detection_example_config_enables_output_flow():
+    from pathlib import Path
+    import yaml
+
+    config_path = (
+        Path(__file__).resolve().parents[1]
+        / "examples"
+        / "configs"
+        / "injection_detection"
+        / "config"
+        / "config.yml"
+    )
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    output_flows = data.get("rails", {}).get("output", {}).get("flows", [])
+    assert "injection detection" in output_flows

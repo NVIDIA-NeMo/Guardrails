@@ -12,3 +12,6 @@ rails:
         - template
         - xss
       action: reject
+  output:
+    flows:
+      - injection detection
