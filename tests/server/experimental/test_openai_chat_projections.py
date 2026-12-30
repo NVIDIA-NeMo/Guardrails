@@ -39,7 +39,7 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
     field_coverage,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
 from nemoguardrails.server.experimental.providers.openai.chat_completions.request_binding import (
     CAPABILITY_PROFILE as REQUEST_PROFILE,
 )
@@ -130,7 +130,7 @@ def test_request_binding_targets_original_provider_object_without_rewriting_byte
     payload, projection, target = _guarded_request(body)
 
     assert isinstance(target, GuardedMessageTarget)
-    assert target.message == GuardedMessage("user", "question")
+    assert (target.role, target.text) == ("user", "question")
     assert target._object is payload["messages"][0]
     assert target.allows_replacement is True
     assert projection.streams_response is False
@@ -201,7 +201,7 @@ def test_response_binding_targets_original_provider_object_without_rewriting_byt
     payload, _, target = _guarded_response(body)
 
     assert isinstance(target, GuardedMessageTarget)
-    assert target.message == GuardedMessage("assistant", "answer")
+    assert (target.role, target.text) == ("assistant", "answer")
     assert target._object is payload["choices"][0]["message"]
     assert target.allows_replacement is True
     assert body == original
@@ -225,7 +225,7 @@ def test_response_projection_accepts_absent_tool_calls(tool_calls):
 
     _, _, target = _guarded_response(_json_bytes(response))
 
-    assert target.message == GuardedMessage("assistant", "answer")
+    assert (target.role, target.text) == ("assistant", "answer")
 
 
 @pytest.mark.parametrize(

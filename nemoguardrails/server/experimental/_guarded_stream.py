@@ -19,26 +19,24 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 
-from nemoguardrails.server.experimental._buffered_kernel import (
+from nemoguardrails.server.experimental._content_checker import (
+    ContentCheckFailed,
+    StreamBufferingPolicy,
+    _ResolvedContentChecker,
+    validate_output_context,
+)
+from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
+from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
+from nemoguardrails.server.experimental._inspection import (
     InspectionStage,
     OperationBlocked,
     OperationCheckFailed,
     OperationModificationUnsupported,
     OperationProjectionFailed,
+    inspect_view,
 )
-from nemoguardrails.server.experimental._content_checker import (
-    ContentAllowed,
-    ContentBlocked,
-    ContentChecker,
-    ContentCheckFailed,
-    OutputContentCheck,
-    StreamBufferingPolicy,
-    UnsupportedContentModification,
-    validate_content_check_decision,
-)
-from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
-from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
+from nemoguardrails.server.experimental.provider.inspection import InspectionContext, InspectionView
 from nemoguardrails.server.experimental.provider.sse import (
     AmbiguousServerSentEvent,
     ServerSentEvent,
@@ -52,7 +50,6 @@ from nemoguardrails.server.experimental.provider.stream import (
     UnsupportedProviderStream,
     validate_stream_event,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 log = logging.getLogger(__name__)
 
@@ -127,6 +124,20 @@ def validate_streaming_policy(streaming_policy: StreamBufferingPolicy | None) ->
         raise UnsupportedStreamInspection("Guarded output streaming requires a buffering policy.")
     if streaming_policy.release_before_check:
         raise UnsupportedStreamInspection("Guarded streams cannot release output before checking it.")
+
+
+@dataclass(frozen=True, slots=True)
+class StreamInspection:
+    """Validate a resolved policy and its context before opening the upstream stream."""
+
+    checker: _ResolvedContentChecker
+    context: InspectionContext
+
+    def __post_init__(self) -> None:
+        policy = self.checker.policy
+        if policy.inspect_output:
+            validate_streaming_policy(policy.stream_buffering)
+            validate_output_context(policy.output_context, self.context)
 
 
 def _take_checked_events(
@@ -209,9 +220,7 @@ def _encoded_outcome(
 async def guard_provider_stream(
     source: AsyncIterator[bytes],
     *,
-    checker: ContentChecker,
-    streaming_policy: StreamBufferingPolicy | None,
-    input_message: GuardedMessage,
+    inspection: StreamInspection,
     adapter: ProviderStreamAdapter,
     render_outcome: StreamOutcomeRenderer,
     max_event_bytes: int = 1024 * 1024,
@@ -219,17 +228,6 @@ async def guard_provider_stream(
     close: StreamClose | None = None,
 ) -> AsyncIterator[bytes]:
     """Release provider SSE events only after required output checks pass.
-
-    The current execution model requires one projected user input subject as
-    context for assistant-output checks. This is a provider-neutral execution
-    invariant, not a restriction on roles in the provider's raw conversation.
-    Bindings supporting other input subjects require corresponding checker and
-    execution support.
-
-    Change this invariant only when the framework implements a capability for
-    other input roles or multiple guarded input subjects, with matching bindings,
-    checker semantics, and buffered and streaming execution tests. Adding a
-    provider or changing a profile declaration alone does not relax it.
 
     Iteration attempts bounded, shielded cleanup of ``source`` and the optional
     resource-owner ``close`` callback, including when arguments are rejected.
@@ -241,11 +239,10 @@ async def guard_provider_stream(
     """
 
     try:
-        if input_message.role != "user":
-            raise ValueError("A guarded stream requires a user input message.")
+        streaming_policy = inspection.checker.policy.stream_buffering
         if any(type(limit) is not int or limit <= 0 for limit in (max_event_bytes, max_pending_bytes)):
             raise ValueError("Stream byte limits must be positive.")
-    except ValueError:
+    except (TypeError, ValueError):
         await close_stream(source, close=close)
         raise
 
@@ -254,7 +251,6 @@ async def guard_provider_stream(
             async for chunk in source:
                 yield chunk
             return
-        validate_streaming_policy(streaming_policy)
 
         pending: list[_PendingStreamEvent] = []
         pending_bytes = 0
@@ -310,27 +306,13 @@ async def guard_provider_stream(
                 continue
             checked_events = _take_checked_events(pending, window.release_count)
             pending_bytes -= sum(len(event.raw) for event in checked_events)
-            try:
-                decision = validate_content_check_decision(
-                    await checker.check_output(OutputContentCheck(input_message, "".join(window.processing)))
-                )
-            except UnsupportedContentModification as failure:
-                outcome: StreamOutcome = OperationModificationUnsupported(InspectionStage.OUTPUT, failure)
-            except Exception as failure:
-                outcome = OperationCheckFailed(
-                    InspectionStage.OUTPUT,
-                    ContentCheckFailed("The output content check failed.", failure),
-                )
-            else:
-                if isinstance(decision, ContentAllowed):
-                    for event in checked_events:
-                        yield event.raw
-                    continue
-                if isinstance(decision, ContentBlocked):
-                    outcome = OperationBlocked(InspectionStage.OUTPUT, decision)
-                else:
-                    outcome = OperationCheckFailed(InspectionStage.OUTPUT, decision)
-            for chunk in _encoded_outcome(outcome, adapter=adapter, render_outcome=render_outcome):
+            view = InspectionView.assistant_text("".join(window.processing))
+            stopped = await inspect_view(InspectionStage.OUTPUT, inspection.checker, view, inspection.context)
+            if stopped is None:
+                for event in checked_events:
+                    yield event.raw
+                continue
+            for chunk in _encoded_outcome(stopped, adapter=adapter, render_outcome=render_outcome):
                 yield chunk
             return
 

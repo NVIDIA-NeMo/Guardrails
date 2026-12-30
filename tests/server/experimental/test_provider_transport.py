@@ -24,7 +24,7 @@ from starlette.requests import Request
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental._http_kernel import (
@@ -36,6 +36,7 @@ from nemoguardrails.server.experimental._http_kernel import (
 )
 from nemoguardrails.server.experimental._provider_transport import ProviderTransport
 from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
 from nemoguardrails.server.experimental.routers.passthrough import _passthrough_response
@@ -148,7 +149,7 @@ def buffered_request(path="/v1/chat/completions", raw_path=b"/v1/chat/completion
 @pytest.mark.parametrize("route_path", ["/v1/chat/completions", "/%76%31/chat/completions"])
 async def test_transport_connects_chat_router_to_upstream_between_inspections(streaming, blocked_stage, route_path):
     checker = StaticChecker(
-        ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)),
+        InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)),
         input_decision=ContentBlocked("blocked") if blocked_stage == "input" else ContentAllowed(),
         output_decisions=[ContentBlocked("blocked")] if blocked_stage == "output" else [],
     )
@@ -163,7 +164,7 @@ async def test_transport_connects_chat_router_to_upstream_between_inspections(st
 
     async def upstream(request):
         assert [kind for kind, _ in checker.calls] == ["input"]
-        assert checker.calls[0][1].message.content == "question"
+        assert checker.calls[0][1].text == "question"
         assert str(request.url) == "https://provider.test/v1/chat/completions"
         assert request.content == body
         upstream_requests.append(request)
@@ -193,7 +194,7 @@ async def test_transport_connects_chat_router_to_upstream_between_inspections(st
     else:
         assert len(upstream_requests) == 1
         assert [kind for kind, _ in checker.calls] == ["input", "output"]
-        assert checker.calls[1][1].output_content == "answer"
+        assert checker.calls[1][1].text == "answer"
         assert source.closed
 
     if blocked_stage is None:
@@ -237,7 +238,7 @@ async def test_transport_normalizes_response_header_names_without_merging_values
             stream=source,
         )
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
         transport = ProviderTransport(UpstreamSettings("https://provider.test"), upstream_client)
         app = FastAPI()
@@ -279,7 +280,7 @@ async def test_transport_keeps_first_sse_event_uncompressed_with_gzip_middleware
 
         return httpx.Response(200, headers=((content_type_name, b"text/event-stream"),), stream=source)
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
         transport = ProviderTransport(UpstreamSettings("https://provider.test"), upstream_client)
         app = FastAPI()
@@ -331,7 +332,7 @@ async def test_transport_maps_passthrough_response_overflow_to_native_error(size
 
         return httpx.Response(200, headers={"content-type": "application/json"}, stream=source)
 
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)))
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
         transport = ProviderTransport(
             UpstreamSettings("https://provider.test"), upstream_client, max_response_body_bytes=1024

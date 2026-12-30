@@ -23,6 +23,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
 from nemoguardrails.server.experimental.provider.stream import UnsupportedProviderStream
 from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
@@ -164,7 +165,7 @@ def test_populated_transformations_preserve_stream_integrity(endpoint, failure):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", [RESPONSES_ENDPOINT, LITELLM_RESPONSES_ENDPOINT])
 async def test_populated_transformations_cannot_hide_changed_snapshot(endpoint, httpx_mock):
-    from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
+    from nemoguardrails.server.experimental._content_checker import InspectionPolicy, StreamBufferingPolicy
     from tests.server.experimental.checkers import StaticChecker
     from tests.server.experimental.responses_proxy import responses_proxy
 
@@ -182,7 +183,7 @@ async def test_populated_transformations_cannot_hide_changed_snapshot(endpoint, 
     httpx_mock.add_response(
         url="https://api.openai.com/v1/responses", headers={"content-type": "text/event-stream"}, content=wire
     )
-    checker = StaticChecker(ContentInspectionPolicy(True, True, StreamBufferingPolicy(100, 0)))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(100, 0)))
     async with responses_proxy("test-key", checker, [], endpoint=endpoint) as client:
         response = await client.post("/v1/responses", json={"input": "question", "store": False, "stream": True})
     assert "unsupported_" in response.text

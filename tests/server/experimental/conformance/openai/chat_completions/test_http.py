@@ -22,11 +22,11 @@ policy restrictions are explicit, independent of generated guard schemas.
 import pytest
 from jsonschema import Draft202012Validator
 
-from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy
+from nemoguardrails.server.experimental._content_checker import InspectionPolicy
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
 from nemoguardrails.server.experimental.provider.projection_policy import field_coverage, field_policy
 from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from tests.server.experimental.checkers import StaticChecker
+from tests.server.experimental.checkers import StaticChecker, enabled_checks
 from tests.server.experimental.conformance.openai.chat_completions.http_support import (
     assert_native_error,
     assert_output_error,
@@ -215,7 +215,7 @@ async def test_unknown_request_content_is_not_a_way_to_disable_the_guard_boundar
     payload = chat_request()
     target = payload if location == "root" else payload["messages"][0]
     target["future_content"] = "unreviewed text"
-    checker = StaticChecker(ContentInspectionPolicy(inspect_input, inspect_output))
+    checker = StaticChecker(InspectionPolicy(enabled_checks(inspect_input, inspect_output)))
     async with proxy(checker, b"must not be requested") as (client, requests, _):
         response = await client.post("/v1/chat/completions", json=payload)
     assert_native_error(response, 422, "unsupported_chat_completions_shape")

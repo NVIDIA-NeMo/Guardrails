@@ -30,17 +30,18 @@ from jsonschema import Draft202012Validator
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.sse import iter_sse_events
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_request_jsons
-from tests.server.experimental.checkers import StaticChecker
+from tests.server.experimental.checkers import StaticChecker, enabled_checks
 from tests.server.experimental.conformance.openai.litellm.support import response_validator
 from tests.server.experimental.responses_proxy import responses_proxy
 
@@ -227,8 +228,9 @@ async def test_gateway_route_preserves_policy_and_wire(
 
     for inspect_input, inspect_output, window in product([False, True], [False, True], [1, 100] if stream else [100]):
         checker = StaticChecker(
-            ContentInspectionPolicy(
-                inspect_input, inspect_output, StreamBufferingPolicy(window, 0) if inspect_output else None
+            InspectionPolicy(
+                enabled_checks(inspect_input, inspect_output),
+                StreamBufferingPolicy(window, 0) if inspect_output else None,
             )
         )
         response = await exchange(checker)
@@ -243,7 +245,7 @@ async def test_gateway_route_preserves_policy_and_wire(
     # A large window reaches terminal metadata before checking this short answer.
     for window in [1, 100] if stream else [100]:
         checker = StaticChecker(
-            ContentInspectionPolicy(True, True, StreamBufferingPolicy(window, 0)),
+            InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(window, 0)),
             output_decisions=[ContentBlocked("recorded test block")],
         )
         response = await exchange(checker)
@@ -261,7 +263,7 @@ async def test_gateway_route_preserves_policy_and_wire(
     if stream:
         assert len(deltas) > 1, "Refresh must retain a multi-delta sample for later-window blocking"
         checker = StaticChecker(
-            ContentInspectionPolicy(True, True, StreamBufferingPolicy(1, 0)),
+            InspectionPolicy(TEXT_CHECKS, StreamBufferingPolicy(1, 0)),
             output_decisions=[ContentAllowed(), ContentBlocked("later block")],
         )
         response = await exchange(checker)
@@ -273,7 +275,7 @@ async def test_gateway_route_preserves_policy_and_wire(
 
     # Input blocking must not consume the stored upstream interaction.
     vcr.rewind()
-    checker = StaticChecker(ContentInspectionPolicy(True, True), input_decision=ContentBlocked("input block"))
+    checker = StaticChecker(InspectionPolicy(TEXT_CHECKS), input_decision=ContentBlocked("input block"))
     dispatches = []
     async with responses_proxy(
         nvidia_inference_key, checker, dispatches, endpoint=endpoint, base_url=BASE_URL

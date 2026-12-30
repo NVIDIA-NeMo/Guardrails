@@ -143,7 +143,7 @@ def test_export_rejects_a_binding_that_inspects_an_opaque_field(example_endpoint
     Request.guarded_text_location = GuardedTextLocation("user", (), "audit", allows_replacement=False)
     endpoint = replace(example_endpoint, guarded_request_model=Request)
     payload = {"prompt": "user content", "audit": "opaque label"}
-    assert Request.validate_payload(payload).locate_guarded_message(payload).message.content == "opaque label"
+    assert Request.validate_payload(payload).locate_guarded_message(payload).text == "opaque label"
     with pytest.raises(ValueError, match="text binding differs from field policy"):
         export_guard_contract(endpoint)
 
@@ -475,11 +475,11 @@ def test_endpoint_requires_text_and_response_mode_bindings(example_endpoint):
     class UnlocatedResponse(GuardedPayloadModel):
         projection_contract = response.projection_contract
 
-    with pytest.raises(ValueError, match="request projection must declare its guarded text location"):
+    with pytest.raises(ValueError, match="request projection must declare its inspection binding"):
         replace(example_endpoint, guarded_request_model=UnlocatedRequest)
     with pytest.raises(ValueError, match="provider response mode"):
         replace(example_endpoint, guarded_request_model=ModelessRequest)
-    with pytest.raises(ValueError, match="response projection must declare its guarded text location"):
+    with pytest.raises(ValueError, match="response projection must declare its inspection binding"):
         replace(example_endpoint, guarded_response_model=UnlocatedResponse)
 
 
@@ -510,3 +510,26 @@ def test_export_rejects_custom_selector_validation(example_endpoint, kind):
     message = "selector validators" if kind == "field" else "response-mode validation"
     with pytest.raises(ValueError, match=message):
         export_guard_contract(replace(example_endpoint, guarded_request_model=Request))
+
+
+@pytest.mark.parametrize("direction", ["request", "response"])
+def test_custom_projection_cannot_inherit_text_capabilities(example_endpoint, direction):
+    base = getattr(example_endpoint, f"guarded_{direction}_model")
+    model = type("CustomProjection", (base,), {f"project_{direction}": lambda self, payload: None})
+    with pytest.raises(ValueError, match="inspection_capabilities"):
+        replace(example_endpoint, **{f"guarded_{direction}_model": model})
+
+
+def test_export_rejects_custom_response_without_output_support(example_endpoint):
+    from nemoguardrails.server.experimental.provider.inspection import CheckKind, ContentInspectionNotApplicable
+
+    class MetadataOnly(example_endpoint.guarded_response_model):
+        inspection_capabilities = frozenset()
+
+        def project_response(self, payload):
+            return ContentInspectionNotApplicable()
+
+    endpoint = replace(example_endpoint, guarded_response_model=MetadataOnly)
+    assert endpoint.inspection_capabilities == frozenset({CheckKind.INPUT_TEXT})
+    with pytest.raises(ValueError, match="Structured inspection"):
+        export_guard_contract(endpoint)

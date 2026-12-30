@@ -17,39 +17,37 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from enum import Enum
-from typing import Generic, Literal, TypeVar
+from typing import Generic, TypeVar
 
 from nemoguardrails.server.experimental._content_checker import (
-    ContentAllowed,
-    ContentBlocked,
-    ContentChecker,
-    ContentCheckFailed,
-    InputContentCheck,
-    OutputContentCheck,
-    UnsupportedContentModification,
+    ContentCheckerConfigurationUnsupported,
+    UnsupportedContentCheckerConfiguration,
     _ResolvedContentChecker,
-    validate_content_check_decision,
-    validate_content_checker,
+    validate_output_context,
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
-    ContentInspectionNotApplicable,
-    GuardedMessageProjection,
     UnsupportedGuardedPayload,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from nemoguardrails.server.experimental._inspection import (
+    InspectionStage,
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
+    inspect_view,
+)
+from nemoguardrails.server.experimental.provider.inspection import (
+    INPUT_CHECKS,
+    OUTPUT_CHECKS,
+    ContentInspectionNotApplicable,
+    InspectionContext,
+    InspectionView,
+    RequestInspection,
+)
 
 RequestT = TypeVar("RequestT")
 ResponseT = TypeVar("ResponseT")
-PayloadT = TypeVar("PayloadT")
-
-
-class InspectionStage(str, Enum):
-    """Identify whether an operation stopped during input or output checking."""
-
-    INPUT = "input"
-    OUTPUT = "output"
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,104 +58,17 @@ class OperationCompleted(Generic[ResponseT]):
 
 
 @dataclass(frozen=True, slots=True)
-class OperationBlocked:
-    """Stop an operation when a content check blocks it."""
-
-    stage: InspectionStage
-    decision: ContentBlocked
-
-
-@dataclass(frozen=True, slots=True)
-class OperationCheckFailed:
-    """Stop an operation when one required check cannot decide."""
-
-    stage: InspectionStage
-    failure: ContentCheckFailed
-
-
-@dataclass(frozen=True, slots=True)
-class OperationModificationUnsupported:
-    """Stop an operation when a checker requests unsupported replacement."""
-
-    stage: InspectionStage
-    failure: UnsupportedContentModification
-
-
-@dataclass(frozen=True, slots=True)
-class OperationProjectionFailed:
-    """Stop an operation when a provider payload cannot be inspected safely."""
-
-    stage: InspectionStage
-    failure: UnsupportedGuardedPayload
-
-
-@dataclass(frozen=True, slots=True)
 class PreparedOperationInput(Generic[RequestT]):
     """Carry one projected and inspected input into its response mode."""
 
     request: RequestT
-    input_message: GuardedMessage
     resolved: _ResolvedContentChecker
-
-
-def _project_message(
-    projection: GuardedMessageProjection[PayloadT],
-    payload: PayloadT,
-    expected_role: Literal["user", "assistant"],
-) -> GuardedMessage | ContentInspectionNotApplicable:
-    """Project and validate one result for content checking."""
-
-    message = projection(payload)
-    if isinstance(message, ContentInspectionNotApplicable):
-        return message
-    if not isinstance(message, GuardedMessage):
-        raise TypeError("A guarded operation projection must return GuardedMessage or ContentInspectionNotApplicable.")
-    if message.role != expected_role:
-        raise ValueError(f"A guarded operation {expected_role} projection returned role {message.role!r}.")
-    return message
-
-
-def _stopped_operation(
-    stage: InspectionStage,
-    decision: object,
-) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | None:
-    """Convert a checker decision into an operation outcome."""
-
-    try:
-        validated = validate_content_check_decision(decision)
-    except UnsupportedContentModification as failure:
-        return OperationModificationUnsupported(stage, failure)
-    except Exception as failure:
-        return OperationCheckFailed(
-            stage,
-            ContentCheckFailed("The content checker returned an unsupported decision.", failure),
-        )
-    if isinstance(validated, ContentAllowed):
-        return None
-    if isinstance(validated, ContentBlocked):
-        return OperationBlocked(stage, validated)
-    return OperationCheckFailed(stage, validated)
-
-
-async def _run_check(
-    stage: InspectionStage,
-    check: Callable[[], Awaitable[object]],
-) -> OperationBlocked | OperationCheckFailed | OperationModificationUnsupported | None:
-    """Run one checker call and convert errors into failure outcomes."""
-
-    try:
-        decision = await check()
-    except Exception as failure:
-        return OperationCheckFailed(
-            stage,
-            ContentCheckFailed(f"The {stage.value} content check failed.", failure),
-        )
-    return _stopped_operation(stage, decision)
+    output_context: InspectionContext
 
 
 async def prepare_operation_input(
     operation: BufferedGuardedOperation[RequestT, ResponseT],
-    checker: ContentChecker | _ResolvedContentChecker,
+    checker: _ResolvedContentChecker,
     request: RequestT,
 ) -> (
     PreparedOperationInput[RequestT]
@@ -165,28 +76,38 @@ async def prepare_operation_input(
     | OperationCheckFailed
     | OperationModificationUnsupported
     | OperationProjectionFailed
+    | ContentCheckerConfigurationUnsupported
 ):
     """Project and inspect one operation input exactly once."""
 
-    validated = checker if isinstance(checker, _ResolvedContentChecker) else validate_content_checker(checker)
-    validated_checker = validated.checker
-    policy = validated.policy
+    policy = checker.policy
+    missing = policy.checks - operation.capabilities
+    if missing:
+        return ContentCheckerConfigurationUnsupported(
+            UnsupportedContentCheckerConfiguration(
+                f"The operation cannot project configured checks: {sorted(kind.value for kind in missing)}."
+            )
+        )
     try:
-        input_message = _project_message(operation.input_projection, request, "user")
+        projected = operation.input_projection(request)
     except UnsupportedGuardedPayload as failure:
         return OperationProjectionFailed(InspectionStage.INPUT, failure)
-    if isinstance(input_message, ContentInspectionNotApplicable):
-        raise TypeError("A guarded operation input projection cannot be inapplicable.")
+    if not isinstance(projected, RequestInspection):
+        raise TypeError("A request projection must return RequestInspection.")
+    if any(subject.kind not in INPUT_CHECKS for subject in projected.input_view.subjects):
+        raise ValueError("A request projection must select input subjects.")
+
+    try:
+        validate_output_context(policy.output_context, projected.output_context)
+    except UnsupportedContentCheckerConfiguration as failure:
+        return ContentCheckerConfigurationUnsupported(failure)
 
     if policy.inspect_input:
-        stopped = await _run_check(
-            InspectionStage.INPUT,
-            lambda: validated_checker.check_input(InputContentCheck(input_message)),
-        )
+        stopped = await inspect_view(InspectionStage.INPUT, checker, projected.input_view)
         if stopped is not None:
             return stopped
 
-    return PreparedOperationInput(request, input_message, validated)
+    return PreparedOperationInput(request, checker, projected.output_context)
 
 
 async def execute_prepared_buffered_operation(
@@ -206,17 +127,16 @@ async def execute_prepared_buffered_operation(
 
     if prepared.resolved.policy.inspect_output:
         try:
-            output_message = _project_message(operation.output_projection, response, "assistant")
+            output_view = operation.output_projection(response)
         except UnsupportedGuardedPayload as failure:
             return OperationProjectionFailed(InspectionStage.OUTPUT, failure)
-        if isinstance(output_message, ContentInspectionNotApplicable):
+        if isinstance(output_view, ContentInspectionNotApplicable):
             return OperationCompleted(response)
-        stopped = await _run_check(
-            InspectionStage.OUTPUT,
-            lambda: prepared.resolved.checker.check_output(
-                OutputContentCheck(prepared.input_message, output_message.content)
-            ),
-        )
+        if not isinstance(output_view, InspectionView):
+            raise TypeError("A response projection must return InspectionView or ContentInspectionNotApplicable.")
+        if any(subject.kind not in OUTPUT_CHECKS for subject in output_view.subjects):
+            raise ValueError("A response projection must select output subjects.")
+        stopped = await inspect_view(InspectionStage.OUTPUT, prepared.resolved, output_view, prepared.output_context)
         if stopped is not None:
             return stopped
 
@@ -225,7 +145,7 @@ async def execute_prepared_buffered_operation(
 
 async def execute_buffered_operation(
     operation: BufferedGuardedOperation[RequestT, ResponseT],
-    checker: ContentChecker | _ResolvedContentChecker,
+    checker: _ResolvedContentChecker,
     request: RequestT,
     dispatch: Callable[[RequestT], Awaitable[ResponseT]],
 ) -> (
@@ -234,6 +154,7 @@ async def execute_buffered_operation(
     | OperationCheckFailed
     | OperationModificationUnsupported
     | OperationProjectionFailed
+    | ContentCheckerConfigurationUnsupported
 ):
     """Execute one buffered operation with exactly one statically bound checker."""
 

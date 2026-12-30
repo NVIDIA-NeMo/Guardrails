@@ -28,12 +28,13 @@ from pydantic import ValidationError
 
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
-    ContentInspectionPolicy,
+    InspectionPolicy,
     StreamBufferingPolicy,
 )
 from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
 from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
 from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.projection_policy import (
     EXTENSION,
     export_payload_schema,
@@ -335,20 +336,16 @@ class Checker:
     """Observe the selected subjects without calling guardrail services."""
 
     def __init__(self, inspect=True):
-        self.inspect = inspect
+        self.enabled = inspect
         self.calls = []
 
     def inspection_policy(self):
-        return ContentInspectionPolicy(
-            self.inspect, self.inspect, StreamBufferingPolicy(1, 0) if self.inspect else None
+        return InspectionPolicy(
+            TEXT_CHECKS if self.enabled else frozenset(), StreamBufferingPolicy(1, 0) if self.enabled else None
         )
 
-    async def check_input(self, check):
-        self.calls.append(("input", check.message.content))
-        return ContentAllowed()
-
-    async def check_output(self, check):
-        self.calls.append(("output", check.output_content))
+    async def inspect(self, check):
+        self.calls.append((check.kind.value, check.text))
         return ContentAllowed()
 
 

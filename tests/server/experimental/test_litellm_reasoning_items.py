@@ -56,7 +56,7 @@ def test_reviewed_reasoning_preserves_payload_and_assistant_text(stream, items):
     if stream:
         assert parsed.choices[0].delta.content == "answer"
     else:
-        assert parsed.locate_guarded_message(payload).message.content == "answer"
+        assert parsed.locate_guarded_message(payload).text == "answer"
     validator_for(stream).validate(payload)
     assert payload == original
 

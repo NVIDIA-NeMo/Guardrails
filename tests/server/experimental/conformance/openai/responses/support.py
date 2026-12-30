@@ -20,12 +20,12 @@ import httpx
 import pytest
 import yaml
 
-from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
+from nemoguardrails.server.experimental._content_checker import InspectionPolicy, StreamBufferingPolicy
 from nemoguardrails.server.experimental.provider.sse import iter_sse_events
 from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
 from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.recorded.cassette import cassette_with_rehydrated_bodies
-from tests.server.experimental.checkers import StaticChecker
+from tests.server.experimental.checkers import StaticChecker, enabled_checks
 from tests.server.experimental.responses_proxy import responses_proxy
 
 ROOT = Path(__file__).resolve().parents[6]
@@ -84,8 +84,8 @@ async def injected_response(request, body, *, endpoint=RESPONSES_ENDPOINT, inspe
         )
 
     checker = StaticChecker(
-        ContentInspectionPolicy(
-            inspect_input, inspect_output, StreamBufferingPolicy(100, 0) if inspect_output else None
+        InspectionPolicy(
+            enabled_checks(inspect_input, inspect_output), StreamBufferingPolicy(100, 0) if inspect_output else None
         )
     )
     dispatches = []

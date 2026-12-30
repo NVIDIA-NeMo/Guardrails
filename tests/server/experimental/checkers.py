@@ -21,8 +21,20 @@ verdict. Capture the full check objects so tests can inspect text and context.
 
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
-    InputContentCheck,
+    InspectionPolicy,
+    OutputContextRequirement,
+    _ResolvedContentChecker,
 )
+from nemoguardrails.server.experimental.provider.inspection import CheckKind
+
+
+def resolved_stream_checker(checker, buffering):
+    policy = InspectionPolicy(
+        frozenset({CheckKind.OUTPUT_TEXT}) if buffering else frozenset(),
+        buffering,
+        OutputContextRequirement.USER_TEXT if buffering else OutputContextRequirement.NONE,
+    )
+    return _ResolvedContentChecker(policy, checker.inspect)
 
 
 class StaticChecker:
@@ -43,18 +55,21 @@ class StaticChecker:
         self.policy_reads += 1
         return self.policy
 
-    async def check_input(self, check):
-        self.calls.append(("input", check))
-        return self.input_decision
-
-    async def check_output(self, check):
-        self.calls.append(("output", check))
+    async def inspect(self, check):
+        self.calls.append((check.kind.value, check))
+        if check.kind == CheckKind.INPUT_TEXT:
+            return self.input_decision
         return self.output_decisions.pop(0) if self.output_decisions else ContentAllowed()
 
     @property
     def text_calls(self):
         """Expose text observations without assuming nonoverlapping windows."""
-        return [
-            (kind, check.message.content if isinstance(check, InputContentCheck) else check.output_content)
-            for kind, check in self.calls
-        ]
+        return [(kind, check.text) for kind, check in self.calls]
+
+
+def enabled_checks(inspect_input, inspect_output):
+    return frozenset(
+        kind
+        for kind, enabled in ((CheckKind.INPUT_TEXT, inspect_input), (CheckKind.OUTPUT_TEXT, inspect_output))
+        if enabled
+    )

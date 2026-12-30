@@ -23,21 +23,14 @@ import pytest_asyncio
 from fastapi import FastAPI
 from starlette.requests import Request
 
-from nemoguardrails.server.experimental._buffered_kernel import (
-    OperationBlocked,
-    OperationCheckFailed,
-    OperationModificationUnsupported,
-    OperationProjectionFailed,
-)
 from nemoguardrails.server.experimental._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
-    ContentInspectionPolicy,
+    InspectionPolicy,
 )
 from nemoguardrails.server.experimental._guarded_operation import (
     BufferedGuardedOperation,
-    ContentInspectionNotApplicable,
     UnsupportedGuardedPayload,
 )
 from nemoguardrails.server.experimental._http_kernel import (
@@ -56,7 +49,19 @@ from nemoguardrails.server.experimental._http_kernel import (
     _request_path,
     create_http_proxy_router,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from nemoguardrails.server.experimental._inspection import (
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
+)
+from nemoguardrails.server.experimental.provider.inspection import (
+    TEXT_CHECKS,
+    CheckKind,
+    ContentInspectionNotApplicable,
+    InspectionView,
+    RequestInspection,
+)
 
 
 @pytest.mark.parametrize(
@@ -89,25 +94,21 @@ class StaticChecker:
 
     def inspection_policy(self):
         self.policy_reads += 1
-        return ContentInspectionPolicy(True, True)
+        return InspectionPolicy(TEXT_CHECKS)
 
-    async def check_input(self, check):
-        self.calls.append(("input", check))
-        return self.input_decision
-
-    async def check_output(self, check):
-        self.calls.append(("output", check))
-        return self.output_decision
+    async def inspect(self, check):
+        self.calls.append((check.kind.value, check))
+        return self.input_decision if check.kind == CheckKind.INPUT_TEXT else self.output_decision
 
 
 def project_request(request):
     payload = json.loads(request.body)
-    return GuardedMessage("user", payload["input"])
+    return RequestInspection.user_text(payload["input"])
 
 
 def project_response(response):
     payload = json.loads(response.body)
-    return GuardedMessage("assistant", payload["output"])
+    return InspectionView.assistant_text(payload["output"])
 
 
 def projection_raising(failure):
@@ -153,6 +154,7 @@ def guarded_operation():
             name="test.generate",
             input_projection=project_request,
             output_projection=project_response,
+            capabilities=TEXT_CHECKS,
         ),
     )
 
@@ -215,8 +217,8 @@ async def test_guarded_route_checks_content_and_preserves_provider_response(prox
     assert dispatched[0].body == body
     assert (b"x-provider-option", b"opaque") in dispatched[0].headers
     assert [call[0] for call in checker.calls] == ["input", "output"]
-    assert checker.calls[0][1].message.content == "question"
-    assert checker.calls[1][1].output_content == "answer"
+    assert checker.calls[0][1].text == "question"
+    assert checker.calls[1][1].text == "answer"
 
 
 @pytest.mark.asyncio
@@ -462,10 +464,10 @@ class PolicyChecker(StaticChecker):
 @pytest.mark.parametrize(
     ("policy", "path", "expected"),
     [
-        (ContentInspectionPolicy(True, True), "/v1/generate", [b"identity"]),
-        (ContentInspectionPolicy(True, False), "/v1/generate", [b"gzip, br"]),
-        (ContentInspectionPolicy(False, False), "/v1/generate", [b"gzip, br"]),
-        (ContentInspectionPolicy(True, True), "/v1/provider-owned", [b"gzip, br"]),
+        (InspectionPolicy(TEXT_CHECKS), "/v1/generate", [b"identity"]),
+        (InspectionPolicy(frozenset({CheckKind.INPUT_TEXT})), "/v1/generate", [b"gzip, br"]),
+        (InspectionPolicy(frozenset()), "/v1/generate", [b"gzip, br"]),
+        (InspectionPolicy(TEXT_CHECKS), "/v1/provider-owned", [b"gzip, br"]),
     ],
 )
 async def test_identity_encoding_is_requested_only_for_inspected_output(guarded_operation, policy, path, expected):
@@ -526,6 +528,7 @@ def test_duplicate_guarded_route_is_rejected(guarded_operation):
             name="test.duplicate",
             input_projection=project_request,
             output_projection=project_response,
+            capabilities=TEXT_CHECKS,
         ),
     )
 
@@ -547,6 +550,7 @@ def test_overlapping_guarded_routes_are_rejected(guarded_operation):
             name="test.parameterized",
             input_projection=project_request,
             output_projection=project_response,
+            capabilities=TEXT_CHECKS,
         ),
     )
 
@@ -579,7 +583,8 @@ def test_guarded_route_intersections_are_rejected_in_both_orders(left, right, wi
     assert GuardedOperationPath(right).matches(witness)
     operations = [
         GuardedHttpOperation(
-            GuardedOperationPath(path), BufferedGuardedOperation(name, project_request, project_response)
+            GuardedOperationPath(path),
+            BufferedGuardedOperation(name, project_request, project_response, capabilities=TEXT_CHECKS),
         )
         for name, path in [("left", left), ("right", right)]
     ]
@@ -611,7 +616,8 @@ def test_guarded_route_intersections_are_rejected_in_both_orders(left, right, wi
 def test_disjoint_guarded_route_segments_remain_accepted(left, right, reverse):
     operations = [
         GuardedHttpOperation(
-            GuardedOperationPath(path), BufferedGuardedOperation(name, project_request, project_response)
+            GuardedOperationPath(path),
+            BufferedGuardedOperation(name, project_request, project_response, capabilities=TEXT_CHECKS),
         )
         for name, path in [("left", left), ("right", right)]
     ]
@@ -632,7 +638,7 @@ def test_overlapping_guarded_routes_with_different_methods_remain_accepted():
     operations = [
         GuardedHttpOperation(
             GuardedOperationPath(path, frozenset({method})),
-            BufferedGuardedOperation(name, project_request, project_response),
+            BufferedGuardedOperation(name, project_request, project_response, capabilities=TEXT_CHECKS),
         )
         for name, path, method in [("left", "/v1/{name}/generate", "POST"), ("right", "/v1/models/{action}", "GET")]
     ]
@@ -666,7 +672,9 @@ def test_custom_converter_routes_are_checked_without_example_values(monkeypatch,
     operations = [
         GuardedHttpOperation(
             GuardedOperationPath(path),
-            BufferedGuardedOperation(f"test.custom{index}", project_request, project_response),
+            BufferedGuardedOperation(
+                f"test.custom{index}", project_request, project_response, capabilities=TEXT_CHECKS
+            ),
         )
         for index, path in enumerate(paths)
     ]
@@ -723,6 +731,7 @@ async def test_projection_failure_is_rendered_without_dispatch():
             name="test.projected",
             input_projection=projection_raising(UnsupportedGuardedPayload("unsupported")),
             output_projection=project_response,
+            capabilities=TEXT_CHECKS,
         ),
     )
 
@@ -763,6 +772,7 @@ async def test_inapplicable_output_inspection_preserves_provider_error():
             name="test.provider_error",
             input_projection=project_request,
             output_projection=lambda _response: ContentInspectionNotApplicable(),
+            capabilities=TEXT_CHECKS,
         ),
     )
 
@@ -1094,7 +1104,10 @@ async def test_parameterized_guarded_routes_reject_dot_segments(guarded_operatio
     parameterized = GuardedHttpOperation(
         operation_path=GuardedOperationPath("/v1/models/{model}/generate", frozenset({"POST", "PUT"})),
         operation=BufferedGuardedOperation(
-            name="models.generate", input_projection=project, output_projection=project_response
+            name="models.generate",
+            input_projection=project,
+            output_projection=project_response,
+            capabilities=TEXT_CHECKS,
         ),
     )
 
@@ -1138,7 +1151,10 @@ async def test_parameterized_guarded_routes_preserve_canonical_model_paths(model
     declaration = GuardedHttpOperation(
         operation_path=GuardedOperationPath("/v1/models/{model}/generate"),
         operation=BufferedGuardedOperation(
-            name="models.generate", input_projection=project_request, output_projection=project_response
+            name="models.generate",
+            input_projection=project_request,
+            output_projection=project_response,
+            capabilities=TEXT_CHECKS,
         ),
     )
 
@@ -1429,7 +1445,7 @@ def test_disjoint_typed_and_static_guarded_routes_can_coexist(guarded_operation)
 
     parameterized = GuardedHttpOperation(
         GuardedOperationPath("/v1/{key:int}"),
-        BufferedGuardedOperation("test.integer", project_request, project_response),
+        BufferedGuardedOperation("test.integer", project_request, project_response, capabilities=TEXT_CHECKS),
     )
     router = create_http_proxy_router(
         operations=[parameterized, guarded_operation],

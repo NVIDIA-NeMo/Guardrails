@@ -22,7 +22,6 @@ import pytest
 from starlette.requests import ClientDisconnect
 
 from nemoguardrails.server.experimental import _stream_cleanup
-from nemoguardrails.server.experimental._buffered_kernel import OperationProjectionFailed
 from nemoguardrails.server.experimental._content_checker import ContentAllowed, StreamBufferingPolicy
 from nemoguardrails.server.experimental._guarded_stream import (
     StreamInspectionUnsupported,
@@ -34,10 +33,16 @@ from nemoguardrails.server.experimental._http_kernel import (
     BufferedHttpResponse,
     HttpDispatchFailed,
 )
+from nemoguardrails.server.experimental._inspection import OperationProjectionFailed
 from nemoguardrails.server.experimental._streaming_http import (
     StreamingHttpResponse,
     _ClosingStreamingResponse,
     execute_streaming_http,
+)
+from nemoguardrails.server.experimental.provider.inspection import (
+    CheckKind,
+    InspectionContext,
+    InspectionMessage,
 )
 from nemoguardrails.server.experimental.provider.sse import ServerSentEvent, iter_sse_events
 from nemoguardrails.server.experimental.provider.stream import (
@@ -48,10 +53,10 @@ from nemoguardrails.server.experimental.provider.stream import (
     StreamProjectionContract,
     StreamShapeCoverage,
 )
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_classifier import STREAM_CLASSIFIER
 from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_hooks import ChatCompletionsStreamHooks
 from nemoguardrails.server.experimental.providers.openai.errors import render_openai_error
+from tests.server.experimental.checkers import resolved_stream_checker
 
 CONTRACT = StreamProjectionContract(
     projection_id="test.stream",
@@ -67,7 +72,7 @@ class Checker:
     def __init__(self):
         self.calls = []
 
-    async def check_output(self, check):
+    async def inspect(self, check):
         self.calls.append(check)
         return ContentAllowed()
 
@@ -156,9 +161,8 @@ async def execute(dispatch, *, policy=StreamBufferingPolicy(1, 0), checker=None,
     return await execute_streaming_http(
         REQUEST,
         dispatch=dispatch,
-        checker=checker or Checker(),
-        streaming_policy=policy,
-        input_message=GuardedMessage("user", "question"),
+        checker=resolved_stream_checker(checker or Checker(), policy),
+        context=InspectionContext((InspectionMessage("user", "question"),)),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
         max_event_bytes=limits.get("max_event_bytes", 1024),
@@ -188,7 +192,7 @@ async def test_inspected_stream_preserves_events_and_removes_stale_content_lengt
     assert await response_body(response) == stream
     assert (b"x-provider-id", b"stream-id") in response.raw_headers
     assert all(name.lower() != b"content-length" for name, _ in response.raw_headers)
-    assert checker.calls[0].output_content == "answer"
+    assert checker.calls[0].text == "answer"
     assert source.closed is True
 
 
@@ -210,7 +214,7 @@ async def test_inspected_stream_accepts_identity_or_empty_content_encoding(encod
 
     assert response.status_code == 200
     assert await response_body(response) == stream
-    assert checker.calls[0].output_content == "answer"
+    assert checker.calls[0].text == "answer"
 
 
 @pytest.mark.asyncio
@@ -605,13 +609,12 @@ async def test_assistant_input_message_is_rejected_before_dispatch():
     async def dispatch(_request):
         raise AssertionError("dispatch must not run")
 
-    with pytest.raises(ValueError, match="user input message"):
+    with pytest.raises(ValueError, match="user text context"):
         await execute_streaming_http(
             REQUEST,
             dispatch=dispatch,
-            checker=Checker(),
-            streaming_policy=StreamBufferingPolicy(1, 0),
-            input_message=GuardedMessage("assistant", "answer"),
+            checker=resolved_stream_checker(Checker(), StreamBufferingPolicy(1, 0)),
+            context=InspectionContext((InspectionMessage("assistant", "question"),)),
             adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
             render_outcome=render_outcome,
             max_event_bytes=1024,
@@ -711,9 +714,8 @@ async def openai_response(source, checker, policy=StreamBufferingPolicy(2, 0)):
     return await execute_streaming_http(
         REQUEST,
         dispatch=dispatch,
-        checker=checker,
-        streaming_policy=policy,
-        input_message=GuardedMessage("user", "question"),
+        checker=resolved_stream_checker(checker, policy),
+        context=InspectionContext((InspectionMessage("user", "question"),)),
         adapter=ClassifiedStreamAdapter(STREAM_CLASSIFIER, ChatCompletionsStreamHooks()),
         render_outcome=render_openai_error,
         max_event_bytes=1024,
@@ -739,7 +741,7 @@ async def test_openai_classifier_receives_correct_blocks_and_preserves_bom_and_m
     response = await openai_response(source, checker)
 
     assert await response_body(response) == raw
-    assert [call.output_content for call in checker.calls] == ["one two"]
+    assert [call.text for call in checker.calls] == ["one two"]
 
 
 @pytest.mark.asyncio
@@ -767,7 +769,7 @@ async def test_openai_comment_tail_is_dropped_after_approved_complete_block():
     response = await openai_response(source, checker)
 
     assert await response_body(response) == block
-    assert [call.output_content for call in checker.calls] == ["answer"]
+    assert [call.text for call in checker.calls] == ["answer"]
 
 
 @pytest.mark.asyncio
@@ -853,9 +855,8 @@ async def test_identity_encoding_is_requested_only_for_inspected_streams(policy,
     response = await execute_streaming_http(
         request,
         dispatch=dispatch,
-        checker=Checker(),
-        streaming_policy=policy,
-        input_message=GuardedMessage("user", "question"),
+        checker=resolved_stream_checker(Checker(), policy),
+        context=InspectionContext((InspectionMessage("user", "question"),)),
         adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
         render_outcome=render_outcome,
         max_event_bytes=1024,
@@ -918,11 +919,11 @@ async def test_disconnect_closes_resource_independently_of_generator_finally(pol
         resource_closed = True
 
     class WaitingChecker(Checker):
-        async def check_output(self, check):
+        async def inspect(self, check):
             if cancel_at == "checker":
                 started.set()
                 await anyio.sleep_forever()
-            return await super().check_output(check)
+            return await super().inspect(check)
 
     body = source()
 
@@ -1010,3 +1011,30 @@ async def test_unsupported_dispatch_result_is_a_processing_failure():
 
     assert response.status_code == 502
     assert await response_body(response) == b"processing_failed"
+
+
+@pytest.mark.asyncio
+async def test_required_output_inspection_without_buffering_never_dispatches():
+    from nemoguardrails.server.experimental._content_checker import InspectionPolicy, validate_content_checker
+
+    class RequiresOutput:
+        def inspection_policy(self):
+            return InspectionPolicy(frozenset({CheckKind.OUTPUT_TEXT}))
+
+        async def inspect(self, check):
+            pytest.fail("An unsupported stream cannot reach inspection")
+
+    async def dispatch(_request):
+        pytest.fail("An unsupported stream cannot reach the provider")
+
+    response = await execute_streaming_http(
+        REQUEST,
+        dispatch=dispatch,
+        checker=validate_content_checker(RequiresOutput()),
+        context=InspectionContext(),
+        adapter=ClassifiedStreamAdapter(Classifier(), Hooks()),
+        render_outcome=render_outcome,
+        max_event_bytes=1024,
+        max_pending_bytes=1024,
+    )
+    assert await response_body(response) == b"inspection_unsupported"

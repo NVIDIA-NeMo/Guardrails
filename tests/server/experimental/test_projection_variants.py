@@ -21,6 +21,7 @@ from typing import Annotated, ClassVar, Literal
 import pytest
 from pydantic import StrictBool, ValidationError
 
+from nemoguardrails.server.experimental.provider.inspection import TEXT_CHECKS
 from nemoguardrails.server.experimental.provider.payload import (
     GuardedArraySelection,
     GuardedPayloadModel,
@@ -76,7 +77,7 @@ def test_buffered_variant_binding_selects_original_text(items):
     document = {"output": items}
     projection = Response.validate_payload(document)
     target = projection.locate_guarded_message(document)
-    assert target.message.content == "answer"
+    assert target.text == "answer"
     assert target.allows_replacement is False
     assert Response.guarded_text_location.object_path == (
         "output",
@@ -279,9 +280,9 @@ def test_scalar_variant_validation_preserves_original_target(scalar_variant_requ
     document = {"output": [{"type": "metadata"}, item]}
     projection = model.validate_payload(document)
     target = projection.locate_guarded_message(document)
-    assert target.message.content == "answer"
+    assert target.text == "answer"
     item["text"] = "updated"
-    assert target.message.content == "updated"
+    assert target.text == "updated"
     assert type(item["kind"]) is type(expected)
     assert model.model_validate(projection) is projection
 
@@ -311,7 +312,7 @@ async def test_coerced_variant_request_returns_unsupported_shape(scalar_variant_
     import httpx
     from fastapi import FastAPI
 
-    from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy
+    from nemoguardrails.server.experimental._content_checker import InspectionPolicy
     from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
     from nemoguardrails.server.experimental._http_kernel import create_http_proxy_router
     from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
@@ -322,7 +323,7 @@ async def test_coerced_variant_request_returns_unsupported_shape(scalar_variant_
     if type(value) is type(expected) and value == expected:
         value = 1
     endpoint = replace(RESPONSES_ENDPOINT, guarded_request_model=model)
-    inspector = StaticChecker(ContentInspectionPolicy(True, True))
+    inspector = StaticChecker(InspectionPolicy(TEXT_CHECKS))
 
     async def dispatch(request):
         raise AssertionError("Invalid discriminator must not reach the provider")

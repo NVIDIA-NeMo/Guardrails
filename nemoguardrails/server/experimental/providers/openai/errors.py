@@ -19,13 +19,6 @@ import json
 
 from pydantic import BaseModel
 
-from nemoguardrails.server.experimental._buffered_kernel import (
-    InspectionStage,
-    OperationBlocked,
-    OperationCheckFailed,
-    OperationModificationUnsupported,
-    OperationProjectionFailed,
-)
 from nemoguardrails.server.experimental._content_checker import (
     ContentCheckerConfigurationUnsupported,
     ContentCheckerResolutionFailed,
@@ -45,6 +38,13 @@ from nemoguardrails.server.experimental._http_kernel import (
     HttpOperationFailed,
     HttpRouteRejected,
     HttpRouteRejectionKind,
+)
+from nemoguardrails.server.experimental._inspection import (
+    InspectionStage,
+    OperationBlocked,
+    OperationCheckFailed,
+    OperationModificationUnsupported,
+    OperationProjectionFailed,
 )
 from nemoguardrails.server.experimental.provider.errors import ProviderErrorMapping, ProviderErrorResponse
 

@@ -45,7 +45,7 @@ def test_bridge_metadata_is_explicit_and_preserves_buffered_payload(field, value
     with pytest.raises(ValidationError):
         CHAT_COMPLETIONS_ENDPOINT.guarded_response_model.validate_payload(payload)
     parsed = LITELLM_CHAT_COMPLETIONS_ENDPOINT.guarded_response_model.validate_payload(payload)
-    assert parsed.locate_guarded_message(payload).message.content == payload["choices"][0]["message"]["content"]
+    assert parsed.locate_guarded_message(payload).text == payload["choices"][0]["message"]["content"]
     Draft202012Validator(export_guard_contract(LITELLM_CHAT_COMPLETIONS_ENDPOINT)["response"]).validate(payload)
     assert payload == original
 

@@ -23,7 +23,13 @@ from typing import Annotated, ClassVar, Literal, cast
 from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError, ValidationInfo, model_validator
 from typing_extensions import Self
 
-from nemoguardrails.server.experimental.provider.types import GuardedMessage, JsonObject, UnknownContentFieldPolicy
+from nemoguardrails.server.experimental.provider.inspection import (
+    CheckKind,
+    ContentInspectionNotApplicable,
+    InspectionView,
+    RequestInspection,
+)
+from nemoguardrails.server.experimental.provider.types import JsonObject, UnknownContentFieldPolicy
 
 _UNKNOWN_CONTENT_FIELDS_CONTEXT = "unknown_content_fields"
 
@@ -206,12 +212,12 @@ class GuardedMessageTarget:
         return isinstance(content, str) and content != ""
 
     @property
-    def message(self) -> GuardedMessage:
-        """Return the message currently stored at the target."""
+    def text(self) -> str:
+        """Return the text currently stored at the target."""
         content = self._object[self._member]
         if not isinstance(content, str):
             raise TypeError("Guarded message content must be a string.")
-        return GuardedMessage(role=self.role, content=content)
+        return content
 
     def replace_content(self, content: str) -> None:
         """Replace guarded content when the contract permits modification."""
@@ -348,9 +354,18 @@ class GuardedTextAlternatives:
 
 
 class GuardedPayloadModel(GuardedProjectionModel):
-    """Validate and locate guarded text in a provider payload projection."""
+    """Validate payloads and project inspection subjects, with a text-binding default."""
 
     guarded_text_location: ClassVar[GuardedTextLocation | GuardedTextAlternatives | None] = None
+    inspection_capabilities: ClassVar[frozenset[CheckKind] | None] = None
+
+    def project_response(self, payload: JsonObject) -> InspectionView | ContentInspectionNotApplicable:
+        target = self.locate_guarded_message(payload)
+        if target.role != "assistant":
+            raise ValueError("A guarded response must select assistant text.")
+        if not target.has_text:
+            return ContentInspectionNotApplicable()
+        return InspectionView.assistant_text(target.text)
 
     @classmethod
     def has_guarded_text_binding(cls) -> bool:
@@ -380,6 +395,12 @@ class GuardedRequestModel(GuardedPayloadModel):
     """Validate a provider request and determine its response mode."""
 
     stream_selector_field: ClassVar[str | None] = None
+
+    def project_request(self, payload: JsonObject) -> RequestInspection:
+        target = self.locate_guarded_message(payload)
+        if target.role != "user":
+            raise ValueError("A guarded request must select user text.")
+        return RequestInspection.user_text(target.text)
 
     @classmethod
     def has_response_mode_binding(cls) -> bool:

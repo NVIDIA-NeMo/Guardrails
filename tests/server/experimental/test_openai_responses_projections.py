@@ -60,7 +60,7 @@ def test_request_extracts_original_input_without_modifying_provider_fields():
     original = deepcopy(payload)
     request = ResponsesGuardedRequest.validate_payload(payload)
     target = request.locate_guarded_message(payload)
-    assert target.message.content == "hello"
+    assert target.text == "hello"
     assert request.streams_response is False
     assert not target.allows_replacement
     assert payload == original
@@ -131,15 +131,13 @@ def test_buffered_response_finds_the_only_message_and_preserves_metadata():
     original = deepcopy(payload)
     projection = ResponsesGuardedResponse.validate_payload(payload)
     target = projection.locate_guarded_message(payload)
-    assert target.message.content == "answer"
+    assert target.text == "answer"
     assert not target.allows_replacement
     with pytest.raises(ValueError, match="replacement"):
         target.replace_content("changed")
     assert payload == original
     payload["output"].reverse()
-    assert (
-        ResponsesGuardedResponse.validate_payload(payload).locate_guarded_message(payload).message.content == "answer"
-    )
+    assert ResponsesGuardedResponse.validate_payload(payload).locate_guarded_message(payload).text == "answer"
 
 
 @pytest.mark.parametrize(

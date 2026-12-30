@@ -22,8 +22,8 @@ from collections.abc import Sequence
 import anyio
 
 from nemoguardrails import Guardrails, RailsConfig
-from nemoguardrails.server.experimental._content_checker import ContentChecker, validate_content_checker
-from nemoguardrails.server.experimental.rails._adapter import LegacyGuardrailsChecker
+from nemoguardrails.server.experimental._content_checker import InspectionChecker, validate_content_checker
+from nemoguardrails.server.experimental.rails._adapter import GuardrailsChecker
 from nemoguardrails.server.experimental.rails.config import ConfigEntry, validate_config_entries
 
 log = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ class GuardrailsRepository:
     def __init__(self, entries: Sequence[ConfigEntry]):
         resolved_entries = validate_config_entries(entries)
         self._config_paths = {entry.id: entry.config_path for entry in resolved_entries}
-        self._checkers: dict[str, LegacyGuardrailsChecker] = {}
+        self._checkers: dict[str, GuardrailsChecker] = {}
         self._ready = False
         self._closed = False
         self._lifecycle_lock = asyncio.Lock()
@@ -65,7 +65,7 @@ class GuardrailsRepository:
                 for config_id, path in self._config_paths.items():
                     config = await asyncio.to_thread(RailsConfig.from_path, str(path))
                     rails = Guardrails(config=config, require_iorails=True)
-                    self._checkers[config_id] = LegacyGuardrailsChecker(rails)
+                    self._checkers[config_id] = GuardrailsChecker(rails)
                     validate_content_checker(self._checkers[config_id])
                     await rails.startup()
                 self._ready = True
@@ -79,7 +79,7 @@ class GuardrailsRepository:
 
         return self._closed and bool(self._checkers)
 
-    def get(self, config_id: str) -> ContentChecker:
+    def get(self, config_id: str) -> InspectionChecker:
         """Look up a preloaded checker without I/O or request-time initialization."""
 
         if self._closed:
@@ -90,7 +90,7 @@ class GuardrailsRepository:
             raise ValueError(f"Unknown Rails config: {config_id}")
         return self._checkers[config_id]
 
-    async def _close_checker(self, config_id: str, checker: LegacyGuardrailsChecker) -> None:
+    async def _close_checker(self, config_id: str, checker: GuardrailsChecker) -> None:
         """Close one initialized checker without blocking its peers."""
 
         try:

@@ -23,17 +23,18 @@ from dataclasses import dataclass, replace
 from starlette.responses import Response, StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from nemoguardrails.server.experimental._buffered_kernel import InspectionStage, OperationProjectionFailed
-from nemoguardrails.server.experimental._content_checker import ContentChecker, StreamBufferingPolicy
+from nemoguardrails.server.experimental._content_checker import (
+    _ResolvedContentChecker,
+)
 from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
 from nemoguardrails.server.experimental._guarded_stream import (
+    StreamInspection,
     StreamInspectionUnsupported,
     StreamOutcomeRenderer,
     StreamProcessingFailed,
     StreamUpstreamFailed,
     UnsupportedStreamInspection,
     guard_provider_stream,
-    validate_streaming_policy,
 )
 from nemoguardrails.server.experimental._http_kernel import (
     BufferedHttpRequest,
@@ -47,9 +48,10 @@ from nemoguardrails.server.experimental._http_kernel import (
     _render_response,
     _request_identity_encoding,
 )
+from nemoguardrails.server.experimental._inspection import InspectionStage, OperationProjectionFailed
 from nemoguardrails.server.experimental._stream_cleanup import StreamClose, close_stream
+from nemoguardrails.server.experimental.provider.inspection import InspectionContext
 from nemoguardrails.server.experimental.provider.stream import ProviderStreamAdapter
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,9 +170,8 @@ async def execute_streaming_http(
     request: BufferedHttpRequest,
     *,
     dispatch: StreamingHttpDispatch,
-    checker: ContentChecker,
-    streaming_policy: StreamBufferingPolicy | None,
-    input_message: GuardedMessage,
+    checker: _ResolvedContentChecker,
+    context: InspectionContext,
     adapter: ProviderStreamAdapter,
     render_outcome: StreamOutcomeRenderer,
     max_event_bytes: int,
@@ -180,13 +181,11 @@ async def execute_streaming_http(
 
     if any(type(limit) is not int or limit <= 0 for limit in (max_event_bytes, max_pending_bytes)):
         raise ValueError("Streaming HTTP byte limits must be positive.")
-    if input_message.role != "user":
-        raise ValueError("A guarded stream requires a user input message.")
-    if streaming_policy is not None:
-        try:
-            validate_streaming_policy(streaming_policy)
-        except UnsupportedStreamInspection as failure:
-            return _render_response(render_outcome(StreamInspectionUnsupported(failure)), request.method)
+    try:
+        inspection = StreamInspection(checker, context)
+    except UnsupportedStreamInspection as failure:
+        return _render_response(render_outcome(StreamInspectionUnsupported(failure)), request.method)
+    if checker.policy.inspect_output:
         # An encoded stream cannot be inspected; uninspected relays keep the client's preference.
         request = replace(request, headers=_request_identity_encoding(request.headers))
 
@@ -234,7 +233,7 @@ async def execute_streaming_http(
             ),
             request.method,
         )
-    if streaming_policy is not None and not _has_identity_encoding(upstream.headers):
+    if checker.policy.inspect_output and not _has_identity_encoding(upstream.headers):
         await close_stream(upstream.body, close=upstream.close)
         return _render_response(
             render_outcome(
@@ -245,7 +244,7 @@ async def execute_streaming_http(
             ),
             request.method,
         )
-    if streaming_policy is None:
+    if not checker.policy.inspect_output:
         expected_length = (content_lengths[0].lstrip(b"0") or b"0") if content_lengths else None
         return _streaming_response(
             upstream, _relay(upstream.body, expected_length, close=upstream.close), may_modify=False
@@ -253,9 +252,7 @@ async def execute_streaming_http(
 
     body = guard_provider_stream(
         upstream.body,
-        checker=checker,
-        streaming_policy=streaming_policy,
-        input_message=input_message,
+        inspection=inspection,
         adapter=adapter,
         render_outcome=render_outcome,
         max_event_bytes=max_event_bytes,

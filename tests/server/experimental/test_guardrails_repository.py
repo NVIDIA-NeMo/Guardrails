@@ -31,7 +31,7 @@ from nemoguardrails.server.experimental._content_checker import UnsupportedConte
 from nemoguardrails.server.experimental._runtime import ServerRuntime
 from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
 from nemoguardrails.server.experimental.rails import ConfigEntry, _repository
-from nemoguardrails.server.experimental.rails._adapter import LegacyGuardrailsChecker
+from nemoguardrails.server.experimental.rails._adapter import GuardrailsChecker
 from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
 from nemoguardrails.server.experimental.rails.config import validate_config_entries
 
@@ -497,7 +497,7 @@ async def test_repository_caches_and_closes_guardrails_by_config_id(tmp_path):
         second = repository.get("content-safety")
         await repository.close()
 
-    assert isinstance(first, LegacyGuardrailsChecker)
+    assert isinstance(first, GuardrailsChecker)
     assert second is first
     guardrails_class.assert_called_once()
     guardrails.startup.assert_awaited_once()
@@ -591,7 +591,7 @@ async def test_application_loads_supported_config_directory_layouts(tmp_path, fi
 
     async with application.router.lifespan_context(application):
         runtime = _runtime.get_runtime(application)
-        assert isinstance(runtime.content_checkers.get("policy"), LegacyGuardrailsChecker)
+        assert isinstance(runtime.content_checkers.get("policy"), GuardrailsChecker)
     assert runtime.http_client.is_closed
 
 
