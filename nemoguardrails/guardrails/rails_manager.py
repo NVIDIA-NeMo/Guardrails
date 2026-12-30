@@ -852,6 +852,8 @@ class RailsManager:
         call id that resolves to exactly one prior call identifies the tool; an unresolved
         or ambiguous call id resolves to None, never to the supplied name.
         """
+        if not tool_result.call_id:
+            return None
         matching_calls = [call for call in exchange.calls if call.id == tool_result.call_id]
         if len(matching_calls) == 1:
             return matching_calls[0]

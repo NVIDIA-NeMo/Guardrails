@@ -506,8 +506,9 @@ class TestAreToolResultsSafe:
         assert result.records[0].tool_name == "run_sql"
 
     @pytest.mark.asyncio
-    async def test_unresolvable_call_id_blocks_when_a_per_tool_policy_is_enabled(self):
-        """No `name` and no matching prior call, with a per-tool policy enabled: fails closed.
+    @pytest.mark.parametrize(("prior_id", "call_id"), [("call_2", "call_unknown"), ("", ""), (None, None)])
+    async def test_unresolvable_call_id_blocks_when_a_per_tool_policy_is_enabled(self, prior_id, call_id):
+        """An unknown or missing ID fails closed even if a prior call also lacks an ID.
 
         An unresolvable identity must not silently skip every per-tool check, since that
         would let a malformed or unlinked result dodge whichever policy should have
@@ -518,14 +519,17 @@ class TestAreToolResultsSafe:
             regex_detection=RUN_SQL_RESULT_PATTERN_CONFIG,
         )
         messages = _tool_result_messages("no sensitive data", name=None)
-        messages[-1]["tool_call_id"] = "call_unknown"
+        messages[1]["tool_calls"].append(
+            {"id": prior_id, "type": "function", "function": {"name": "other_tool", "arguments": "{}"}}
+        )
+        messages[-1]["tool_call_id"] = call_id
         result = await manager.are_tool_results_safe(messages)
         assert result.is_safe is False
         assert result.tool_violations == (
             result_violation(
                 "unlinkable_result",
                 "tool result cannot be linked to exactly one prior call; per-tool policy cannot be verified",
-                tool_call_id="call_unknown",
+                tool_call_id=call_id or None,
                 index=2,
             ),
         )
