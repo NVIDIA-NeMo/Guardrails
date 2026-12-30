@@ -165,6 +165,7 @@ class ProviderTransport:
             raise ValueError("The outbound response limit and timeout must be positive.")
         self._http_client = http_client
         self._base_url = parsed_base_url
+        self.base_path = parsed_base_url.path.rstrip("/")
         self._mount_path = normalized_mount
         self._control_headers = frozenset(name.encode("ascii") for name in control_headers)
         self._max_response_body_bytes = max_response_body_bytes
@@ -187,11 +188,14 @@ class ProviderTransport:
         if self._mount_path:
             raw_path = _strip_mount_prefix(path, raw_path, self._mount_path)
             path = path[len(self._mount_path) :] or "/"
-        base_path = self._base_url.path.rstrip("/")
+        base_path = self.base_path
         if base_path and (path == base_path or path.startswith(base_path + "/")):
             upstream_path = raw_path
         else:
             raw_base_path = self._base_url.raw_path.rstrip(b"/")
+            overlap = "/" + base_path.rsplit("/", 1)[-1]
+            if base_path and path.startswith(overlap + "/"):
+                raw_path = _strip_mount_prefix(path, raw_path, overlap)
             upstream_path = raw_base_path + raw_path
         if query:
             upstream_path += b"?" + query

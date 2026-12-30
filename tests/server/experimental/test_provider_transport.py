@@ -355,6 +355,15 @@ async def test_transport_maps_passthrough_response_overflow_to_native_error(size
 
 
 @pytest.mark.asyncio
+async def test_upstream_url_joins_shared_version_once_and_preserves_raw_suffix():
+    async with httpx.AsyncClient() as client:
+        transport = ProviderTransport(UpstreamSettings("https://provider.test/api/v1", "/named"), client)
+        url = transport.upstream_url("/named/v1/chat/completions", b"/named/%761/chat/complet%69ons", b"x=%2F")
+        assert url.raw_path == b"/api/v1/chat/complet%69ons?x=%2F"
+        assert transport.upstream_url("/named/v10/models", b"/named/v10/models").path == "/api/v1/v10/models"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("mount_path", "path", "raw_path", "upstream_path"),
     [
