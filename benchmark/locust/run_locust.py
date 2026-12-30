@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import os
+import shlex
 import subprocess
 import sys
 from datetime import datetime
@@ -36,6 +37,7 @@ import typer
 import yaml
 from pydantic import ValidationError
 
+from benchmark.locust.checks import CHECKS_CONFIG_ENV
 from benchmark.locust.locust_models import LocustConfig, LocustSweepConfig
 
 # The mock LLM servers serve `/health`; the Guardrails server serves
@@ -146,7 +148,8 @@ class LocustRunner:
         cmd.extend(["--users", str(self.config.target_users)])
         cmd.extend(["--spawn-rate", str(self.config.spawn_rate)])
         cmd.extend(["--run-time", f"{self.total_run_seconds}s"])
-
+        if self.config.locust_processes > 1:
+            cmd.extend(["--processes", str(self.config.locust_processes)])
         # Discard the statistics gathered while ramping, so the reported numbers
         # describe the requested concurrency rather than the climb towards it.
         cmd.append("--reset-stats")
@@ -162,9 +165,9 @@ class LocustRunner:
                 csv_prefix = output_dir / "stats"
                 cmd.extend(["--html", str(html_file)])
                 cmd.extend(["--csv", str(csv_prefix)])
-                # Keep the time series, so a level that never reached a plateau
-                # can be told apart from one that did.
-                cmd.append("--csv-full-history")
+                # full history can crash locust workers in --processes mode.
+                if self.config.locust_processes == 1:
+                    cmd.append("--csv-full-history")
 
         log.debug("Locust command: %s", " ".join(cmd))
         return cmd
@@ -207,12 +210,19 @@ class LocustRunner:
         # For dry-run, print command without creating directories or metadata
         if dry_run:
             command = self._build_locust_command()
-            env_vars = (
-                f"LOCUST_CONFIG_ID={self.config.config_id} "
-                f"LOCUST_MODEL={self.config.model} "
-                f"LOCUST_MESSAGE='{self.config.message}'"
+            env_vars = [
+                f"LOCUST_CONFIG_ID={shlex.quote(self.config.config_id)}",
+                f"LOCUST_MODEL={shlex.quote(self.config.model)}",
+                f"LOCUST_MESSAGE={shlex.quote(self.config.message)}",
+            ]
+            if self.config.workload == "checks":
+                env_vars.append(f"{CHECKS_CONFIG_ENV}={shlex.quote(self.config.model_dump_json())}")
+            log.info(
+                "Dry run mode (%s workload). Command: %s %s",
+                self.config.workload,
+                " ".join(env_vars),
+                shlex.join(command),
             )
-            log.info("Dry run mode. Command: %s %s", env_vars, " ".join(command))
             return 0
 
         # Check service availability
@@ -246,6 +256,10 @@ class LocustRunner:
         env["LOCUST_CONFIG_ID"] = self.config.config_id
         env["LOCUST_MODEL"] = self.config.model
         env["LOCUST_MESSAGE"] = self.config.message
+        env.pop(CHECKS_CONFIG_ENV, None)
+        env.pop("LOCUST_PROCESSES", None)
+        if self.config.workload == "checks":
+            env[CHECKS_CONFIG_ENV] = self.config.model_dump_json()
 
         # Log test configuration
         log.info("Starting Locust load test")

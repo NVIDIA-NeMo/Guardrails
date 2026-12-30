@@ -14,43 +14,75 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""
-Locust load test file for NeMo Guardrails OpenAI-compatible server.
+"""Locust workloads for chat completions and direct guardrail checks.
 
-This file defines the load test behavior. It can be run directly with:
-    locust -f locustfile.py --host http://localhost:8000
-
-Or via the Typer CLI wrapper:
-    python -m benchmark.locust config.yaml
+Run directly with ``locust -f /path/to/benchmark/locust/locustfile.py`` or via
+the ``python -m benchmark.locust`` CLI.
 """
 
 import os
+import sys
+from itertools import count
+from pathlib import Path
 
-from locust import HttpUser, constant, task
+from locust import HttpUser, constant, events, task
+from locust.runners import WorkerRunner
+
+# locust loads standalone files outside the package, so add the repository root
+# to keep absolute imports working.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from benchmark.locust.checks import (  # noqa: E402
+    CHECKS_CONFIG_ENV,
+    CHECKS_PATH,
+    build_message,
+    build_request,
+    decision_status,
+    expected_decision,
+)
+from benchmark.locust.locust_models import LocustConfig  # noqa: E402
+
+checks_profile = os.environ.get(CHECKS_CONFIG_ENV)
+checks_config = LocustConfig.model_validate_json(checks_profile) if checks_profile is not None else None
+user_indices = count()
+
+
+@events.test_start.add_listener
+def reset_user_indices(environment, **kwargs) -> None:
+    global user_indices
+    user_indices = count()
 
 
 class GuardrailsUser(HttpUser):
-    """
-    Simulated user that continuously sends chat completion requests to the
-    NeMo Guardrails server.
+    """Send requests back to back using the selected workload."""
 
-    Each user will continuously send requests with no wait time between them
-    (continuous load).
-    """
-
-    # No wait time between requests (continuous hammering)
     wait_time = constant(0)
 
-    def on_start(self):
-        """Called when a simulated user starts.
-        Uses environment variables to pass the Guardrails config_id, model, and message"""
-        # Get configuration from environment variables set by the CLI wrapper
+    def on_start(self) -> None:
         self.config_id = os.getenv("LOCUST_CONFIG_ID", "default")
         self.model = os.getenv("LOCUST_MODEL", "mock-llm")
         self.message = os.getenv("LOCUST_MESSAGE", "Hello, what can you do?")
 
+        if checks_config is not None:
+            user_index = next(user_indices)
+            runner = self.environment.runner
+            if isinstance(runner, WorkerRunner):
+                user_index = user_index * checks_config.locust_processes + runner.worker_index
+            self.expected_status = expected_decision(checks_config.traffic, checks_config.trigger_status, user_index)
+            prefix = checks_config.allow_message if self.expected_status == "passed" else checks_config.trigger_message
+            self.check_payload = build_request(
+                checks_config.config_id, checks_config.model, build_message(prefix, checks_config.payload_bytes)
+            )
+
     @task
-    def chat_completion(self):
+    def send_request(self) -> None:
+        if checks_config is None:
+            self.chat_completion()
+        else:
+            self.check(checks_config.checks_timeout)
+
+    def chat_completion(self) -> None:
         """
         Send a Guardrails chat completion request (/v1/chat/completions)
         """
@@ -71,3 +103,27 @@ class GuardrailsUser(HttpUser):
                 response.success()
             else:
                 response.failure(f"Got status code {response.status_code}: {response.text}")
+
+    def check(self, timeout: int) -> None:
+        with self.client.post(CHECKS_PATH, json=self.check_payload, timeout=timeout, catch_response=True) as response:
+            if response.status_code == 0:
+                outcome, failure = "transport_error", str(response.error or "No HTTP response")
+            elif response.status_code != 200:
+                outcome, failure = "http_error", f"Got HTTP status {response.status_code}"
+            else:
+                try:
+                    decision = decision_status(response.json())
+                except ValueError:
+                    decision = None
+                if decision is None:
+                    outcome, failure = "service_error", "Response did not contain a valid guardrail decision"
+                elif decision != self.expected_status:
+                    outcome, failure = "unexpected", f"Expected {self.expected_status}, got {decision}"
+                else:
+                    outcome, failure = decision, None
+
+            response.request_meta = {**response.request_meta, "name": f"{CHECKS_PATH}/{outcome}"}
+            if failure is None:
+                response.success()
+            else:
+                response.failure(failure)
