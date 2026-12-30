@@ -15,11 +15,12 @@
 
 """Own application-lifespan resources for the private provider proxy."""
 
+import asyncio
 import inspect
 import logging
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.cookiejar import Cookie, CookieJar, DefaultCookiePolicy
 from typing import Any
 
@@ -27,6 +28,7 @@ import anyio
 import httpx
 from fastapi import FastAPI, Request
 
+from nemoguardrails.server.experimental._aiohttp_transport import GatewayHTTPTransport
 from nemoguardrails.server.experimental._content_checker import ContentChecker
 from nemoguardrails.server.experimental.rails import ConfigContext, ConfigEntry, ConfigResolver
 from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
@@ -42,7 +44,7 @@ def _validate_config_resolution_timeout(timeout: object) -> float:
     return float(timeout)
 
 
-async def _close_http_resource(resource: httpx.AsyncClient | httpx.AsyncBaseTransport) -> None:
+async def _close_http_resource(resource: httpx.AsyncClient | httpx.AsyncBaseTransport) -> bool:
     """Bound cooperative HTTP cleanup without replacing a primary failure."""
 
     try:
@@ -50,8 +52,11 @@ async def _close_http_resource(resource: httpx.AsyncClient | httpx.AsyncBaseTran
             await resource.aclose()
         if scope.cancelled_caught:
             log.warning("HTTP client cleanup timed out; resources may remain open.")
+            return False
     except Exception:
         log.warning("HTTP client cleanup failed; resources may remain open.")
+        return False
+    return True
 
 
 class _NoCookiePersistence(DefaultCookiePolicy):
@@ -69,6 +74,8 @@ class ServerRuntime:
     content_checkers: GuardrailsRepository
     config_resolver: ConfigResolver | None
     config_resolution_timeout: float = DEFAULT_CONFIG_RESOLUTION_TIMEOUT
+    _owned_transport: GatewayHTTPTransport | None = field(default=None, repr=False)
+    _http_close_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
 
     @classmethod
     def create(
@@ -80,16 +87,18 @@ class ServerRuntime:
         config_resolution_timeout: float = DEFAULT_CONFIG_RESOLUTION_TIMEOUT,
     ) -> "ServerRuntime":
         config_resolution_timeout = _validate_config_resolution_timeout(config_resolution_timeout)
+        owned_transport = GatewayHTTPTransport() if http_transport is None else None
         return cls(
             http_client=httpx.AsyncClient(
                 follow_redirects=False,
                 trust_env=False,
-                transport=http_transport,
+                transport=http_transport if http_transport is not None else owned_transport,
                 cookies=CookieJar(policy=_NoCookiePersistence()),
             ),
             content_checkers=GuardrailsRepository(entries),
             config_resolver=resolver,
             config_resolution_timeout=config_resolution_timeout,
+            _owned_transport=owned_transport,
         )
 
     async def startup(self) -> None:
@@ -97,7 +106,9 @@ class ServerRuntime:
 
     @property
     def has_pending_cleanup(self) -> bool:
-        return self.content_checkers.has_pending_cleanup
+        return self.content_checkers.has_pending_cleanup or (
+            self.http_client.is_closed and self._owned_transport is not None
+        )
 
     async def resolve_content_checker(
         self,
@@ -130,7 +141,15 @@ class ServerRuntime:
         try:
             await self.content_checkers.close()
         finally:
-            await _close_http_resource(self.http_client)
+            with anyio.CancelScope(shield=True):
+                async with self._http_close_lock:
+                    # HTTPX marks the client closed before awaiting its transport.
+                    # Retry the owned transport directly after an interrupted close.
+                    resource: httpx.AsyncClient | httpx.AsyncBaseTransport = self.http_client
+                    if self.http_client.is_closed and self._owned_transport is not None:
+                        resource = self._owned_transport
+                    if await _close_http_resource(resource):
+                        self._owned_transport = None
 
 
 def get_runtime(application: FastAPI) -> ServerRuntime:
