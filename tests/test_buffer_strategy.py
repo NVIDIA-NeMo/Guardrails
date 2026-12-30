@@ -362,6 +362,22 @@ async def test_boundary_conditions():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("token_count", [6, 7])
+async def test_zero_context_yields_disjoint_batches(token_count):
+    tokens = [f"t{i}" for i in range(token_count)]
+
+    async def handler():
+        for token in tokens:
+            yield token
+
+    buffer = RollingBuffer(buffer_context_size=0, buffer_chunk_size=3)
+    batches = [batch async for batch in buffer.process_stream(handler())]
+    expected = [tokens[i : i + 3] for i in range(0, token_count, 3)]
+    assert [batch.processing_context for batch in batches] == expected
+    assert [batch.user_output_chunks for batch in batches] == expected
+
+
+@pytest.mark.asyncio
 async def test_subword_token_preservation():
     """Test that subword tokens are preserved without extra spaces (issue #1197)."""
 

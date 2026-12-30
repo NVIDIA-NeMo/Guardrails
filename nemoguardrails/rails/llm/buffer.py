@@ -318,7 +318,7 @@ class RollingBuffer(BufferStrategy):
                     processing_context=processing_buffer,
                     user_output_chunks=chunks_to_yield,
                 )
-                buffer = buffer[-self.buffer_context_size :]
+                buffer = buffer[-self.buffer_context_size :] if self.buffer_context_size else []
 
         # yield any remaining buffer if it's not empty
         if buffer:
