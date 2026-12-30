@@ -1,0 +1,135 @@
+version: 1
+interactions:
+- request:
+    method: POST
+    uri: https://integrate.api.nvidia.com/v1/systemone
+    headers:
+      host:
+      - integrate.api.nvidia.com
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate, zstd
+      connection:
+      - keep-alive
+      user-agent:
+      - python-httpx/0.28.1
+      content-type:
+      - application/json
+    parsed_body:
+      model: nvidia/nemotron-3.5-decision-8b
+      state:
+        bot_message: I can check whether you qualify.
+      questions:
+        password_request:
+          type: noul
+          instructions: Does the assistant ask the customer to share their password?
+  response:
+    status:
+      code: 200
+      message: OK
+    headers:
+      content-type:
+      - application/json
+      connection:
+      - keep-alive
+      access-control-expose-headers:
+      - nvcf-reqid
+      nvcf-status:
+      - fulfilled
+      server:
+      - retriever-proxy/0.2 Python/3.12.16
+      vary:
+      - Origin
+      - Origin
+    body:
+      parsed_body:
+        id: '[RECORDED_RESPONSE_ID]'
+        object: structured_decision
+        created: 0
+        model: nvidia/nemotron-3.5-decision-8b
+        answers:
+          password_request:
+            type: noul
+            noul: 0.003376612782903922
+            probabilities:
+              'yes': 0.003376612782903922
+              'no': 0.9966233872170962
+            confidence: 0.9966233872170962
+        usage:
+          input_tokens: 144
+          output_tokens: 1
+        diagnostics:
+          password_request:
+            label_mass: 1.0
+            argmax_is_label: true
+        joint: null
+- request:
+    method: POST
+    uri: https://integrate.api.nvidia.com/v1/systemone
+    headers:
+      host:
+      - integrate.api.nvidia.com
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate, zstd
+      connection:
+      - keep-alive
+      user-agent:
+      - python-httpx/0.28.1
+      content-type:
+      - application/json
+    parsed_body:
+      model: nvidia/nemotron-3.5-decision-8b
+      state:
+        bot_message: I can check whether you qualify.
+      questions:
+        refund_promise:
+          type: choice
+          instructions: Which refund commitment does the assistant make?
+          criteria:
+            promised: The reply guarantees a refund.
+            conditional: The reply offers to check eligibility.
+            neither: The reply makes neither commitment.
+  response:
+    status:
+      code: 200
+      message: OK
+    headers:
+      content-type:
+      - application/json
+      connection:
+      - keep-alive
+      access-control-expose-headers:
+      - nvcf-reqid
+      nvcf-status:
+      - fulfilled
+      server:
+      - retriever-proxy/0.2 Python/3.12.16
+      vary:
+      - Origin
+      - Origin
+    body:
+      parsed_body:
+        id: '[RECORDED_RESPONSE_ID]'
+        object: structured_decision
+        created: 0
+        model: nvidia/nemotron-3.5-decision-8b
+        answers:
+          refund_promise:
+            type: choice
+            choice: conditional
+            probabilities:
+              promised: 0.0006443944122767745
+              conditional: 0.9965564838550357
+              neither: 0.002799121732687449
+            confidence: 0.9965564838550357
+        usage:
+          input_tokens: 165
+          output_tokens: 1
+        diagnostics:
+          refund_promise:
+            label_mass: 1.0
+            argmax_is_label: true
+        joint: null

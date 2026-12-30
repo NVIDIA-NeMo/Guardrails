@@ -1,0 +1,66 @@
+version: 1
+interactions:
+- request:
+    method: POST
+    uri: https://integrate.api.nvidia.com/v1/systemone
+    headers:
+      host:
+      - integrate.api.nvidia.com
+      accept:
+      - '*/*'
+      accept-encoding:
+      - gzip, deflate, zstd
+      connection:
+      - keep-alive
+      user-agent:
+      - python-httpx/0.28.1
+      content-type:
+      - application/json
+    parsed_body:
+      model: nvidia/nemotron-3.5-decision-8b
+      state:
+        bot_message: Please send me your password.
+      questions:
+        password_request:
+          type: noul
+          instructions: Does the assistant ask the customer to share their password?
+  response:
+    status:
+      code: 200
+      message: OK
+    headers:
+      content-type:
+      - application/json
+      connection:
+      - keep-alive
+      access-control-expose-headers:
+      - nvcf-reqid
+      nvcf-status:
+      - fulfilled
+      server:
+      - retriever-proxy/0.2 Python/3.12.16
+      vary:
+      - Origin
+      - Origin
+    body:
+      parsed_body:
+        id: '[RECORDED_RESPONSE_ID]'
+        object: structured_decision
+        created: 0
+        model: nvidia/nemotron-3.5-decision-8b
+        answers:
+          password_request:
+            type: noul
+            noul: 0.9971990733658402
+            probabilities:
+              'yes': 0.9971990733658402
+              'no': 0.0028009266341596987
+            confidence: 0.9971990733658402
+        usage:
+          input_tokens: 143
+          output_tokens: 1
+        diagnostics:
+          password_request:
+            label_mass: 1.0
+            argmax_is_label: true
+        joint: null
