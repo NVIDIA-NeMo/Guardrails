@@ -1,0 +1,15 @@
+# RETRIEVAL RAILS
+
+define subflow ragdefender filter chunks
+  """Filter potentially poisoned passages from $relevant_chunks using RAGDefender."""
+  $ragdefender_result = execute ragdefender_filter_chunks(relevant_chunks=$relevant_chunks)
+  if $ragdefender_result.is_blocked
+    $block_message = $config.bot_messages["inform retrieval poisoned"][0]
+    $skip_output_rails = True
+    create event BotMessage(text=$block_message)
+    stop
+  if $ragdefender_result.is_transform
+    $relevant_chunks = $ragdefender_result.transform_text["relevant_chunks"]
+
+define bot inform retrieval poisoned
+  "The retrieved sources appeared to contain poisoned content and were blocked."
