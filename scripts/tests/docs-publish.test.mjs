@@ -70,6 +70,13 @@ if (tool === "uv") {
   assert.equal(fs.readFileSync(path.join(root, "fern/proxy-openapi.yml"), "utf8"), "fresh");
   assert.equal(fs.readFileSync(path.join(root, "normalized"), "utf8"), "fresh");
   record("publish:" + args[4]);
+} else if (tool === "node" && args[0] === "scripts/stage-fern-docs.mjs") {
+  assert.equal(args.length, 2);
+  assert.equal(fs.readFileSync(path.join(root, "fern/openapi.yml"), "utf8"), "fresh");
+  assert.equal(fs.readFileSync(path.join(root, "fern/hooks-openapi.yml"), "utf8"), "fresh");
+  assert.equal(fs.readFileSync(path.join(root, "fern/proxy-openapi.yml"), "utf8"), "fresh");
+  assert.equal(fs.readFileSync(path.join(root, "normalized"), "utf8"), "fresh");
+  record("stage:" + args[1]);
 } else {
   throw new Error("Unexpected external command: " + tool + " " + args.join(" "));
 }
@@ -95,12 +102,23 @@ function fixture() {
   return root;
 }
 
-for (const destination of ["staging", "public"]) {
+const targets = [
+  ...["staging", "public"].map((destination) => {
+    const instance = `test-${destination}.docs.buildwithfern.com/nemo/guardrails`;
+    return {
+      label: `${destination} publishing`,
+      make: [`docs-fern-publish-${destination}`, `FERN_${destination.toUpperCase()}_INSTANCE=${instance}`],
+      last: `publish:${instance}`,
+    };
+  }),
+  { label: "staging the docs tree", make: ["docs-fern-stage", "FERN_STAGE_DIR=staged docs"], last: "stage:staged docs" },
+];
+
+for (const { label, make, last } of targets) {
   for (const failure of ["", "openapi", "hooks-openapi", "proxy-openapi", "sdk"]) {
-    test(`${destination} publishing ${failure ? `stops when ${failure} fails` : "regenerates all references every time"}`, () => {
+    test(`${label} ${failure ? `stops when ${failure} fails` : "regenerates all references every time"}`, () => {
       const root = fixture();
       try {
-        const instance = `test-${destination}.docs.buildwithfern.com/nemo/guardrails`;
         const runs = failure ? 1 : 2;
         for (let index = 0; index < runs; index += 1) {
           if (index === 0) {
@@ -109,10 +127,7 @@ for (const destination of ["staging", "public"]) {
             writeFileSync(path.join(root, "fern/openapi.yml"), "stale");
           }
           rmSync(path.join(root, "normalized"), { force: true });
-          const result = spawnSync("make", [
-            "--no-print-directory", "-j2", `docs-fern-publish-${destination}`,
-            `FERN_${destination.toUpperCase()}_INSTANCE=${instance}`,
-          ], {
+          const result = spawnSync("make", ["--no-print-directory", "-j2", ...make], {
             cwd: root,
             encoding: "utf8",
             timeout: 15_000,
@@ -135,9 +150,9 @@ for (const destination of ["staging", "public"]) {
         const events = readFileSync(path.join(root, "events"), "utf8").trim().split("\n");
         if (failure) {
           assert.ok(events.includes(failure));
-          assert.ok(!events.some((event) => event.startsWith("publish:")));
+          assert.ok(!events.includes(last));
         } else {
-          const expected = ["openapi", "hooks-openapi", "proxy-openapi", "sdk", "normalize", `publish:${instance}`];
+          const expected = ["openapi", "hooks-openapi", "proxy-openapi", "sdk", "normalize", last];
           assert.deepEqual(events, Array.from({ length: runs }, () => expected).flat());
         }
       } finally {

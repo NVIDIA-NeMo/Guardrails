@@ -156,9 +156,11 @@ Direct invocation requires generated references and the pinned Fern CLI version.
 Both `make docs-fern-publish-staging` and `make docs-fern-publish-public` regenerate
 the OpenAPI specification and Python SDK reference before publishing. If either
 generation step fails, publishing stops. The GitHub Actions staging job and PR
-preview job use the same preparation target. OpenAPI generation runs without Fern
-publishing credentials. Generated references remain local build artifacts and are
-never committed.
+preview job use the same preparation target through `make docs-fern-stage`, which
+stages a self-contained docs tree in `FERN_STAGE_DIR`. The shared Fern docs service
+then publishes that tree, so the workflows hold no Fern credentials. OpenAPI
+generation runs without Fern publishing credentials. Generated references remain
+local build artifacts and are never committed.
 
 The existing tag-based publishing convention requires these safeguards.
 
@@ -182,6 +184,14 @@ to an immutable tag. Fern builds each version's pages, navigation, assets, and A
 references from that ref. It applies the current theme and version selector.
 Refer to [Build a version from a Git ref](https://buildwithfern.com/learn/docs/configuration/versions#build-a-version-from-a-git-ref)
 in the Fern documentation.
+
+CI builds these versions with `make docs-fern-stage`. It checks out each ref with
+the same checkout hook that Fern uses, copies the result into the staged tree, and
+rewrites the version as a working-tree `path`. API sections without `specs` get the
+ref's `fern/generators.yml` specs inline. Inline specs cannot carry every
+generators.yml setting, so the staging log names each setting that it drops. If
+the log names one for a new snapshot, compare that version's API reference in the
+pull request preview with your local preview before you merge.
 
 The repository uses two tag types for documentation:
 
