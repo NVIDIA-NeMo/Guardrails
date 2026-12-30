@@ -127,7 +127,7 @@ See [AI_POLICY.md](./AI_POLICY.md) for the full policy.
 
 ## Development Setup
 
-NeMo Guardrails supports Python 3.11 through 3.13. Install Git and uv. Follow the
+NeMo Guardrails supports Python 3.11 through 3.14. Install Git and uv. Follow the
 [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/)
 for your platform.
 

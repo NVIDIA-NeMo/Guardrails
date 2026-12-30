@@ -56,6 +56,10 @@ python3.13:
     <<: *test
     image: python:3.13
 
+python3.14:
+    <<: *test
+    image: python:3.14
+
 # Build job
 build:
     stage: build
