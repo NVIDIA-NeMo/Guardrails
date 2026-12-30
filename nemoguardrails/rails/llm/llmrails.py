@@ -50,7 +50,7 @@ from nemoguardrails.actions.llm.utils import (
     get_and_clear_response_metadata_contextvar,
     get_colang_history,
 )
-from nemoguardrails.actions.rail_outcome import require_rail_outcome
+from nemoguardrails.actions.rail_outcome import RailOutcome, require_rail_outcome
 from nemoguardrails.actions.v2_x.generation import LLMGenerationActionsV2dotx
 from nemoguardrails.base_guardrails import BaseGuardrails
 from nemoguardrails.colang import parse_colang_file
@@ -1039,6 +1039,7 @@ class LLMRails(BaseGuardrails):
         response_events = []
         new_extra_events = []
         exception = None
+        action_failed = False
 
         # The processing is different for Colang 1.0 and 2.0
         if self.config.colang_version == "1.0":
@@ -1049,6 +1050,10 @@ class LLMRails(BaseGuardrails):
                         responses = responses[0:-1]
                     else:
                         responses.append(event["script"])
+                elif event["type"] == "InternalSystemActionFinished":
+                    outcome = event.get("return_value")
+                    if event.get("is_success") is False or (isinstance(outcome, RailOutcome) and outcome.failed):
+                        action_failed = True
                 elif event["type"].endswith("Exception"):
                     exception = event
 
@@ -1164,6 +1169,8 @@ class LLMRails(BaseGuardrails):
                 res = GenerationResponse(response=message_content)
             else:
                 res = GenerationResponse(response=[new_message])
+
+            res._action_failed = action_failed
 
             if reasoning_content:
                 res.reasoning_content = reasoning_content
@@ -1687,6 +1694,14 @@ class LLMRails(BaseGuardrails):
 
         blocking_rail = _get_blocking_rail(response)
         result_content = _get_last_response_content(response)
+
+        if response._action_failed:
+            return RailsResult(
+                status=RailStatus.BLOCKED,
+                failed=True,
+                content="I'm sorry, an internal error has occurred.",
+                rail=blocking_rail,
+            )
 
         if blocking_rail:
             return RailsResult(status=RailStatus.BLOCKED, content=result_content, rail=blocking_rail)

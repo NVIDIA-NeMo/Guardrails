@@ -202,6 +202,7 @@ The `RailsResult` object contains the outcome of the rails check.
 | `status` | `RailStatus` | `PASSED`, `MODIFIED`, or `BLOCKED` |
 | `content` | `str` | The final content after rails processing |
 | `rail` | `Optional[str]` | Name of the rail that blocked the content (only when `BLOCKED`) |
+| `failed` | `bool` | Whether the engine reported a rail execution failure. Defaults to `False`; reported failures retain `BLOCKED` status. |
 | `reason` | `Optional[str]` | Why the rail blocked the content (IORails only; `None` on `LLMRails` and when not `BLOCKED`) |
 | `tool_violations` | `Optional[List[ToolViolation]]` | The tool calls or tool results a tool rail blocked (IORails only; `None` unless a tool rail blocked). Refer to [Tool Violations](#tool-violations) |
 
@@ -386,7 +387,7 @@ On `LLMRails`, the blocked content is the bot message the Colang flow defines, s
 On `IORails`, a blocked check returns the engine's fixed refusal message, `I'm sorry, I can't respond to that.`, which the configuration cannot change.
 That is the same string the built-in rails use by default, so an unmodified configuration produces the same text on both engines.
 
-`IORails` also distinguishes a policy block from a rail execution failure.
+Both engines distinguish a policy block from a reported rail execution failure through `result.failed`.
 When a rail fails to execute, the check returns `BLOCKED` with `I'm sorry, an internal error has occurred.` instead of the refusal message.
 This distinction prevents the application from reporting an operational failure as a content refusal.
 That wording matches the sentence the Colang runtime produces on `LLMRails` when an action fails.
@@ -398,6 +399,7 @@ The full error goes to the logs and is recorded as an exception on the rail's `g
 Each rail words its own reason, so the text can change between releases.
 
 In every case, treat `status` as the decision and `content` as the message to display.
+Use `failed` to distinguish a reported execution failure from a policy block.
 Do not match on the message text or on `reason`.
 
 ### Missing Content for a Requested Direction
