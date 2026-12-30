@@ -18,7 +18,7 @@ from typing import Literal
 import pytest
 from pydantic import BaseModel, RootModel, ValidationError
 
-from nemoguardrails.server.experimental.provider.payload import (
+from guardrails_gateway.provider.payload import (
     GuardedArraySelection,
     GuardedMessageTarget,
     GuardedRequestModel,

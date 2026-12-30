@@ -21,12 +21,12 @@ from typing import Annotated, ClassVar, Literal
 import pytest
 from pydantic import StrictBool, ValidationError
 
-from nemoguardrails.server.experimental.provider.payload import (
+from guardrails_gateway.provider.payload import (
     GuardedArraySelection,
     GuardedPayloadModel,
     GuardedRequestModel,
 )
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway.provider.projection_policy import (
     EXTENSION,
     ArrayVariant,
     ObjectPolicy,
@@ -37,8 +37,8 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
     payload_contract,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.stream_classifier import StreamArraySelection
-from nemoguardrails.server.experimental.provider.stream_policy import stream_text_path
+from guardrails_gateway.provider.stream_classifier import StreamArraySelection
+from guardrails_gateway.provider.stream_policy import stream_text_path
 
 
 class MetadataItem(PolicyModel):
@@ -162,20 +162,20 @@ def test_complete_endpoint_export_checks_variant_bindings():
     from jsonschema import Draft202012Validator
     from pydantic import StrictBool
 
-    from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-    from nemoguardrails.server.experimental.provider.endpoint import GuardedJsonEndpoint
-    from nemoguardrails.server.experimental.provider.payload import GuardedRequestModel
-    from nemoguardrails.server.experimental.provider.stream import (
+    from guardrails_gateway.provider.contract_export import export_guard_contract
+    from guardrails_gateway.provider.endpoint import GuardedJsonEndpoint
+    from guardrails_gateway.provider.payload import GuardedRequestModel
+    from guardrails_gateway.provider.stream import (
         StreamBinding,
         StreamCapabilityProfile,
         StreamEventRole,
         StreamProjectionContract,
     )
-    from nemoguardrails.server.experimental.provider.stream_classifier import (
+    from guardrails_gateway.provider.stream_classifier import (
         StreamClassifierDefinition,
         StreamEventRule,
     )
-    from nemoguardrails.server.experimental.provider.stream_policy import (
+    from guardrails_gateway.provider.stream_policy import (
         build_policy_stream_classifier,
         stream_shape_coverage,
     )
@@ -226,7 +226,7 @@ def test_complete_endpoint_export_checks_variant_bindings():
         stream=StreamBinding(classifier, hooks),
     )
     exported = export_guard_contract(endpoint)
-    schema_path = Path(__file__).parents[3] / "nemoguardrails/server/experimental/contracts/guard-contract.schema.json"
+    schema_path = Path(__file__).parents[3] / "gateway/src/guardrails_gateway/contracts/guard-contract.schema.json"
     Draft202012Validator(json.loads(schema_path.read_text())).validate(exported)
     assert (
         exported["stream"]["oneOf"][0]["properties"]["output"]["items"]["oneOf"][1][EXTENSION]["variant"]["cardinality"]
@@ -311,11 +311,11 @@ async def test_coerced_variant_request_returns_unsupported_shape(scalar_variant_
     import httpx
     from fastapi import FastAPI
 
-    from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy
-    from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
-    from nemoguardrails.server.experimental._http_kernel import create_http_proxy_router
-    from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
-    from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+    from guardrails_gateway._content_checker import ContentInspectionPolicy
+    from guardrails_gateway._guarded_proxy import create_guarded_http_operation
+    from guardrails_gateway._http_kernel import create_http_proxy_router
+    from guardrails_gateway.providers.openai.errors import OPENAI_ERROR_MAPPING
+    from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
     from tests.server.experimental.checkers import StaticChecker
 
     model, expected = scalar_variant_request

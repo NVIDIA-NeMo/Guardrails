@@ -21,12 +21,12 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.types import UnknownContentFieldPolicy
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.stream import LiteLLMStreamPayloadProjection
+from guardrails_gateway.providers.openai.dialects.litellm.stream import LiteLLMStreamPayloadProjection
 from tests.server.experimental.test_litellm_chat_dialect import response_payload, stream_payload
 
 REASONING = {"type": "reasoning", "id": "rs_test", "encrypted_content": "opaque-test-value", "summary": []}

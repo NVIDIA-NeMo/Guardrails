@@ -41,7 +41,7 @@ from tests.server.experimental.test_openai_responses_projections import response
 from tests.server.experimental.test_openai_responses_streaming_projections import event_bytes
 
 ROOT = Path(__file__).resolve().parents[3]
-EXAMPLE = ROOT / "nemoguardrails/server/experimental/examples/basic"
+EXAMPLE = ROOT / "gateway/src/guardrails_gateway/examples/basic"
 LAUNCHER_TIMEOUT_SECONDS = 30
 
 
@@ -175,7 +175,7 @@ async def launched_proxy(tmp_path, upstream, dialect=None, *, timeout_graceful_s
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
-        "nemoguardrails.server.experimental",
+        "guardrails_gateway",
         "serve",
         str(path),
         "--port",

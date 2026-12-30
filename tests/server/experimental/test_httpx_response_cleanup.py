@@ -20,15 +20,15 @@ import anyio
 import httpx
 import pytest
 
-from nemoguardrails.server.experimental import _provider_transport, _stream_cleanup
-from nemoguardrails.server.experimental._content_checker import ContentAllowed, StreamBufferingPolicy
-from nemoguardrails.server.experimental._http_kernel import BufferedHttpRequest, BufferedHttpResponse
-from nemoguardrails.server.experimental._httpx_response import _HttpxResponseBody
-from nemoguardrails.server.experimental._provider_transport import ProviderTransport
-from nemoguardrails.server.experimental._streaming_http import execute_streaming_http
-from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway import _provider_transport, _stream_cleanup
+from guardrails_gateway._content_checker import ContentAllowed, StreamBufferingPolicy
+from guardrails_gateway._http_kernel import BufferedHttpRequest, BufferedHttpResponse
+from guardrails_gateway._httpx_response import _HttpxResponseBody
+from guardrails_gateway._provider_transport import ProviderTransport
+from guardrails_gateway._streaming_http import execute_streaming_http
+from guardrails_gateway.provider.integration import UpstreamSettings
+from guardrails_gateway.provider.types import GuardedMessage
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
 
 
 class CheckpointStream(httpx.AsyncByteStream):

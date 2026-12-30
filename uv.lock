@@ -11,6 +11,12 @@ resolution-markers = [
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
 
+[manifest]
+members = [
+    "guardrails-gateway",
+    "nemoguardrails",
+]
+
 [[package]]
 name = "aiofiles"
 version = "25.1.0"
@@ -1120,6 +1126,42 @@ wheels = [
 ]
 
 [[package]]
+name = "guardrails-gateway"
+version = "0.1.0a1"
+source = { editable = "gateway" }
+dependencies = [
+    { name = "anyio" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "jsonschema" },
+    { name = "nemoguardrails" },
+    { name = "pydantic" },
+    { name = "pydantic-core" },
+    { name = "pyyaml" },
+    { name = "starlette" },
+    { name = "typer" },
+    { name = "typing-extensions", version = "4.15.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "typing-extensions", version = "4.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", specifier = ">=4,<5" },
+    { name = "fastapi", specifier = ">=0.103,<1" },
+    { name = "httpx", specifier = ">=0.24.1,<1" },
+    { name = "jsonschema", specifier = ">=4.26,<5" },
+    { name = "nemoguardrails", editable = "." },
+    { name = "pydantic", specifier = ">=2.5,<3" },
+    { name = "pydantic-core", specifier = ">=2.14,<3" },
+    { name = "pyyaml", specifier = ">=6,<7" },
+    { name = "starlette", specifier = ">=0.49.1,<2" },
+    { name = "typer", specifier = ">=0.8,<1" },
+    { name = "typing-extensions", specifier = ">=4.8,<5" },
+    { name = "uvicorn", specifier = ">=0.23,<1" },
+]
+
+[[package]]
 name = "h11"
 version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2055,6 +2097,7 @@ dev = [
     { name = "common-expression-language" },
     { name = "fast-langdetect" },
     { name = "fastapi" },
+    { name = "guardrails-gateway" },
     { name = "inline-snapshot" },
     { name = "langchain" },
     { name = "langchain-community" },
@@ -2087,6 +2130,7 @@ lint = [
     { name = "ruff" },
 ]
 test = [
+    { name = "guardrails-gateway" },
     { name = "inline-snapshot" },
     { name = "nest-asyncio" },
     { name = "pytest" },
@@ -2205,6 +2249,7 @@ dev = [
     { name = "common-expression-language", specifier = ">=0.10.0,<0.11.0" },
     { name = "fast-langdetect", specifier = ">=1.0.0" },
     { name = "fastapi", specifier = ">=0.103.0" },
+    { name = "guardrails-gateway", editable = "gateway" },
     { name = "inline-snapshot", specifier = ">=0.33.0,<0.34.0" },
     { name = "langchain", specifier = ">=0.2.14,<2.0.0" },
     { name = "langchain-community", specifier = ">=0.2.5,<2.0.0" },
@@ -2235,6 +2280,7 @@ dev = [
 ]
 lint = [{ name = "ruff", specifier = "==0.14.6" }]
 test = [
+    { name = "guardrails-gateway", editable = "gateway" },
     { name = "inline-snapshot", specifier = ">=0.33.0,<0.34.0" },
     { name = "nest-asyncio", specifier = ">=1.5.6" },
     { name = "pytest", specifier = ">=9.0.3,<10.0.0" },

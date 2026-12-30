@@ -25,15 +25,15 @@ import yaml
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
-from nemoguardrails.server.experimental.provider.stream import UnsupportedProviderStream
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import (
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import EXTENSION
+from guardrails_gateway.provider.stream import UnsupportedProviderStream
+from guardrails_gateway.providers.openai.dialects.litellm.responses import (
     LITELLM_RESPONSES_ENDPOINT,
     STREAM_RULES,
 )
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.responses.stream_classifier import STREAM_RULES as BASE_RULES
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.responses.stream_classifier import STREAM_RULES as BASE_RULES
 from tests.server.experimental.test_openai_responses_projections import response_payload
 from tests.server.experimental.test_openai_responses_streaming_projections import event
 
@@ -157,7 +157,7 @@ def test_bound_dialect_retains_identity_and_native_completion_checks():
 
 
 def test_dialect_export_matches_generated_artifact_and_format():
-    root = Path(__file__).parents[3] / "nemoguardrails/server/experimental/contracts"
+    root = Path(__file__).parents[3] / "gateway/src/guardrails_gateway/contracts"
     document = export_guard_contract(LITELLM_RESPONSES_ENDPOINT)
     assert document == yaml.safe_load((root / "openai/_generated/litellm-responses.guard.yaml").read_text())
     Draft202012Validator(json.loads((root / "guard-contract.schema.json").read_text())).validate(document)

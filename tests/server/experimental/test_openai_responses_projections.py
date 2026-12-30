@@ -20,9 +20,9 @@ from copy import deepcopy
 import pytest
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
-from nemoguardrails.server.experimental.providers.openai.responses.request_binding import ResponsesGuardedRequest
-from nemoguardrails.server.experimental.providers.openai.responses.response_binding import ResponsesGuardedResponse
+from guardrails_gateway.provider.types import UnknownContentFieldPolicy
+from guardrails_gateway.providers.openai.responses.request_binding import ResponsesGuardedRequest
+from guardrails_gateway.providers.openai.responses.response_binding import ResponsesGuardedResponse
 
 
 def output_message(text="answer", **updates):
@@ -187,7 +187,7 @@ def test_only_declared_configurable_objects_allow_trusted_unknown_fields():
 
 
 def test_declared_payload_coverage_is_derived_not_a_second_inventory():
-    from nemoguardrails.server.experimental.provider.projection_policy import payload_contract
+    from guardrails_gateway.provider.projection_policy import payload_contract
 
     for model, direction in ((ResponsesGuardedRequest, "request"), (ResponsesGuardedResponse, "response")):
         assert model.projection_contract == payload_contract(

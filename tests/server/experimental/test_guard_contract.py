@@ -24,7 +24,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
-CONTRACTS_ROOT = REPOSITORY_ROOT / "nemoguardrails/server/experimental/contracts"
+CONTRACTS_ROOT = REPOSITORY_ROOT / "gateway/src/guardrails_gateway/contracts"
 SCHEMA_PATH = CONTRACTS_ROOT / "guard-contract.schema.json"
 MINIMAL_CONTRACT_PATH = CONTRACTS_ROOT / "minimal.guard.example.yaml"
 MARKDOWN_LINK = re.compile(r"\[[^]]+\]\(([^)]+)\)")

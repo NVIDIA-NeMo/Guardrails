@@ -18,10 +18,10 @@ import json
 import httpx
 import pytest
 
-from nemoguardrails.server.experimental._application import create_proxy_application
-from nemoguardrails.server.experimental.examples.model_routing_transport import ModelRoute, ModelRoutingTransport
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
-from nemoguardrails.server.experimental.rails import ConfigEntry
+from guardrails_gateway._application import create_proxy_application
+from guardrails_gateway.examples.model_routing_transport import ModelRoute, ModelRoutingTransport
+from guardrails_gateway.providers.openai.integration import create_openai_chat_integration
+from guardrails_gateway.rails import ConfigEntry
 from tests.server.experimental.chat_fixtures import stream_event
 
 

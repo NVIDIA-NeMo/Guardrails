@@ -23,16 +23,16 @@ import pytest
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
-from nemoguardrails.server.experimental import _application, _runtime
-from nemoguardrails.server.experimental._application import create_proxy_application
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway import _application, _runtime
+from guardrails_gateway._application import create_proxy_application
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentInspectionPolicy,
 )
-from nemoguardrails.server.experimental._runtime import get_runtime
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
-from nemoguardrails.server.experimental.rails import ConfigEntry
-from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
+from guardrails_gateway._runtime import get_runtime
+from guardrails_gateway.providers.openai.integration import create_openai_chat_integration
+from guardrails_gateway.rails import ConfigEntry
+from guardrails_gateway.rails._repository import GuardrailsRepository
 
 
 class StaticStream(httpx.AsyncByteStream):

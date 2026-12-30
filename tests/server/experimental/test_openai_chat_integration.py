@@ -24,36 +24,36 @@ from fastapi.routing import APIRoute
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental._buffered_kernel import InspectionStage, OperationProjectionFailed
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._buffered_kernel import InspectionStage, OperationProjectionFailed
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentBlocked,
     ContentCheckFailed,
     ContentInspectionPolicy,
 )
-from nemoguardrails.server.experimental._guarded_operation import UnsupportedGuardedPayload
-from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
-from nemoguardrails.server.experimental._http_kernel import (
+from guardrails_gateway._guarded_operation import UnsupportedGuardedPayload
+from guardrails_gateway._guarded_proxy import create_guarded_http_operation
+from guardrails_gateway._http_kernel import (
     BufferedHttpRequest,
     BufferedHttpResponse,
     HttpFailureKind,
     HttpOperationFailed,
     create_http_proxy_router,
 )
-from nemoguardrails.server.experimental.provider.errors import ProviderErrorMapping, ProviderErrorResponse
-from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION
-from nemoguardrails.server.experimental.provider.transport import (
+from guardrails_gateway.provider.errors import ProviderErrorMapping, ProviderErrorResponse
+from guardrails_gateway.provider.projection_policy import EXTENSION
+from guardrails_gateway.provider.transport import (
     ExactApiRevision,
     ProviderApiRevisionBinding,
     TransportLocation,
 )
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.errors import (
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.providers.openai.errors import (
     OPENAI_ERROR_MAPPING,
     OpenAIProxyErrorResponse,
     render_openai_error,
 )
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
+from guardrails_gateway.providers.openai.integration import create_openai_chat_router
 
 
 class StaticChecker:

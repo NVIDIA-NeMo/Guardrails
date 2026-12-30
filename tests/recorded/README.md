@@ -201,7 +201,7 @@ OPENAI_API_KEY=... make record-cassettes \
 
 The OpenAI Chat proxy recordings use the OpenAI protocol through NVIDIA's
 inference endpoint and explicitly bind the
-[LiteLLM dialect](../../nemoguardrails/server/experimental/providers/openai/dialects/litellm/README.md).
+[LiteLLM dialect](../../gateway/src/guardrails_gateway/providers/openai/dialects/litellm/README.md).
 The default OpenAI endpoint is not silently widened to accept this gateway.
 Refresh them with the dedicated credential and no OpenAI key:
 
@@ -235,7 +235,7 @@ support for arbitrary backend fields; review new fields when refreshing them.
 For LiteLLM Responses, refresh
 `tests/recorded/server/experimental/openai/test_litellm_responses.py` with
 `RECORDED_REQUIRED_KEYS=NVIDIA_INFERENCE_KEY`. The
-[Responses dialect guide](../../nemoguardrails/server/experimental/providers/openai/dialects/litellm/responses.md)
+[Responses dialect guide](../../gateway/src/guardrails_gateway/providers/openai/dialects/litellm/responses.md)
 documents the two cassettes, compatibility limits, and required offline replay.
 
 `RECORDED_TESTS` is passed directly to pytest, so it can be a single test, a

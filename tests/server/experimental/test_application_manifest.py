@@ -24,16 +24,16 @@ import yaml
 from jsonschema import Draft202012Validator
 from typer.testing import CliRunner
 
-from nemoguardrails.server.experimental import _application, _application_manifest, cli
-from nemoguardrails.server.experimental._application_manifest import ApplicationManifest, ManifestError, load_manifest
-from nemoguardrails.server.experimental._configuration import resolve_provider
-from nemoguardrails.server.experimental.application import (
+from guardrails_gateway import _application, _application_manifest, cli
+from guardrails_gateway._application_manifest import ApplicationManifest, ManifestError, load_manifest
+from guardrails_gateway._configuration import resolve_provider
+from guardrails_gateway.application import (
     ConfigEntry,
     ProviderConfig,
     ProxyConfig,
     create_proxy_application,
 )
-from nemoguardrails.server.experimental.rails import _repository
+from guardrails_gateway.rails import _repository
 
 runner = CliRunner()
 
@@ -335,7 +335,7 @@ def test_validation_and_inspection_do_not_load_rails_or_create_owners(tmp_path, 
 def test_inspection_uses_actual_bound_profiles(tmp_path, document, monkeypatch):
     from dataclasses import replace
 
-    from nemoguardrails.server.experimental.provider.payload import PayloadCapabilityProfile
+    from guardrails_gateway.provider.payload import PayloadCapabilityProfile
 
     actual = cli.resolve_provider
 
@@ -419,8 +419,8 @@ def test_invalid_cli_usage(arguments):
 @pytest.mark.asyncio
 async def test_partial_catalog_startup_closes_real_core_workers_and_http_owners(tmp_path, document, monkeypatch):
     """A later parse failure must roll back the already-started real core."""
+    from guardrails_gateway._runtime import ServerRuntime
     from nemoguardrails.guardrails.iorails import IORails
-    from nemoguardrails.server.experimental._runtime import ServerRuntime
 
     invalid = tmp_path / "invalid"
     invalid.mkdir()

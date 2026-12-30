@@ -2,7 +2,7 @@
 
 `pinned.openapi.yaml` contains the six Chat operations and their reachable
 schemas from the source identified in
-`nemoguardrails/server/experimental/contracts/openai/source.yaml`.
+`gateway/src/guardrails_gateway/contracts/openai/source.yaml`.
 It provides independent evidence for offline tests, not runtime policy.
 The extractor removes documentation annotations while preserving named
 properties and literal schema values.
@@ -21,7 +21,7 @@ To reproduce, download the descriptor's exact `download_url`, then run:
 ```bash
 uv run --locked python tests/server/experimental/conformance/openai/chat_completions/fixtures/extract_source.py \
   /path/to/openapi.yaml \
-  nemoguardrails/server/experimental/contracts/openai/source.yaml \
+  gateway/src/guardrails_gateway/contracts/openai/source.yaml \
   tests/server/experimental/conformance/openai/chat_completions/fixtures/pinned.openapi.yaml
 ```
 

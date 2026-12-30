@@ -18,12 +18,12 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
-from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
-from nemoguardrails.server.experimental._http_kernel import create_http_proxy_router
-from nemoguardrails.server.experimental._provider_transport import ProviderTransport
-from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
-from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway._guarded_proxy import create_guarded_http_operation
+from guardrails_gateway._http_kernel import create_http_proxy_router
+from guardrails_gateway._provider_transport import ProviderTransport
+from guardrails_gateway.provider.integration import UpstreamSettings
+from guardrails_gateway.providers.openai.errors import OPENAI_ERROR_MAPPING
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 
 
 @asynccontextmanager

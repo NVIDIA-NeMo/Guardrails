@@ -17,9 +17,9 @@ import json
 
 import pytest
 
-from nemoguardrails.server.experimental.provider.projection_policy import field_coverage
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway.provider.projection_policy import field_coverage
+from guardrails_gateway.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.server.experimental.conformance.openai.responses.support import (
     ENDPOINTS,
     INSPECTION_MODES,

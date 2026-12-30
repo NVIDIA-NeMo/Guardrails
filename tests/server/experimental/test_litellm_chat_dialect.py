@@ -26,33 +26,33 @@ from fastapi import FastAPI
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
 )
-from nemoguardrails.server.experimental._http_kernel import BufferedHttpResponse
-from nemoguardrails.server.experimental._streaming_http import StreamingHttpResponse
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway._http_kernel import BufferedHttpResponse
+from guardrails_gateway._streaming_http import StreamingHttpResponse
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import (
     EXTENSION,
     export_payload_schema,
     field_coverage,
     payload_contract,
     text_location,
 )
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
-from nemoguardrails.server.experimental.provider.stream import StreamEventRole, UnsupportedProviderStream
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway.provider.sse import ServerSentEvent
+from guardrails_gateway.provider.stream import StreamEventRole, UnsupportedProviderStream
+from guardrails_gateway.provider.types import UnknownContentFieldPolicy
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.stream import (
+from guardrails_gateway.providers.openai.dialects.litellm.stream import (
     STREAM_CLASSIFIER,
     LiteLLMStreamPayloadProjection,
 )
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
+from guardrails_gateway.providers.openai.integration import create_openai_chat_router
 
 
 def response_payload():
@@ -278,7 +278,7 @@ def test_litellm_request_controls_are_not_implicitly_enabled(field):
 
 
 def test_export_matches_format_and_generated_artifact():
-    contracts = Path(__file__).parents[3] / "nemoguardrails/server/experimental/contracts"
+    contracts = Path(__file__).parents[3] / "gateway/src/guardrails_gateway/contracts"
     document = export_guard_contract(LITELLM_CHAT_COMPLETIONS_ENDPOINT)
     schema = json.loads((contracts / "guard-contract.schema.json").read_text())
     Draft202012Validator(schema).validate(document)

@@ -57,8 +57,8 @@ def run_export(output, *args):
 
 
 def test_export_matches_registered_proxy_routes(tmp_path):
-    from nemoguardrails.server.experimental._application import create_proxy_application
-    from nemoguardrails.server.experimental.providers.openai.integration import create_openai_integration
+    from guardrails_gateway._application import create_proxy_application
+    from guardrails_gateway.providers.openai.integration import create_openai_integration
 
     output = tmp_path / "proxy.yml"
     result = run_export(output)
@@ -94,7 +94,7 @@ def test_export_matches_registered_proxy_routes(tmp_path):
 
 
 def test_field_explanations_match_the_bound_request_policies(tmp_path):
-    from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+    from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 
     output = tmp_path / "proxy.yml"
     assert run_export(output).returncode == 0
@@ -149,8 +149,8 @@ def test_export_is_deterministic_and_check_is_read_only(tmp_path):
 
 
 def test_generated_contract_pages_include_unmodified_bound_exports(tmp_path):
-    from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-    from nemoguardrails.server.experimental.providers.openai.integration import create_openai_integration
+    from guardrails_gateway.provider.contract_export import export_guard_contract
+    from guardrails_gateway.providers.openai.integration import create_openai_integration
 
     output = tmp_path / "proxy.yml"
     assert run_export(output).returncode == 0
@@ -193,8 +193,8 @@ def test_contract_page_check_is_read_only_and_checks_missing_pages(tmp_path):
 
 
 def test_selected_operations_and_mount_change_registered_routes():
-    from nemoguardrails.server.experimental._application import create_proxy_application
-    from nemoguardrails.server.experimental.providers.openai.integration import create_openai_integration
+    from guardrails_gateway._application import create_proxy_application
+    from guardrails_gateway.providers.openai.integration import create_openai_integration
 
     provider = create_openai_integration(
         base_url="https://api.openai.com/v1", mount_path="/provider", operations=["responses"]
@@ -204,8 +204,8 @@ def test_selected_operations_and_mount_change_registered_routes():
 
 
 def test_overlay_examples_match_guarded_bindings():
-    from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-    from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+    from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+    from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 
     overlay = yaml.safe_load((ROOT / "fern/proxy-openapi-overlay.yml").read_text())
     actions = {action["target"]: action["update"] for action in overlay["actions"]}

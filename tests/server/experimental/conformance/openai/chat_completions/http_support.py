@@ -21,10 +21,10 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
-from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
-from nemoguardrails.server.experimental._provider_transport import ProviderTransport
-from nemoguardrails.server.experimental.provider.integration import UpstreamSettings
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_router
+from guardrails_gateway._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
+from guardrails_gateway._provider_transport import ProviderTransport
+from guardrails_gateway.provider.integration import UpstreamSettings
+from guardrails_gateway.providers.openai.integration import create_openai_chat_router
 from tests.server.experimental.checkers import StaticChecker
 from tests.server.experimental.conformance.openai.chat_completions.support import source_validator
 

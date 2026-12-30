@@ -38,7 +38,7 @@ curl --fail --location \
   --output /tmp/openai-responses-source.yaml
 uv run --locked python tests/server/experimental/conformance/openai/responses/fixtures/extract_source.py \
   /tmp/openai-responses-source.yaml \
-  nemoguardrails/server/experimental/contracts/openai/source.yaml \
+  gateway/src/guardrails_gateway/contracts/openai/source.yaml \
   tests/server/experimental/conformance/openai/responses/fixtures/source_inventory.json
 make test TEST=tests/server/experimental/conformance/openai/responses/test_schema.py
 ```

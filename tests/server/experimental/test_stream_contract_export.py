@@ -21,16 +21,16 @@ from typing import Annotated
 import pytest
 from pydantic import AfterValidator, BeforeValidator, Field, PlainValidator, WrapValidator, model_validator
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION, guarded
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
-from nemoguardrails.server.experimental.provider.stream import StreamBinding, StreamEventRole
-from nemoguardrails.server.experimental.provider.stream_classifier import StreamEventRule
-from nemoguardrails.server.experimental.provider.stream_policy import stream_shape_coverage
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_classifier import STREAM_CLASSIFIER
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_hooks import ChatCompletionsStreamHooks
-from nemoguardrails.server.experimental.providers.openai.chat_completions.stream_projection import (
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import EXTENSION, guarded
+from guardrails_gateway.provider.sse import ServerSentEvent
+from guardrails_gateway.provider.stream import StreamBinding, StreamEventRole
+from guardrails_gateway.provider.stream_classifier import StreamEventRule
+from guardrails_gateway.provider.stream_policy import stream_shape_coverage
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.providers.openai.chat_completions.stream_classifier import STREAM_CLASSIFIER
+from guardrails_gateway.providers.openai.chat_completions.stream_hooks import ChatCompletionsStreamHooks
+from guardrails_gateway.providers.openai.chat_completions.stream_projection import (
     ChatCompletionsStreamChoiceProjection,
     ChatCompletionsStreamDeltaProjection,
     ChatCompletionsStreamPayloadProjection,

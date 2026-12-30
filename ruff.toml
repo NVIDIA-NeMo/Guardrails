@@ -27,6 +27,7 @@ exclude = [
   "site-packages",
   "venv",
 ]
+src = [".", "gateway/src"]
 line-length = 120
 indent-width = 4
 

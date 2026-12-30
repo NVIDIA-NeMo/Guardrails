@@ -119,6 +119,7 @@ all = [
 lint = ["ruff==0.14.6"]
 typing = ["ty==0.0.56"]
 test = [
+  "guardrails-gateway",
   "nest-asyncio>=1.5.6",
   "pytest>=9.0.3,<10.0.0",
   "pytest-asyncio>=1.4.0,<2.0.0",
@@ -159,6 +160,12 @@ dev = [
   {include-group = "typing"},
 ]
 
+[tool.uv.workspace]
+members = ["gateway"]
+
+[tool.uv.sources]
+guardrails-gateway = { workspace = true }
+
 [tool.uv]
 package = true
 exclude-newer = "7 days"
@@ -187,6 +194,7 @@ include = [
   "nemoguardrails/logging/**",
   "nemoguardrails/tracing/**",
   "nemoguardrails/server/**",
+  "gateway/src/**",
   "nemoguardrails/guardrails/**",
   "nemoguardrails/manifests/**",
   "nemoguardrails/library/**/rail.py",

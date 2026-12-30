@@ -64,7 +64,7 @@ test-watch:
 	uv run ptw --snapshot-update --now . -- -vv $(ARGS) $(TEST)
 
 test-coverage:
-	$(UNIT_TEST_ENV) $(PYTEST) -n $(WORKERS) --dist $(DIST) --cov=nemoguardrails --cov-report=xml:coverage.xml $(ARGS) $(TEST)
+	$(UNIT_TEST_ENV) $(PYTEST) -n $(WORKERS) --dist $(DIST) --cov=nemoguardrails --cov=guardrails_gateway --cov-report=xml:coverage.xml $(ARGS) $(TEST)
 
 test-profile:
 	$(PYTEST) -vv --profile-svg $(ARGS) $(TEST)

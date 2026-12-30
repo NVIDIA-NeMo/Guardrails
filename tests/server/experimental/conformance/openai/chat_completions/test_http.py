@@ -22,10 +22,10 @@ policy restrictions are explicit, independent of generated guard schemas.
 import pytest
 from jsonschema import Draft202012Validator
 
-from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import field_coverage, field_policy
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway._content_checker import ContentInspectionPolicy
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import field_coverage, field_policy
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
 from tests.server.experimental.checkers import StaticChecker
 from tests.server.experimental.conformance.openai.chat_completions.http_support import (
     assert_native_error,

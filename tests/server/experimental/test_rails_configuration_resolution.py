@@ -23,19 +23,19 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from nemoguardrails import RailsConfig
-from nemoguardrails.server.experimental._application import create_proxy_application
-from nemoguardrails.server.experimental._content_checker import (
+from guardrails_gateway._application import create_proxy_application
+from guardrails_gateway._content_checker import (
     ContentAllowed,
     ContentInspectionPolicy,
     StreamBufferingPolicy,
     UnsupportedContentCheckerConfiguration,
 )
-from nemoguardrails.server.experimental._runtime import ServerRuntime
-from nemoguardrails.server.experimental.providers.openai.integration import create_openai_chat_integration
-from nemoguardrails.server.experimental.rails import ConfigEntry
-from nemoguardrails.server.experimental.rails._adapter import LegacyGuardrailsChecker
-from nemoguardrails.server.experimental.rails._repository import GuardrailsRepository
+from guardrails_gateway._runtime import ServerRuntime
+from guardrails_gateway.providers.openai.integration import create_openai_chat_integration
+from guardrails_gateway.rails import ConfigEntry
+from guardrails_gateway.rails._adapter import LegacyGuardrailsChecker
+from guardrails_gateway.rails._repository import GuardrailsRepository
+from nemoguardrails import RailsConfig
 
 
 class StaticStream(httpx.AsyncByteStream):
@@ -326,7 +326,7 @@ def test_resolver_failure_logs_identity_without_sensitive_details(
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "config_resolution_failed"
     assert transport.requests == []
-    records = [record for record in caplog.records if record.name == "nemoguardrails.server.experimental._http_kernel"]
+    records = [record for record in caplog.records if record.name == "guardrails_gateway._http_kernel"]
     assert len(records) == 1
     record = records[0]
     error_type = "TypeError" if invalid_result else "RuntimeError"

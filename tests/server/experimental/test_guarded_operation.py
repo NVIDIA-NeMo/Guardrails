@@ -17,8 +17,8 @@
 
 import pytest
 
-from nemoguardrails.server.experimental._guarded_operation import BufferedGuardedOperation
-from nemoguardrails.server.experimental.provider.types import GuardedMessage
+from guardrails_gateway._guarded_operation import BufferedGuardedOperation
+from guardrails_gateway.provider.types import GuardedMessage
 
 
 def project_input(payload):

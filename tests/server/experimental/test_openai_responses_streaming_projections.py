@@ -19,10 +19,10 @@ import json
 
 import pytest
 
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
-from nemoguardrails.server.experimental.provider.stream import StreamEventRole, UnsupportedProviderStream
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.responses.stream_classifier import STREAM_CLASSIFIER
+from guardrails_gateway.provider.sse import ServerSentEvent
+from guardrails_gateway.provider.stream import StreamEventRole, UnsupportedProviderStream
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.responses.stream_classifier import STREAM_CLASSIFIER
 from tests.server.experimental.test_openai_responses_projections import response_payload
 
 

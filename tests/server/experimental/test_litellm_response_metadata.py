@@ -21,12 +21,12 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.stream import LiteLLMStreamPayloadProjection
+from guardrails_gateway.providers.openai.dialects.litellm.stream import LiteLLMStreamPayloadProjection
 from tests.server.experimental.conformance.openai.chat_completions.support import chat_chunk, chat_response
 
 METADATA = {

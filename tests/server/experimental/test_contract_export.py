@@ -27,14 +27,14 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import StrictBool, field_validator, model_validator
 
-from nemoguardrails.server.experimental.provider.contract_export import _load_endpoint, export_guard_contract
-from nemoguardrails.server.experimental.provider.endpoint import GuardedJsonEndpoint
-from nemoguardrails.server.experimental.provider.payload import (
+from guardrails_gateway.provider.contract_export import _load_endpoint, export_guard_contract
+from guardrails_gateway.provider.endpoint import GuardedJsonEndpoint
+from guardrails_gateway.provider.payload import (
     GuardedPayloadModel,
     GuardedRequestModel,
     GuardedTextLocation,
 )
-from nemoguardrails.server.experimental.provider.projection_policy import (
+from guardrails_gateway.provider.projection_policy import (
     EXTENSION,
     PolicyModel,
     constrained,
@@ -44,7 +44,7 @@ from nemoguardrails.server.experimental.provider.projection_policy import (
     text_location,
 )
 
-MODULE = "nemoguardrails.server.experimental.provider.contract_export"
+MODULE = "guardrails_gateway.provider.contract_export"
 ROOT = Path(__file__).parents[3]
 
 
@@ -80,7 +80,7 @@ def test_export_supports_another_endpoint_with_a_buffered_default(example_endpoi
     """The exporter derives both payloads and labels from the supplied endpoint."""
     contract = export_guard_contract(example_endpoint)
     schema = json.loads(
-        (ROOT / "nemoguardrails/server/experimental/contracts/guard-contract.schema.json").read_text(encoding="utf-8")
+        (ROOT / "gateway/src/guardrails_gateway/contracts/guard-contract.schema.json").read_text(encoding="utf-8")
     )
     Draft202012Validator(schema).validate(contract)
 
@@ -283,9 +283,9 @@ def test_export_follows_changed_endpoint_metadata(example_endpoint):
 
 def test_http_schema_does_not_require_exportable_unions(example_endpoint):
     """Policy-aware HTTP schemas preserve unions outside the contract format."""
-    from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
-    from nemoguardrails.server.experimental.provider.projection_policy import constrained
-    from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
+    from guardrails_gateway._guarded_proxy import create_guarded_http_operation
+    from guardrails_gateway.provider.projection_policy import constrained
+    from guardrails_gateway.providers.openai.errors import OPENAI_ERROR_MAPPING
 
     class UnionRequest(PolicyModel, GuardedRequestModel):
         prompt: Annotated[str, guarded("user")]
@@ -316,8 +316,8 @@ def test_http_schema_does_not_require_exportable_unions(example_endpoint):
 
 def test_http_schema_supports_models_without_policy_annotations(example_endpoint):
     """Handwritten bindings need not support contract export to construct a route."""
-    from nemoguardrails.server.experimental._guarded_proxy import create_guarded_http_operation
-    from nemoguardrails.server.experimental.providers.openai.errors import OPENAI_ERROR_MAPPING
+    from guardrails_gateway._guarded_proxy import create_guarded_http_operation
+    from guardrails_gateway.providers.openai.errors import OPENAI_ERROR_MAPPING
 
     class PlainRequest(GuardedRequestModel):
         prompt: str
@@ -384,9 +384,7 @@ def test_endpoint_reference_rejects_expressions_before_import(reference, monkeyp
     def unexpected_import(*args):
         raise AssertionError("Malformed references must fail before imports")
 
-    monkeypatch.setattr(
-        "nemoguardrails.server.experimental.provider.contract_export.importlib.import_module", unexpected_import
-    )
+    monkeypatch.setattr("guardrails_gateway.provider.contract_export.importlib.import_module", unexpected_import)
     with pytest.raises(argparse.ArgumentTypeError, match="module:attribute"):
         _load_endpoint(reference)
 
@@ -412,7 +410,7 @@ def test_export_module_import_does_not_load_provider_integrations():
             sys.executable,
             "-c",
             "import sys; import " + MODULE + "; "
-            "assert not any(name.startswith('nemoguardrails.server.experimental.providers.') for name in sys.modules)",
+            "assert not any(name.startswith('guardrails_gateway.providers.') for name in sys.modules)",
         ],
         capture_output=True,
         text=True,
@@ -427,12 +425,12 @@ import sys
 
 class BlockHttpExecution(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname == "fastapi" or fullname.startswith("fastapi.") or fullname == "starlette.routing" or fullname == "nemoguardrails.server.experimental._http_kernel":
+        if fullname == "fastapi" or fullname.startswith("fastapi.") or fullname == "starlette.routing" or fullname == "guardrails_gateway._http_kernel":
             raise AssertionError(f"Export must not import {fullname}")
 
 sys.meta_path.insert(0, BlockHttpExecution())
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
 assert export_guard_contract(CHAT_COMPLETIONS_ENDPOINT)["operationId"] == "createChatCompletion"
 """
     completed = subprocess.run([sys.executable, "-c", source], capture_output=True, text=True)

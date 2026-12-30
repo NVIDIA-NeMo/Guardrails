@@ -20,8 +20,8 @@ from copy import deepcopy
 import pytest
 import yaml
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.projection_policy import EXTENSION, field_coverage, model_graph
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.projection_policy import EXTENSION, field_coverage, model_graph
 from tests.server.experimental.conformance.openai.responses.fixtures.extract_source import COMPONENTS, extract_inventory
 from tests.server.experimental.conformance.openai.responses.support import ENDPOINTS, INVENTORY, INVENTORY_PATH, ROOT
 
@@ -58,7 +58,7 @@ def source_objects(node):
 
 
 def test_inventory_tracks_the_reviewed_provider_source():
-    pin = yaml.safe_load((ROOT / "nemoguardrails/server/experimental/contracts/openai/source.yaml").read_text())
+    pin = yaml.safe_load((ROOT / "gateway/src/guardrails_gateway/contracts/openai/source.yaml").read_text())
     assert INVENTORY["source"] == pin
     assert (
         hashlib.sha256(INVENTORY_PATH.read_bytes()).hexdigest()

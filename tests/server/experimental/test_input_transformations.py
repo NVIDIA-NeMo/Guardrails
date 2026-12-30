@@ -22,16 +22,16 @@ import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
-from nemoguardrails.server.experimental.provider.contract_export import export_guard_contract
-from nemoguardrails.server.experimental.provider.sse import ServerSentEvent
-from nemoguardrails.server.experimental.provider.stream import UnsupportedProviderStream
-from nemoguardrails.server.experimental.provider.types import UnknownContentFieldPolicy
-from nemoguardrails.server.experimental.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.chat_completions import (
+from guardrails_gateway.provider.contract_export import export_guard_contract
+from guardrails_gateway.provider.sse import ServerSentEvent
+from guardrails_gateway.provider.stream import UnsupportedProviderStream
+from guardrails_gateway.provider.types import UnknownContentFieldPolicy
+from guardrails_gateway.providers.openai.chat_completions.endpoint import CHAT_COMPLETIONS_ENDPOINT
+from guardrails_gateway.providers.openai.dialects.litellm.chat_completions import (
     LITELLM_CHAT_COMPLETIONS_ENDPOINT,
 )
-from nemoguardrails.server.experimental.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
-from nemoguardrails.server.experimental.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.dialects.litellm.responses import LITELLM_RESPONSES_ENDPOINT
+from guardrails_gateway.providers.openai.responses.endpoint import RESPONSES_ENDPOINT
 from tests.server.experimental.test_openai_responses_projections import response_payload
 
 REASONS = ["organization_mismatch", "end_user_mismatch", "model_mismatch", "prefix_mismatch", "turn_boundary"]
@@ -164,7 +164,7 @@ def test_populated_transformations_preserve_stream_integrity(endpoint, failure):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("endpoint", [RESPONSES_ENDPOINT, LITELLM_RESPONSES_ENDPOINT])
 async def test_populated_transformations_cannot_hide_changed_snapshot(endpoint, httpx_mock):
-    from nemoguardrails.server.experimental._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
+    from guardrails_gateway._content_checker import ContentInspectionPolicy, StreamBufferingPolicy
     from tests.server.experimental.checkers import StaticChecker
     from tests.server.experimental.responses_proxy import responses_proxy
 
