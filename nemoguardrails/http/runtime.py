@@ -17,6 +17,7 @@
 
 import httpx
 
+from nemoguardrails.http._aiohttp import AiohttpHTTPClient
 from nemoguardrails.http.client import ClosableHTTPClient
 from nemoguardrails.http.retry import RetryingHTTPClient, RetryPolicy
 from nemoguardrails.http.transport import HttpxHTTPClient
@@ -37,7 +38,8 @@ def create_http_client(
     Args:
         httpx_client: Optional caller-owned HTTPX client.
         timeout: Total timeout for a client created by this function.
-        limits: Connection-pool limits for a client created by this function.
+        limits: Explicit HTTPX connection-pool limits. Supplying limits selects
+            the HTTPX transport for the owned client.
         retry_policy: Optional policy applied to created or injected clients.
         follow_redirects: Whether a client created by this function follows
             redirects.
@@ -55,7 +57,8 @@ def create_http_client(
     ``retry_policy`` is still applied when supplied.
     """
 
-    transport = HttpxHTTPClient(
+    adapter = HttpxHTTPClient if httpx_client is not None or limits is not None else AiohttpHTTPClient
+    transport = adapter(
         httpx_client,
         timeout=timeout,
         limits=limits,
