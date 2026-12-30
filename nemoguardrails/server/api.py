@@ -38,6 +38,7 @@ from nemoguardrails import Guardrails, LLMRails, RailsConfig, utils
 from nemoguardrails.deprecation import COLANG_2_ALTERNATIVE, llmrails_removal_message, removal_warnings_silenced
 from nemoguardrails.exceptions import (
     InvalidCheckRequestError,
+    InvalidMessagesError,
     InvalidModelConfigurationError,
     InvalidStateError,
     LLMCallException,
@@ -67,6 +68,7 @@ from nemoguardrails.server.exception_handlers import (
     http_exception_handler,
     internal_error_handler,
     invalid_check_request_error_handler,
+    invalid_messages_error_handler,
     invalid_state_error_handler,
     llm_call_exception_handler,
     model_initialization_error_handler,
@@ -239,6 +241,7 @@ _EXCEPTION_HANDLERS = (
     (RailTypeNotConfiguredError, rail_type_not_configured_error_handler),
     (RailTypeNotSupportedError, rail_type_not_supported_error_handler),
     (InvalidCheckRequestError, invalid_check_request_error_handler),
+    (InvalidMessagesError, invalid_messages_error_handler),
     (InvalidStateError, invalid_state_error_handler),
     (ToolConversationTooLongError, tool_conversation_too_long_error_handler),
     (RequestValidationError, validation_error_handler),

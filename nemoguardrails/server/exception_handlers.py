@@ -25,6 +25,7 @@ from starlette.responses import JSONResponse, Response
 
 from nemoguardrails.exceptions import (
     InvalidCheckRequestError,
+    InvalidMessagesError,
     InvalidStateError,
     LLMCallException,
     LLMRateLimitError,
@@ -140,6 +141,12 @@ async def rail_type_not_supported_error_handler(request: Request, exc: RailTypeN
 async def invalid_check_request_error_handler(request: Request, exc: InvalidCheckRequestError) -> Response:
     log.warning("Invalid check request: %s", exc)
     return _error_response(422, str(exc))
+
+
+async def invalid_messages_error_handler(request: Request, exc: InvalidMessagesError) -> Response:
+    """Return 422 with param 'messages', since indices in the message can include prepended context and history."""
+    log.warning("Invalid messages: %s", exc)
+    return _error_response(422, str(exc), param="messages")
 
 
 async def invalid_state_error_handler(request: Request, exc: InvalidStateError) -> Response:

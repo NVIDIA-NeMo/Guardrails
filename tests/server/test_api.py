@@ -508,6 +508,120 @@ def test_chat_completion_rejects_unexpected_message_fields():
     get_rails.assert_not_awaited()
 
 
+def _fake_model_rails(colang_version: str) -> LLMRails:
+    config = RailsConfig.parse_object(
+        {
+            "models": [{"type": "main", "engine": "fake", "model": "fake"}],
+            "colang_version": colang_version,
+        }
+    )
+    return LLMRails(config, llm=FakeLLMModel(responses=["Hi there!"]))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("colang_version", "request_messages"),
+    [
+        pytest.param("1.0", {"messages": []}, id="empty-messages"),
+        pytest.param("1.0", {}, id="no-messages"),
+        pytest.param(
+            "2.x",
+            {
+                "messages": [
+                    {"role": "user", "content": "Hello"},
+                    {"role": "tool", "content": "42", "tool_call_id": "call_1"},
+                ]
+            },
+            id="colang-2-tool-message",
+        ),
+        pytest.param(
+            "2.x",
+            {
+                "messages": [
+                    {"role": "user", "content": "Hello"},
+                    {"role": "assistant", "content": "Hi there!"},
+                    {"role": "user", "content": "Again"},
+                ]
+            },
+            id="colang-2-assistant-history",
+        ),
+    ],
+)
+def test_chat_completion_rejects_messages_the_rails_cannot_use(colang_version, request_messages, stream):
+    """Messages that pass the request schema but that LLMRails rejects return 422 with param 'messages'."""
+    rails = _fake_model_rails(colang_version)
+
+    with patch("nemoguardrails.server.api._get_rails", new=AsyncMock(return_value=rails)):
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "fake",
+                "stream": stream,
+                "guardrails": {"config_id": "test_config"},
+                **request_messages,
+            },
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["type"] == "invalid_request_error"
+    assert response.json()["error"]["param"] == "messages"
+
+
+@pytest.mark.parametrize(
+    "assistant_message",
+    [
+        pytest.param({"role": "assistant", "refusal": "I can't help with that."}, id="refusal"),
+        pytest.param(
+            {"role": "assistant", "content": None, "function_call": {"name": "lookup", "arguments": "{}"}},
+            id="function-call",
+        ),
+        pytest.param(
+            {"role": "assistant", "content": [{"type": "refusal", "refusal": "I can't help with that."}]},
+            id="refusal-content-part",
+        ),
+    ],
+)
+def test_chat_completion_accepts_assistant_history_without_string_content(assistant_message):
+    """Assistant history with refusal, function_call or content parts generates a reply instead of failing."""
+    rails = _fake_model_rails("1.0")
+
+    with patch("nemoguardrails.server.api._get_rails", new=AsyncMock(return_value=rails)):
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "fake",
+                "messages": [
+                    {"role": "user", "content": "Hello"},
+                    assistant_message,
+                    {"role": "user", "content": "Try again"},
+                ],
+                "guardrails": {"config_id": "test_config"},
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "Hi there!"
+
+
+@pytest.mark.parametrize("options", [5, None])
+def test_chat_completion_rejects_non_object_generation_options(options):
+    """A guardrails.options value that is not an object returns 422 with param 'guardrails.options'."""
+    with patch("nemoguardrails.server.api._get_rails", new=AsyncMock()) as get_rails:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "gpt-4o",
+                "messages": [{"role": "user", "content": "Hello"}],
+                "guardrails": {"config_id": "test_config", "options": options},
+            },
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["type"] == "invalid_request_error"
+    assert response.json()["error"]["param"] == "guardrails.options"
+    get_rails.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "message",
     [

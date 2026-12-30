@@ -347,6 +347,10 @@ class GenerationOptions(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def check_fields(cls, values):
+        # Pydantic reports a non-dict input as a validation error; a TypeError raised here would escape it.
+        if not isinstance(values, dict):
+            return values
+
         # Translate the `rails` generation option from List[str] to dict.
         if "rails" in values and isinstance(values["rails"], list):
             _rails = {

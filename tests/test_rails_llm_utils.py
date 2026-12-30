@@ -82,6 +82,14 @@ def test_tool_history_cache_keys_distinguish_calls_and_results():
     assert len({get_history_cache_key(history) for history in histories}) == len(histories)
 
 
+def test_refusal_only_assistant_turns_get_distinct_history_cache_keys():
+    """Give assistant turns that differ only in their refusal text distinct history cache keys."""
+    user = {"role": "user", "content": "Hi"}
+    first = get_history_cache_key([user, {"role": "assistant", "refusal": "No."}])
+    second = get_history_cache_key([user, {"role": "assistant", "refusal": "Not that."}])
+    assert first != second
+
+
 def test_multimodal_content():
     """Test get_history_cache_key with multimodal content (list-based content)."""
     multimodal_messages = [

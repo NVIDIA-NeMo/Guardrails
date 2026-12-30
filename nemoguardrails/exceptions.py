@@ -20,6 +20,7 @@ __all__ = [
     "InvalidModelConfigurationError",
     "InvalidRailsConfigurationError",
     "InvalidCheckRequestError",
+    "InvalidMessagesError",
     "InvalidStateError",
     "LLMCallException",
     "LLMClientError",
@@ -88,6 +89,12 @@ class RailTypeNotSupportedError(InvalidRailsConfigurationError):
 
 class InvalidCheckRequestError(ValueError):
     """Raised when a check's arguments contradict each other, such as `tools` without a `tool_call` check."""
+
+    pass
+
+
+class InvalidMessagesError(ValueError):
+    """Raised when a caller-supplied `messages` argument is empty or a message lacks the fields its role needs."""
 
     pass
 
