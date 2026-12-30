@@ -267,9 +267,16 @@ def _extract_harm_value(response: str, field_name: str) -> str:
     Returns:
         The extracted value ("harmful" or "unharmful"), or "harmful" if parsing fails.
     """
-    # Look for the field pattern case-insensitively
-    pattern = rf"{re.escape(field_name)}\s*:\s*(\w+)"
-    match = re.search(pattern, response, re.IGNORECASE)
+    if _THINK_OPEN_TAG in response:
+        return "harmful"
+
+    # A repeated field invalidates both verdicts, even if the repeat is mid-line.
+    for field in ("Prompt harm", "Response Harm"):
+        if len(re.findall(rf"{re.escape(field)}\s*:", response, re.IGNORECASE)) > 1:
+            return "harmful"
+
+    pattern = rf"^\s*{re.escape(field_name)}\s*:\s*(\w+)"
+    match = re.search(pattern, response, re.IGNORECASE | re.MULTILINE)
     if match:
         return match.group(1).lower()
     return "harmful"  # Default to harmful if parsing fails
