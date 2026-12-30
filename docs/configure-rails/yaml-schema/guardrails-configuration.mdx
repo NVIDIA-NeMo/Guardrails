@@ -327,10 +327,10 @@ rails:
 
 ## Speculative Generation
 
-Speculative generation runs input-rail and main LLM response generation in parallel, rather than sequentially.
-If response generation takes longer than the input-rail latency, this hides the latency of the input-rail check.
-The tradeoff is that the main LLM will begin generating a response for unsafe requests, with a corresponding token cost.
-However, responses are always checked by output rails before being returned to the client so no unsafe responses will be seen.
+Speculative generation runs the input rails and the main LLM call at the same time, rather than one after the other.
+If response generation takes longer than the input rails, this hides the input-rail latency.
+The tradeoff is that the main LLM also starts generating a response for unsafe requests, with a corresponding token cost.
+The client receives no part of a response until the input rails pass, and configured output rails still check the response as they do without speculation.
 
 ### When to use Speculative Generation
 
@@ -341,14 +341,13 @@ The cost of this latency saving is that tokens for the 2% of unsafe requests wil
 To decide whether Speculative Generation makes sense for your use-case, explore the unsafe request rate and potential latency savings.
 
 <Warning title="Experimental Feature">
-    Speculative generation currently requires the opt-in IORails engine. To
-    enable IORails, set `NEMO_GUARDRAILS_IORAILS_ENGINE=1`. Speculative
-    generation is supported for both non-streaming requests (`generate_async`)
-    and streaming requests (`stream_async`). Streaming speculation only supports
-    check-first behavior: if `rails.output.streaming.stream_first` is `True`, it
-    is overridden to check-first for speculative requests (with a warning), since
-    tokens cannot reach the client before the input verdict is known. Streaming
-    speculation with output rails requires `rails.output.streaming.enabled: True`.
+    Speculative generation requires the opt-in IORails engine.
+    To enable it, refer to [Enabling IORails](#enabling-iorails).
+    Speculative generation applies to non-streaming requests (`generate_async`) and to streaming requests (`stream_async`).
+    Speculative streaming requests run the output rails check-first, even when `rails.output.streaming.stream_first` is `True`.
+    For the streaming behavior, refer to [Streaming Speculative Generation](#streaming-speculative-generation).
+    IORails turns speculative generation off, with a warning, when an input rail rewrites the user message, for example `mask sensitive data on input`.
+    For the rails that rewrite, refer to [Rail Engine Support](/reference/rail-engine-support).
 </Warning>
 
 ### How Speculative Generation Works
@@ -360,7 +359,8 @@ Without speculative generation, the IORails engine runs the input rails first an
 3. Run output rails on the LLM response. If the output is unsafe, return the refusal message and stop.
 4. Return the response.
 
-With speculative generation enabled, the input rails and the main LLM call start at the same time and race to completion:
+With speculative generation enabled, the input rails and the main LLM call start at the same time and race to completion.
+For a non-streaming request (`generate_async`), the engine runs these steps:
 
 1. Start the input rails and the main LLM call in parallel.
 2. Wait for whichever finishes first, then resolve the race:
@@ -378,6 +378,10 @@ The engine handles three outcomes:
 | Input rails finish first, input is **safe**   | The engine waits for the main LLM call to finish, then runs output rails.                                                              |
 | Main LLM finishes first                       | The engine waits for the input-rail verdict. If unsafe, the generated response is discarded and the user receives the refusal message. |
 
+If the main LLM call fails before the input rails finish, the engine cancels the input rails and the request ends with the LLM error, without waiting for the input verdict.
+A request that the input rails would have blocked can therefore end with that error instead of the refusal message.
+Streaming requests wait for the input verdict instead, as described in [How a Speculative Stream Ends](#how-a-speculative-stream-ends).
+
 For non-streaming requests, output rails always run after the main LLM completes, so speculative generation does not change the output-rail path.
 For streaming requests, output rails run while the main LLM generates, as described in [Streaming Speculative Generation](#streaming-speculative-generation).
 
@@ -386,31 +390,72 @@ They run before it, so a blocked tool result ends the request before the main LL
 
 ### Streaming Speculative Generation
 
-For streaming requests (`stream_async`), speculative generation runs the input rails, the main LLM, and the output rails concurrently.
-While the input-rail verdict is still pending (the *speculation window*), validated tokens are held in a bounded in-memory buffer instead of being sent to the client, so no token reaches the caller before the input is confirmed safe.
+For streaming requests, through `stream_async` or streaming chat completions on `nemoguardrails server`, speculative generation runs the input rails, the main LLM, and the output rails concurrently.
+While the input-rail verdict is pending, a period called the speculation window, the engine holds the streamed chunks in a bounded in-memory buffer, the release buffer, instead of sending them to the client.
+No response content reaches the client before the input rails pass.
+An output-rail refusal or an error can still end the stream before the input verdict, as listed in [How a Speculative Stream Ends](#how-a-speculative-stream-ends).
 
-1. Start the input rails and the main LLM stream in parallel. Output rails process tokens as they stream (check-first), at the LLM's natural generation rate.
-2. Hold output-rail-validated tokens in the awaiting-release buffer.
-3. Resolve the race:
-    - **Input rails pass:** flush the held buffer to the client and continue streaming normally.
-    - **Input rails reject:** discard the held buffer, abort the generation, and return the refusal message. No tokens are leaked.
-    - **Output rails reject during the speculation window:** return the refusal early and cancel the still-running input rails. The request is refused before the input verdict is known.
-    - **The buffer fills before the input verdict:** cancel the generation and the input rails, and end the stream with an error. See [Tuning the Release Buffer](#tuning-the-release-buffer).
+A speculative stream runs in these steps:
 
-Streaming speculation only supports check-first behavior. If `rails.output.streaming.stream_first` is `True`, it is overridden to check-first for speculative requests, and the engine issues a `UserWarning` and logs a warning at startup.
-For how the override affects latency, see [Streaming Latency by Output-Rail Mode](#streaming-latency-by-output-rail-mode).
+1. Run the tool-result rails, as without speculation.
+   A blocked tool result ends the stream before any model or input-rail call.
+2. Start the input rails and the main LLM stream at the same time.
+   The output rails check the stream batch by batch as it arrives, check-first.
+3. Hold each chunk that passes the output rails in the release buffer until the input rails decide.
+   Without output rails, hold the raw model chunks.
+4. When the input rails pass, send the held chunks at once, and pass the rest of the stream through as without speculation.
 
-If the main LLM fails during the speculation window, the engine waits for the input-rail verdict, so the client receives what it would without speculation.
-If the input rails reject or fail, the stream ends with that refusal or error, and the generation error is not reported.
-If they pass, the client receives the held chunks, then the generation error.
+Streaming speculation runs the output rails check-first only, because no response content can reach the client before the input verdict.
+If `rails.output.streaming.stream_first` is `True`, speculative streaming requests run check-first instead.
+The engine issues a `UserWarning` and logs a warning about the override when it loads the configuration.
+When speculative generation is off, for example because an input rail rewrites the user message or the configuration runs on LLMRails, `stream_first` applies as configured.
+For how the override affects latency, refer to [Streaming Latency by Output-Rail Mode](#streaming-latency-by-output-rail-mode).
 
-An input rail that fails is reported as it is without speculation.
-A rail that fails closed, for example because its safety model is unreachable, blocks the request with a `guardrails_violation` that names the failed rail, and increments the blocked counter.
-A rail model that answers with an HTTP error status ends the request with a `downstream_error` payload carrying that status, increments the errors counter, and marks the request span status `ERROR`.
+As for any `IORails` stream, a configuration with output rails must set `rails.output.streaming.enabled: True`, or `stream_async` raises `StreamingNotSupportedError`.
 
 <Warning title="Speculation without output rails">
-    Streaming speculation also runs when no output rails are configured. In that case there is nothing to validate tokens during the speculation window, so raw model tokens are held in the buffer and released once the input rails pass. The client receives no tokens at all until the input verdict, then receives the held tokens at once. Expect a pause followed by a burst rather than a smooth stream. Responses on this path are **not** output-rail validated.
+    Streaming speculation also runs when no output rails are configured.
+    The engine then holds the raw model chunks and sends them all at once when the input rails pass.
+    The client receives nothing until the input verdict and then the held chunks in a burst, rather than a smooth stream.
+    No output rail checks these chunks.
 </Warning>
+
+#### How a Speculative Stream Ends
+
+The following table lists how the race can end, what the client receives, and which work the engine cancels.
+
+| What happens first | What the client receives | Work the engine cancels |
+| --- | --- | --- |
+| The input rails pass | The held chunks at once, then the rest of the stream | None |
+| The input rails block | No content, then a `guardrails_violation` frame with `param: input_rails` | Generation, if still running |
+| The output rails block | A `guardrails_violation` frame with `param: output_rails`, without waiting for the input verdict | Generation and the input rails |
+| An input rail fails | The same frame as without speculation, as listed after this table | Generation, if still running |
+| The main LLM fails | The input verdict decides. An input block or input-rail failure ends the stream, and the generation error is not reported. If the input rails pass, the client receives the held chunks, then the generation error frame | None, because generation has ended |
+| An exception escapes the output rails | The input verdict decides. An input block or input-rail failure ends the stream in its place. If the input rails pass, the engine discards the held chunks and `stream_async` raises the exception, so the client receives none of the batches that passed before it. Without speculation, the client receives those batches before the exception | Generation |
+| The release buffer reaches its bound | A `generation_error` frame with `code: generation_failed`, as described in [Tuning the Release Buffer](#tuning-the-release-buffer) | Generation and the input rails |
+
+Each frame that ends the stream is a JSON error object, followed by the end of the stream.
+For example, when the content safety input rail in the configuration example later in this section blocks a request, the stream ends with this frame:
+
+```json
+{
+  "error": {
+    "message": "Blocked by input rails: content safety check input",
+    "type": "guardrails_violation",
+    "param": "input_rails",
+    "code": "content_blocked"
+  }
+}
+```
+
+An input rail that fails ends the stream as it does without speculation:
+
+- A rail that fails closed, for example because its safety model is unreachable, blocks the request with a `guardrails_violation` frame that names the failed rail, and increments the blocked counter.
+- A rail model that answers with an HTTP error status ends the request with a `downstream_error` frame carrying that status, increments the errors counter, and marks the request span status `ERROR`.
+- Any other exception that escapes the input rails ends the request with a `generation_error` frame with `code: generation_failed`, increments the errors counter, and marks the request span status `ERROR`.
+
+With tracing enabled, the request span records how the race ended and how much time speculation saved, in the `speculative_generation.*` attributes.
+For the list of attributes, refer to [IORails Span Reference](/observability/tracing/span-reference#iorails-span-reference).
 
 #### Streaming Latency by Output-Rail Mode
 
@@ -431,30 +476,43 @@ When the output rails are slower than the input rails, speculation delays the fi
 
 #### Tuning the Release Buffer
 
-The awaiting-release buffer is bounded by `rails.input.speculative_max_buffered_chunks` (default `4096`).
+`rails.input.speculative_max_buffered_chunks` bounds the release buffer, and defaults to `4096`.
 
-The buffer only grows while the input rails are still pending, which is the speculation window. Once the verdict arrives, the buffer is flushed (on pass) or discarded (on reject) and the stream becomes a pass-through. So its size is simply how much the model produced while the input rails were still working:
+The buffer grows only during the speculation window.
+When the input verdict arrives, the engine sends the held chunks on a pass or discards them on a block, and the rest of the stream passes through.
+The buffer therefore holds what the model streams while the input rails are still running:
 
 | Input-rail latency | Held at ~50 chunks/sec |
 | --- | --- |
-| 361 ms | ~20 chunks |
+| 361 ms | ~18 chunks |
 | 5 s | ~250 chunks |
 | 80 s | ~4096 chunks (the default bound) |
 
 The bound counts chunks, not tokens, and a chunk can hold more than one token, depending on the provider.
 
-If the buffer reaches the bound before the input rails decide, the engine cancels the generation and the input rails and ends the stream with a `generation_error` payload.
+If the buffer reaches the bound before the input rails decide, the engine cancels the generation and the input rails, and ends the stream with a `generation_error` frame with `code: generation_failed`.
+The frame's message names `rails.input.speculative_max_buffered_chunks`.
 The request counts as an error, not a block, and the request span status is `ERROR` with the exception type `SpeculationBufferOverflowError`.
 Set the bound above the longest input-rail latency you expect, multiplied by the rate at which the model streams chunks.
 
 <Note>
-    The bound caps what speculation holds, not total memory. Tokens waiting for the output rails sit in the internal stream buffer as they do without speculation, so resident memory still scales with the response length and the number of concurrent streams (up to 256).
+    The bound caps what speculation holds, not total memory.
+    Chunks waiting for the output rails sit in the internal stream buffer as they do without speculation, so resident memory still scales with the response length and the number of concurrent streams (up to 256).
 </Note>
 
 ### Configuration Example
 
 To enable speculative generation, set `speculative_generation: True` under `rails.input` in the `config.yml` file.
-Speculative generation requires the IORails engine; see [IORails Engine](/configure-guardrails/yaml-schema/guardrails-configuration#iorails-engine) for how to enable it.
+Speculative generation requires the IORails engine; refer to [Enabling IORails](#enabling-iorails).
+A configuration that falls back to the LLMRails engine, for example because it uses a flow that IORails does not support, runs without speculative generation.
+Pass `require_iorails=True` to `Guardrails(...)` to raise an error instead.
+
+The following configuration serves both non-streaming and streaming requests.
+The `rails.output.streaming` block is required for streaming requests, because the configuration has output rails.
+It sets `stream_first: False`, which matches the check-first behavior that speculative streaming runs, so the engine does not warn about an override.
+
+Save the following configuration to `config.yml`.
+Download [`prompts.yaml`](https://raw.githubusercontent.com/NVIDIA-NeMo/Guardrails/refs/heads/develop/examples/configs/nemoguards/prompts.yaml) and put it in the same directory as the `config.yml`.
 
 ```yaml
 models:
@@ -468,12 +526,77 @@ models:
 rails:
     input:
         speculative_generation: True
+        # Streaming only: the most chunks held before the input verdict (default 4096).
+        speculative_max_buffered_chunks: 4096
         flows:
             - content safety check input $model=content_safety
     output:
         flows:
             - content safety check output $model=content_safety
+        streaming:
+            enabled: True
+            chunk_size: 200
+            context_size: 50
+            stream_first: False
 ```
 
 `speculative_generation` and `parallel` can be combined.
 Input rails will run in parallel with each other and concurrently with the main LLM call.
+
+#### Streaming with the Python API
+
+With the `config.yml` and `prompts.yaml` files in `./config`, stream a response through the IORails engine with `stream_async`:
+
+```python
+import asyncio
+
+from nemoguardrails import Guardrails, RailsConfig
+
+config = RailsConfig.from_path("./config")
+
+
+async def main() -> None:
+    async with Guardrails(config, use_iorails=True, require_iorails=True) as rails:
+        messages = [{"role": "user", "content": "Write a short poem about the sea."}]
+        async for chunk in rails.stream_async(messages=messages):
+            print(chunk, end="", flush=True)
+
+
+asyncio.run(main())
+```
+
+No response content arrives before the input rails pass.
+If a rail blocks the request or an error ends the stream, the last chunk is a JSON error frame, as described in [How a Speculative Stream Ends](#how-a-speculative-stream-ends).
+
+#### Streaming with the Server
+
+Put the `config.yml` and `prompts.yaml` files in `configs/speculative/`, export `NVIDIA_API_KEY`, and start the server with the IORails engine:
+
+```bash
+NEMO_GUARDRAILS_IORAILS_ENGINE=true nemoguardrails server --config ./configs
+```
+
+Send a streaming chat completion request:
+
+```bash
+curl -N -X POST http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "meta/llama-3.1-70b-instruct",
+    "messages": [{"role": "user", "content": "Write a short poem about the sea."}],
+    "stream": true,
+    "guardrails": {"config_id": "speculative"}
+  }'
+```
+
+The server sends no content event until the input rails pass, then sends the held chunks as `chat.completion.chunk` events, in the same format as without speculation.
+When the input rails block the request, the stream carries a single error event:
+
+```text
+data: {"error": {"message": "Blocked by input rails: content safety check input", "type": "guardrails_violation", "param": "input_rails", "code": "content_blocked"}}
+
+data: [DONE]
+```
+
+Because no content leaves the release buffer before the input verdict, an HTTP error status from an input-rail model is always the first frame of the stream.
+The server returns it as an HTTP error response with that status, rather than as an event, as it does without speculation.

@@ -238,6 +238,8 @@ Structured responses are a non-streaming feature, and passing `options` does not
 For details, refer to [Generation Options and Streaming](/run-guardrailed-inference/using-python-apis/streaming#generation-options-and-streaming).
 
 Both engines buffer the stream with the same rolling buffer and `stream_first` behavior, and run the output rails on each batch.
+When speculative generation is in effect, `IORails` runs the output rails check-first whatever `stream_first` is set to, because no response content can reach the client before the input rails pass.
+A rewriting input rail turns speculative generation off, as described in [Parallelism and Concurrency](#parallelism-and-concurrency), and `stream_first` then applies as configured.
 With `rails.output.parallel: True`, both run those rails in parallel.
 `IORails` runs them sequentially when a rail rewrites content, as it does without streaming.
 

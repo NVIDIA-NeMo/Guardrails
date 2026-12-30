@@ -74,6 +74,14 @@ Controls when tokens are streamed relative to output rail processing:
 - `True` (default): The client receives each chunk of tokens before output rails process that chunk. This provides faster time-to-first-token, but if a rail blocks the content, the user has already received the tokens. The stream terminates with a JSON error on violation.
 - `False`: Output rails process each chunk before the client receives tokens. The user never sees blocked content, but time-to-first-token increases by the rail execution time per chunk.
 
+<Note>
+
+When `IORails` speculative generation (`rails.input.speculative_generation: True`) is in effect, streaming requests run the output rails as if `stream_first` were `False`, whatever its value, and the engine warns when the configuration sets it to `True`.
+Speculative generation is not in effect, and `stream_first` applies as configured, when an input rail rewrites the user message or the configuration runs on `LLMRails`.
+For details, refer to [Streaming Speculative Generation](/configure-guardrails/yaml-schema/guardrails-configuration#streaming-speculative-generation).
+
+</Note>
+
 ---
 
 ## Requirements

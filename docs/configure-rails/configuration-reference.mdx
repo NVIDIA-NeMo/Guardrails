@@ -241,10 +241,12 @@ rails:
             - mask sensitive data on input
 ```
 
-| Attribute              | Type    | Default | Description                               |
-| ---------------------- | ------- | ------- | ----------------------------------------- |
-| `rails.input.flows`    | list    | `[]`    | Names of flows that implement input rails |
-| `rails.input.parallel` | boolean | `false` | Execute input rails in parallel           |
+| Attribute                                     | Type    | Default | Description                                                                                                                                                                                                   |
+| --------------------------------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rails.input.flows`                           | list    | `[]`    | Names of flows that implement input rails                                                                                                                                                                     |
+| `rails.input.parallel`                        | boolean | `false` | Execute input rails in parallel                                                                                                                                                                               |
+| `rails.input.speculative_generation`          | boolean | `false` | Run input rails concurrently with the main LLM call. IORails only, and not honored alongside an input rail that rewrites the user message. Refer to [Speculative Generation](/configure-guardrails/yaml-schema/guardrails-configuration#speculative-generation)                       |
+| `rails.input.speculative_max_buffered_chunks` | integer | `4096`  | Most chunks a speculative stream holds before the input verdict; must be greater than `0`. Refer to [Tuning the Release Buffer](/configure-guardrails/yaml-schema/guardrails-configuration#tuning-the-release-buffer) |
 
 #### Built-in Input Flows
 
@@ -290,7 +292,7 @@ rails:
 | `rails.output.streaming.chunk_size`   | integer | `200`   | Tokens per processing chunk         |
 | `rails.output.streaming.context_size` | integer | `50`    | Tokens carried from previous chunk  |
 | `rails.output.streaming.enabled`      | boolean | `false` | Enable streaming mode               |
-| `rails.output.streaming.stream_first` | boolean | `true`  | Stream before applying output rails |
+| `rails.output.streaming.stream_first` | boolean | `true`  | Stream before applying output rails. IORails speculative streaming runs check-first whatever this value is, unless a rewriting input rail turns speculation off |
 
 #### Built-in Output Flows
 
