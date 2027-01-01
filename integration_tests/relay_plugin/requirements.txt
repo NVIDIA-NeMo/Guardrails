@@ -434,16 +434,16 @@ langsmith==0.14.11 \
     # via
     #   langchain-core
     #   nemo-relay
-nemo-relay==1.0.0 \
-    --hash=sha256:27cedc55f2b089d9ba5c9fe8be42bc47fc600c5cfee2623de112f2d5b6b9b64a \
-    --hash=sha256:7cb8951b66b79216899d07d6d8f892e8a3b8bad130c502e75078c523d86f0ff3 \
-    --hash=sha256:852e51a38a85fdab992588cb330cf2146bfec5e1a4ecbb755a5ae1b4c1023f4a \
-    --hash=sha256:8c068bdadd3c7ab360f0724b012927fa87815b9f0e6d103e5ab957eaac77059b \
-    --hash=sha256:9a0cd9d197a9b5de137d2a1d7cf69f8b92656420138591bef146f2898e74dca5 \
-    --hash=sha256:d47444e31347e5e5e013824b2cb102d956e03966ad1868e2a0bcfd0a276fd0f4 \
-    --hash=sha256:df43c15bb26510b69b644bfa01227d2b9e846249b79a92cfcf5539bd0372ec1b \
-    --hash=sha256:f337ea717ec76bfd806f8d408a947a9e2b355901624ea349dc5918e4794e4c2f
-    # via -r integration_tests/relay_plugin/requirements.in
+nemo-relay==1.0.1 \
+    --hash=sha256:04eb3661df7ccf6e438a2d7b014fa2896bdf872262f77394cec5df1a0420ece8 \
+    --hash=sha256:1c5194d421da9e8eedfb3bac25d12fdaeeee79ef0ac5ef6ddc134d0ef194d83f \
+    --hash=sha256:4d1ce0eca58db925347a76113b7f961f5a38970c231e0fe3644fa107280530de \
+    --hash=sha256:4e1051bbd59fd0d796102ba1a0b733de6c627af4788d76a3c54d8f699c0a1879 \
+    --hash=sha256:844e1f2be420fcf2ff7b104f4f6d69e7ccacedd1761abb13c48ab74666ab2b66 \
+    --hash=sha256:90100c7475f0c4c1f3ba1037c1fa29d0600a4553b879830dfc7cdd79b31f24a1 \
+    --hash=sha256:96cf1c53f4f0d6789db4ac9b66a3cab61ddc5043c34aafe0eceaaa19b2849cdd \
+    --hash=sha256:db83e4871c111db3b2715ee36398b42757e9460571cf1adb247180772021274f
+    # via -r requirements.in
 opentelemetry-api==1.45.1 \
     --hash=sha256:aa38ed19bcc084ba42782a73255b3582283eced7ad6dddbd6695189e69adfb75 \
     --hash=sha256:b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb
@@ -727,10 +727,10 @@ pygments==2.21.0 \
     --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
     --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
     # via pytest
-pytest==9.1.1 \
-    --hash=sha256:1088fbde8f2b49d95a549a195707afa7a76a3ce9bcadc26b6d71f0ffda5fe313 \
-    --hash=sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c
-    # via -r integration_tests/relay_plugin/requirements.in
+pytest==9.2.0 \
+    --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
+    --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
+    # via -r requirements.in
 pyyaml==6.0.3 \
     --hash=sha256:00c4bdeba853cc34e7dd471f16b4114f4162dc03e6b7afcc2128711f0eca823c \
     --hash=sha256:0150219816b6a1fa26fb4699fb7daa9caf09eb1999f3b70fb6e786805e80375a \
